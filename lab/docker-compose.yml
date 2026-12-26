@@ -1,0 +1,115 @@
+# PQCMap Air-Gapped Hybrid PQC Lab Topology
+# Runs strictly inside an internal:true Docker network with zero external egress,
+# pinned SHA-256 base digests, read-only rootfs, dropped capabilities, and memory/PID caps.
+
+services:
+  pqc-cnsa2-proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile.openssl-cnsa2
+    image: ${COMPOSE_PROJECT_NAME:-pqcmap-lab}-openssl-cnsa2:ephemeral
+    user: "${LAB_UID:-1000}:${LAB_GID:-1000}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m"]
+    mem_limit: 256m
+    pids_limit: 64
+    volumes:
+      - ./.generated/certs/mldsa87-server-leaf.pem:/certs/mldsa87-server-leaf.pem:ro
+      - ./.generated/certs/mldsa87-intermediate.pem:/certs/mldsa87-intermediate.pem:ro
+      - ./.generated/certs/mldsa87-server-key.pem:/certs/mldsa87-server-key.pem:ro
+    networks: [pqcmap_internal]
+
+  hybrid-partial-proxy:
+    image: alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+    user: "${LAB_UID:-1000}:${LAB_GID:-1000}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    mem_limit: 128m
+    pids_limit: 64
+    volumes:
+      - ./.generated/bin/labserver:/usr/local/bin/labserver:ro
+      - ./.generated/certs/rsa-server-chain.pem:/certs/rsa-server-chain.pem:ro
+      - ./.generated/certs/rsa-server-key.pem:/certs/rsa-server-key.pem:ro
+    command: ["/usr/local/bin/labserver", "--mode=hybrid-partial", "--listen=:8443", "--cert=/certs/rsa-server-chain.pem", "--key=/certs/rsa-server-key.pem"]
+    networks: [pqcmap_internal]
+
+  legacy-tls-server:
+    image: alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+    user: "${LAB_UID:-1000}:${LAB_GID:-1000}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    mem_limit: 128m
+    pids_limit: 64
+    volumes:
+      - ./.generated/bin/labserver:/usr/local/bin/labserver:ro
+      - ./.generated/certs/rsa-server-chain.pem:/certs/rsa-server-chain.pem:ro
+      - ./.generated/certs/rsa-server-key.pem:/certs/rsa-server-key.pem:ro
+    command: ["/usr/local/bin/labserver", "--mode=legacy", "--listen=:8443", "--cert=/certs/rsa-server-chain.pem", "--key=/certs/rsa-server-key.pem"]
+    networks: [pqcmap_internal]
+
+  middlebox-mtu-sim:
+    image: alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+    depends_on: [pqc-cnsa2-proxy]
+    user: "${LAB_UID:-1000}:${LAB_GID:-1000}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    mem_limit: 128m
+    pids_limit: 64
+    volumes:
+      - ./.generated/bin/labserver:/usr/local/bin/labserver:ro
+    command: ["/usr/local/bin/labserver", "--mode=mtu-mb", "--listen=:8443", "--upstream=pqc-cnsa2-proxy:8443", "--mtu-limit=1200"]
+    networks: [pqcmap_internal]
+
+  middlebox-dpi-sim:
+    image: alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+    depends_on: [pqc-cnsa2-proxy]
+    user: "${LAB_UID:-1000}:${LAB_GID:-1000}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    mem_limit: 128m
+    pids_limit: 64
+    volumes:
+      - ./.generated/bin/labserver:/usr/local/bin/labserver:ro
+    command: ["/usr/local/bin/labserver", "--mode=dpi-mb", "--listen=:8443", "--upstream=pqc-cnsa2-proxy:8443"]
+    networks: [pqcmap_internal]
+
+  openssh-pqc:
+    build:
+      context: .
+      dockerfile: Dockerfile.openssh
+    image: ${COMPOSE_PROJECT_NAME:-pqcmap-lab}-openssh:ephemeral
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE, SETUID, SETGID, SYS_CHROOT]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/run/sshd:rw,noexec,nosuid,nodev,size=4m"]
+    mem_limit: 128m
+    pids_limit: 64
+    volumes:
+      - ./configs/openssh/sshd-lab-pqc.conf:/etc/ssh/sshd_config:ro
+    networks: [pqcmap_internal]
+
+  openssh-legacy:
+    image: ${COMPOSE_PROJECT_NAME:-pqcmap-lab}-openssh:ephemeral
+    pull_policy: never
+    depends_on: [openssh-pqc]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE, SETUID, SETGID, SYS_CHROOT]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/run/sshd:rw,noexec,nosuid,nodev,size=4m"]
+    mem_limit: 128m
+    pids_limit: 64
+    volumes:
+      - ./configs/openssh/sshd-lab-legacy.conf:/etc/ssh/sshd_config:ro
+    networks: [pqcmap_internal]
+
+networks:
+  pqcmap_internal:
+    internal: true

@@ -1,0 +1,32 @@
+# Build artifacts & virtualenvs
+.venv/
+dist/
+*.exe
+/pqcmap
+
+# DuckDB state & temporary databases
+*.duckdb
+*.duckdb.wal
+*.duckdb.tmp
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Lab ephemeral generated PKI/runtime artifacts & logs
+lab/.generated/
+lab/telemetry/theia_stderr.log
+mldsa87-ca-out/
+*.key
+
+# OS / editor noise
+.DS_Store
+*.swp
+*.swo
+*~

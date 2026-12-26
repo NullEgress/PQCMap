@@ -1,0 +1,59 @@
+[build-system]
+requires = ["setuptools>=75.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pqcmap-cbom"
+version = "0.1.0"
+description = "Offline DuckDB CBOM correlation, HNDL risk tiering, CycloneDX 1.6/1.7 export, and AST call-graph analyzer for PQCMap."
+requires-python = ">=3.12"
+license = "Apache-2.0"
+dependencies = [
+    "duckdb>=1.1.0",
+    "pyyaml>=6.0.2",
+    "jsonschema>=4.23.0",
+    "referencing>=0.35.1",
+    "jinja2>=3.1.4",
+]
+
+[project.optional-dependencies]
+ast = [
+    "tree-sitter>=0.23.0",
+    "tree-sitter-go>=0.23.0",
+    "tree-sitter-javascript>=0.23.0",
+    "tree-sitter-typescript>=0.23.0",
+    "tree-sitter-java>=0.23.0",
+    "tree-sitter-c>=0.23.0",
+]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-cov>=5.0.0",
+    "ruff>=0.7.0",
+]
+
+[project.scripts]
+pqcmap-cbom = "pqcmap_cbom.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pqcmap_cbom = ["schemas/*.json", "templates/*.j2"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]
+"**/tests/*" = ["S101"]

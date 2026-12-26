@@ -1,0 +1,189 @@
+# PQCMap
+
+**Discover which TLS and SSH services are ready for post-quantum cryptography (PQC), which firewalls break when you turn it on, and where legacy keys are hiding.**
+
+PQCMap pairs a zero-dependency Go network scanner (`pqcmap`) with an optional offline Python + DuckDB analyzer (`pqcmap-cbom`) that correlates live network scans with filesystem/container CBOMs (`cbomkit-theia`) and source-code AST scans.
+
+**New to PQCMap?** Start with the **[Plain-English Guide & Step-by-Step Tutorial](docs/tutorial.md)** for a jargon-free walkthrough of what problem this solves and how to run your first scan.
+
+![PQCMap end-to-end scan, DuckDB CBOM correlation, and interactive report demo](docs/demo/pqcmap-demo.gif)
+
+<sub>Recorded live against local Go 1.27 TLS &amp; middlebox simulators via <a href="docs/demo/pqcmap-demo.tape"><code>docs/demo/pqcmap-demo.tape</code></a> (<a href="docs/demo/demo-env.sh"><code>demo-env.sh</code></a>).</sub>
+
+### Interactive HTML Dashboard Preview
+
+`pqcmap-cbom report --format html` generates a single self-contained, SHA-256-CSP-hardened HTML dashboard (zero external network calls, built-in dark/light theme toggle, interactive filters, SVG breakdowns, wire-to-disk drift, and AST call chains):
+
+![PQCMap standalone HTML dashboard preview (7-endpoint lab)](docs/demo/lab-dashboard-preview.png)
+
+<sub>Rendered from <a href="lab/telemetry/lab_dashboard.html"><code>lab/telemetry/lab_dashboard.html</code></a> across the 7-endpoint air-gapped lab (TLS 1.3 CNSA 2.0, hybrid KEX, OpenSSH PQC, MTU/DPI middleboxes, <code>cbomkit-theia</code> correlation, and Go AST findings).</sub>
+
+> **Disclaimer:** PQCMap is an independent open-source engineering and discovery toolkit informed by public NSA CNSA 2.0, NIST PQC, OMB M-26-15, and EO 14412 guidance. It is **not** legal advice, an official government endorsement, or an accredited compliance audit/certification. Only scan endpoints you own or have explicit authorization to test.
+
+---
+
+## Who Is This For?
+
+- **Infrastructure & Platform Engineers** rolling out hybrid TLS 1.3 (`X25519MLKEM768` / `SecP384r1MLKEM1024`) or OpenSSH PQC key exchange (`mlkem768x25519-sha256`) who want to know which firewalls, load balancers, or middleboxes will drop larger post-quantum handshakes *before* enabling them in production.
+- **Security, DevSecOps & AppSec Engineers** who need a single inventory showing what cryptography is actually negotiated on the wire vs. what is sitting unused on disk or pinned in source code—plus CI gates to catch regressions.
+- **Architects & Technical Leads** prioritizing which internet-facing or long-retention systems to migrate first based on Harvest-Now-Decrypt-Later (HNDL) risk and tracking progress across releases.
+
+---
+
+## How to Use & Common Use Cases
+
+### 1. Check a Single Endpoint's PQC Status (30 Seconds)
+
+Point `pqcmap` at any authorized TLS or SSH service to see its negotiated version, cipher, hybrid PQC key exchange, certificate chain algorithms, and middlebox behavior:
+
+```bash
+pqcmap scan --probe-pqc tls://api.internal.example:443 ssh://bastion.internal.example:22
+```
+
+- **Clean terminal output by default:** Interactive terminals get a readable summary table automatically (`--format auto`); pass `--format json` for pretty-printed JSON, or pipe / pass `-o scan.jsonl` for streaming NDJSON.
+- **Zero SSH logins attempted:** `pqcmap` captures the SSH server's KEX/host-key offer and disconnects cleanly before authentication (no passwords, keys, or lockout alerts).
+- **Independent KEX vs. Certificate grading:** Distinguishes endpoints that negotiate hybrid PQC key exchange while still using classical RSA/ECDSA certificates (`PARTIAL_KEX_ONLY`) from full end-to-end PQC (`CNSA_2_0_READY` / `HYBRID_NIST_FULL`).
+
+### 2. Catch Firewall & Middlebox Breakage Before Rollout
+
+Post-quantum `ClientHello` packets exceed the standard 1,500-byte Ethernet MTU. When `--probe-pqc` sees a timeout or reset, `pqcmap` automatically sends a classical RFC 7685 padded `ClientHello` of matching size to tell you *why* it failed:
+
+- `middlebox_mtu_intolerance` — a firewall, VPN, or router is silently dropping >1,500 B / fragmented packets.
+- `pqc_codepoint_intolerance` — a DPI/IPS box allows large classical packets but resets PQC key-share group IDs.
+
+### 3. Audit an Internal Fleet Safely (Rate-Limited Discovery)
+
+```bash
+pqcmap scan --probe-pqc \
+  --rate 10 --concurrency 8 --per-host-concurrency 1 \
+  --exclude 198.51.100.0/24 \
+  -f targets.txt \
+  -o scan.jsonl
+```
+
+### 4. Correlate Wire Scans with Disk CBOMs, Source Code & HTML Dashboards
+
+Combine live `pqcmap` NDJSON with `cbomkit-theia` CycloneDX CBOMs, service metadata, and optional AST source scanning into a local DuckDB database:
+
+```bash
+pqcmap-cbom --db pqcmap.duckdb ingest-wire scan.jsonl
+pqcmap-cbom --db pqcmap.duckdb ingest-cbom theia.cbom.json --import-id edge-theia
+pqcmap-cbom --db pqcmap.duckdb load-inventory lab/inventory.yaml
+pqcmap-cbom --db pqcmap.duckdb ast-scan ./my-service --service edge-api
+pqcmap-cbom --db pqcmap.duckdb correlate --crqc-horizon-year 2030
+pqcmap-cbom --db pqcmap.duckdb export --spec-version 1.7 -o unified.cdx-1.7.cbom.json
+pqcmap-cbom --db pqcmap.duckdb report --format html --redact -o dashboard.html
+```
+
+### 5. Gate Regressions in CI/CD
+
+```bash
+pqcmap-cbom --db pqcmap.duckdb gate --base-scan-id baseline --fail-on REGRESSION
+pqcmap-cbom --db pqcmap.duckdb gate --fail-on CRITICAL
+```
+
+Exit codes: `0` = passed, `2` = policy violation, `1` = operational/input error.
+
+---
+
+## Installation
+
+### Prebuilt Binaries (Recommended)
+
+Download the prebuilt static `pqcmap` release archives (with `SHA256SUMS`, CycloneDX/SPDX SBOMs, and GitHub SLSA build provenance & SBOM attestations) from the **GitHub Releases** page (single self-contained executable, zero runtime dependencies):
+
+| Platform | Release Archive |
+| :--- | :--- |
+| Linux (`x86_64` / `arm64`) | `pqcmap-<version>-linux-amd64.tar.gz` / `pqcmap-<version>-linux-arm64.tar.gz` |
+| macOS (`Intel` / `Apple Silicon`) | `pqcmap-<version>-darwin-amd64.tar.gz` / `pqcmap-<version>-darwin-arm64.tar.gz` |
+| Windows (`x86_64`) | `pqcmap-<version>-windows-amd64.zip` |
+
+```bash
+# Example (Linux amd64)
+tar -xzf pqcmap-0.1.0-linux-amd64.tar.gz
+sudo install -m 0755 pqcmap /usr/local/bin/pqcmap
+pqcmap version
+```
+
+For the optional offline DuckDB CBOM analyzer & dashboard generator (Python 3.12+):
+
+```bash
+pip install ./analyzer          # Core CBOM engine (DuckDB, CycloneDX 1.6/1.7, HTML/MD reports)
+pip install './analyzer[ast]'   # Optional AST source scanner (Python, Go, JS/TS, Java, C — no Rust needed)
+```
+
+<details>
+<summary><strong>Build from source (Go 1.27 &amp; Python 3.12)</strong></summary>
+
+Requires **Go 1.27+** (for native `crypto/mlkem`, `crypto/mldsa`, and TLS 1.3 ML-KEM/ML-DSA support) and **Python 3.12+**.
+
+```bash
+# Build static zero-CGO cross-platform binaries into dist/
+make build-all
+./dist/pqcmap-linux-amd64 version
+
+# Set up local Python analyzer virtualenv
+python3.12 -m venv .venv
+.venv/bin/pip install -e './analyzer[ast,dev]'
+
+# Run test and lint suites
+make test-go     # Go 1.27 race-detector suite across all packages
+make test-py     # Python 3.12 pytest suite (incl. CycloneDX 1.6/1.7 schemas & XSS/symlink checks)
+make lint        # go vet + ruff check + shellcheck
+```
+
+</details>
+
+---
+
+## Components Overview
+
+| Component | Stack | Purpose |
+| :--- | :--- | :--- |
+| **`pqcmap`** | Go 1.27 (`CGO_ENABLED=0`) | Single static cross-platform TLS/SSH scanner with two-pass hybrid PQC probing, RFC 7685 middlebox disambiguation, and independent KEX vs. cert-chain grading (`pqcmap.scan.v1` NDJSON). |
+| **`pqcmap-cbom`** | Python 3.12 + DuckDB | Offline analyzer correlating wire scans with CycloneDX 1.6/1.7 CBOMs (`cbomkit-theia`), scoring HNDL risk, diffing scans, exporting unified CycloneDX CBOMs, and rendering standalone CSP-hardened HTML dashboards. |
+| **`ast_plugin`** | stdlib `ast` + optional `py-tree-sitter` | Traces entrypoints to pinned TLS cipher lists and legacy crypto calls across Python, Go, JS/TS, Java, and C without requiring a Rust toolchain. |
+| **Air-Gapped Lab** | Docker Compose (`internal: true`) + Go 1.27 + OpenSSL 3.5.10 + OpenSSH 10.6p2 | Reproducible 7-endpoint testbed with live `cbomkit-theia`, MTU/DPI middlebox simulators, 20-iteration latency telemetry, and reference configs for Nginx, HAProxy, Caddy, GitLab, OpenSSH, and a test ML-DSA-87 CA. |
+
+---
+
+## Reproducible Air-Gapped Lab & Measured Telemetry
+
+Run the self-contained 7-endpoint Docker lab locally (or on an optional remote Docker host over SSH) to observe real PQC handshakes, middlebox failures, and `cbomkit-theia` correlation:
+
+```bash
+./scripts/run-pqcmap-lab.sh telemetry                                          # Runs on local Docker by default
+PQCMAP_REMOTE_HOST=user@lab-host.example ./scripts/run-pqcmap-lab.sh telemetry # Optional remote Docker host via SSH
+```
+
+### Measured Lab Snapshot (20 Iterations per Endpoint)
+
+| Endpoint | Readiness | Negotiated KEX / Auth | p50 Pass 1 → Pass 2 | ClientHello / Cert DER |
+| :--- | :--- | :--- | :--- | :--- |
+| `pqc-cnsa2-proxy` (`:8443`) | `CNSA_2_0_READY` | `SecP384r1MLKEM1024` + `ML-DSA-87` + `AES-256` | `2 ms → 3 ms` | `1,539 B` / `22,666 B` (3 graded; 2 sent) |
+| `hybrid-partial-proxy` (`:8443`) | `PARTIAL_KEX_ONLY` | `X25519MLKEM768` + `RSA-2048` (`aes256_gcm_supported: true`) | `5 ms → 3 ms` | `1,544 B` / `1,731 B` (2 certs) |
+| `legacy-tls-server` (`:8443`) | `NONE` | `X25519` + `RSA-2048` (TLS 1.2) | `5 ms → 4 ms` | `1,541 B` / `1,731 B` (2 certs) |
+| `middlebox-mtu-sim` (`:8443`) | `BLOCKED_MIDDLEBOX` | `middlebox_mtu_intolerance` (ctrl: `timeout`) | `3 ms → 1,001 ms` | `1,541 B` (ctrl `1,600 B`) |
+| `middlebox-dpi-sim` (`:8443`) | `BLOCKED_MIDDLEBOX` | `pqc_codepoint_intolerance` (ctrl: `tls_alert`) | `4 ms → 0 ms` | `1,541 B` (ctrl `1,600 B`) |
+| `openssh-pqc` (`:22`) | `PARTIAL_KEX_ONLY` | `mlkem768x25519-sha256` + `ssh-ed25519` | `26 ms → 12 ms` | zero auth sent |
+| `openssh-legacy` (`:22`) | `NONE` | `curve25519-sha256` + `ssh-ed25519` | `26 ms → 0 ms` | zero auth sent |
+
+---
+
+## Documentation & Reference Templates
+
+- **Getting Started Tutorial (Plain English):** [docs/tutorial.md](docs/tutorial.md)
+- **CLI Reference:** [docs/cli-reference.md](docs/cli-reference.md)
+- **Migration Playbook (Engineering Guide):** [docs/migration-playbook.md](docs/migration-playbook.md)
+- **Executive Brief Template:** [docs/executive-brief.md](docs/executive-brief.md)
+- **Sample Vendor PQC Evaluation Template:** [docs/vendor-procurement-rubric.md](docs/vendor-procurement-rubric.md) · [docs/vendor-procurement-rubric.csv](docs/vendor-procurement-rubric.csv)
+- **Architecture & Wire Specs:** [docs/architecture.md](docs/architecture.md)
+- **Security & Threat Model:** [docs/security-threat-model.md](docs/security-threat-model.md)
+- **Changelog:** [CHANGELOG.md](CHANGELOG.md)
+- **CI/CD & Release Pipelines:** `.github/workflows/ci.yml`, `.github/workflows/release-rehearsal.yml`, `.github/workflows/release.yml`, `.github/workflows/codeql.yml`, `.github/workflows/scorecard.yml`
+- **Lab Telemetry Artifacts:** `lab/telemetry/latency_mtu_summary.json`, `lab/telemetry/lab_dashboard.html`, `lab/telemetry/unified_lab.cdx-1.7.cbom.json`, `lab/telemetry/unified_lab.cdx-1.6.cbom.json`, `lab/telemetry/theia_lab.cbom.json`
+- **Reference Configs:** [init-mldsa-ca.sh](lab/configs/mldsa-ca/init-mldsa-ca.sh), [nginx-pqc.conf](lab/configs/reverse-proxy/nginx-pqc.conf), [haproxy-pqc.cfg](lab/configs/reverse-proxy/haproxy-pqc.cfg), [Caddyfile.pqc](lab/configs/reverse-proxy/Caddyfile.pqc), [gitlab-pqc.rb.snippet](lab/configs/gitlab/gitlab-pqc.rb.snippet), [10-pqc-hybrid.conf](lab/configs/openssh/10-pqc-hybrid.conf)
+
+## License
+
+Copyright 2026 Quashawn Ashley. Licensed under the Apache License 2.0 — see [LICENSE](LICENSE).

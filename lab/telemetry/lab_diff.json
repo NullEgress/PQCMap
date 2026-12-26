@@ -1,0 +1,68 @@
+{
+  "base_scan_id": "lab-baseline-v1",
+  "new_scan_id": "lab-migrated-v1",
+  "new_endpoints": [],
+  "removed_endpoints": [],
+  "kex_regressions": [],
+  "kex_upgrades": [
+    {
+      "endpoint_key": "ssh://openssh-pqc:22",
+      "from": "CLASSICAL_STRONG",
+      "to": "HYBRID_NIST"
+    },
+    {
+      "endpoint_key": "tls://hybrid-partial-proxy:8443",
+      "from": "CLASSICAL_STRONG",
+      "to": "HYBRID_NIST"
+    },
+    {
+      "endpoint_key": "tls://pqc-cnsa2-proxy:8443",
+      "from": "CLASSICAL_STRONG",
+      "to": "CNSA_2_0"
+    }
+  ],
+  "auth_regressions": [],
+  "auth_upgrades": [],
+  "readiness_regressions": [
+    {
+      "endpoint_key": "tls://middlebox-dpi-sim:8443",
+      "from": "PARTIAL_AUTH_ONLY",
+      "to": "BLOCKED_MIDDLEBOX"
+    },
+    {
+      "endpoint_key": "tls://middlebox-mtu-sim:8443",
+      "from": "PARTIAL_AUTH_ONLY",
+      "to": "BLOCKED_MIDDLEBOX"
+    }
+  ],
+  "cnsa2_regressions": [],
+  "cert_rotations": [],
+  "ssh_host_key_rotations": [],
+  "middlebox_changes": [
+    {
+      "endpoint_key": "tls://middlebox-dpi-sim:8443",
+      "from": "none",
+      "to": "pqc_codepoint_intolerance"
+    },
+    {
+      "endpoint_key": "tls://middlebox-mtu-sim:8443",
+      "from": "none",
+      "to": "middlebox_mtu_intolerance"
+    }
+  ],
+  "probe_recoveries": [],
+  "summary_counts": {
+    "new_endpoints": 0,
+    "removed_endpoints": 0,
+    "kex_regressions": 0,
+    "kex_upgrades": 3,
+    "auth_regressions": 0,
+    "auth_upgrades": 0,
+    "readiness_regressions": 2,
+    "cnsa2_regressions": 0,
+    "cert_rotations": 0,
+    "ssh_host_key_rotations": 0,
+    "middlebox_changes": 2,
+    "probe_recoveries": 0
+  }
+}

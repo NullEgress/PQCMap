@@ -1,0 +1,3515 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.7",
+  "serialNumber": "urn:uuid:ad09cdff-fb20-4a22-bd85-e37ad776cb97",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-25T22:42:28.207461Z",
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "name": "pqcmap-cbom",
+          "version": "0.1.0"
+        }
+      ]
+    },
+    "properties": [
+      {
+        "name": "pqcmap:scan_id",
+        "value": "lab-migrated-v1"
+      },
+      {
+        "name": "pqcmap:redacted",
+        "value": "false"
+      }
+    ]
+  },
+  "components": [
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo:curve25519-sha256",
+      "name": "curve25519-sha256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "other"
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "wire:ssh://openssh-legacy:22",
+      "name": "openssh-legacy (SSH)",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "ssh",
+          "version": "SSH-2.0-OpenSSH_10.6"
+        }
+      },
+      "properties": [
+        {
+          "name": "pqcmap:endpoint_key",
+          "value": "ssh://openssh-legacy:22"
+        },
+        {
+          "name": "pqcmap:kex_grade",
+          "value": "CLASSICAL_STRONG"
+        },
+        {
+          "name": "pqcmap:auth_grade",
+          "value": "CLASSICAL_STRONG"
+        },
+        {
+          "name": "pqcmap:chain_auth_grade",
+          "value": "CLASSICAL_STRONG"
+        },
+        {
+          "name": "pqcmap:pqc_readiness",
+          "value": "NONE"
+        },
+        {
+          "name": "pqcmap:cnsa2_compliant",
+          "value": "false"
+        },
+        {
+          "name": "pqcmap:cnsa2_kex_supported",
+          "value": "false"
+        },
+        {
+          "name": "pqcmap:middlebox_verdict",
+          "value": "none"
+        },
+        {
+          "name": "pqcmap:correlation_status",
+          "value": "shadow_wire_crypto"
+        },
+        {
+          "name": "pqcmap:hndl_tier",
+          "value": "HIGH"
+        },
+        {
+          "name": "pqcmap:hndl_score",
+          "value": "70"
+        },
+        {
+          "name": "pqcmap:regulatory_gates",
+          "value": "EO_14412,OMB_M26_15_2030_KEX,OMB_M26_15_2031_AUTH"
+        },
+        {
+          "name": "pqcmap:ssh_host_key_algo",
+          "value": "ssh-ed25519"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo:mlkem768x25519-sha256",
+      "name": "mlkem768x25519-sha256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kem",
+          "parameterSetIdentifier": "768",
+          "cryptoFunctions": [
+            "encapsulate",
+            "decapsulate",
+            "keyderive"
+          ]
+        },
+        "oid": "2.16.840.1.101.3.4.4.2"
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "wire:ssh://openssh-pqc:22",
+      "name": "openssh-pqc (SSH)",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "ssh",
+          "version": "SSH-2.0-OpenSSH_10.6"
+        }
+      },
+      "properties": [
+        {
+          "name": "pqcmap:endpoint_key",
+          "value": "ssh://openssh-pqc:22"
+        },
+        {
+          "name": "pqcmap:kex_grade",
+          "value": "HYBRID_NIST"
+        },
+        {
+          "name": "pqcmap:auth_grade",
+          "value": "CLASSICAL_STRONG"
+        },
+        {
+          "name": "pqcmap:chain_auth_grade",
+          "value": "CLASSICAL_STRONG"
+        },
+        {
+          "name": "pqcmap:pqc_readiness",
+          "value": "PARTIAL_KEX_ONLY"
+        },
+        {
+          "name": "pqcmap:cnsa2_compliant",
+          "value": "false"
+        },
+        {
+          "name": "pqcmap:cnsa2_kex_supported",
+          "value": "false"
+        },
+        {
+          "name": "pqcmap:middlebox_verdict",
+          "value": "none"
+        },
+        {
+          "name": "pqcmap:correlation_status",
+          "value": "shadow_wire_crypto"
+        },
+        {
+          "name": "pqcmap:hndl_tier",
+          "value": "MEDIUM"
+        },
+        {
+          "name": "pqcmap:hndl_score",
+          "value": "55"
+        },
+        {
+          "name": "pqcmap:regulatory_gates",
+          "value": "CNSA_2_0_2027_ACQUISITION,CNSA_2_0_2030_SIGNING,EO_14412"
+        },
+        {
+          "name": "pqcmap:ssh_host_key_algo",
+          "value": "ssh-ed25519"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo:x25519mlkem768",
+      "name": "X25519MLKEM768",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kem",
+          "parameterSetIdentifier": "768",
+          "cryptoFunctions": [
+            "encapsulate",
+            "decapsulate",
+            "keyderive"
+          ]
+        },
+        "oid": "2.16.840.1.101.3.4.4.2"
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "cert:tls://hybrid-partial-proxy:8443:0",
+      "name": "tls://hybrid-partial-proxy:8443 cert[0]",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "CN=hybrid-partial-proxy,O=PQCMap Lab",
+          "issuerName": "CN=PQCMap Lab Classical RSA Root CA,O=PQCMap Lab",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "notValidAfter": "2027-03-25T21:45:39Z"
+        }
+      },
+      "properties": [
+        {
+          "name": "pqcmap:cert_sha256",
+          "value": "sha256:23225cecf7a99488e62cca1fc987fe17c25771292da51aaac146ca4aa11b4bdf"
+        },
+        {
+          "name": "pqcmap:spki_sha256",
+          "value": "sha256:e7332eee65a280fbf254ee47ad05471b1efcf2f518a9f2f2b1907ecf1d110ba4"
+        },
+        {
+          "name": "pqcmap:pubkey_algorithm",
+          "value": "RSA"
+        },
+        {
+          "name": "pqcmap:signature_algorithm",
+          "value": "SHA256-RSA"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "23225cecf7a99488e62cca1fc987fe17c25771292da51aaac146ca4aa11b4bdf"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "cert:tls://hybrid-partial-proxy:8443:1",
+      "name": "tls://hybrid-partial-proxy:8443 cert[1]",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "CN=PQCMap Lab Classical RSA Root CA,O=PQCMap Lab",
+          "issuerName": "CN=PQCMap Lab Classical RSA Root CA,O=PQCMap Lab",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "notValidAfter": "2027-12-25T21:45:39Z"
+        }
+      },
+      "properties": [
+        {
+          "name": "pqcmap:cert_sha256",
+          "value": "sha256:e6a712d0315aac7da21cffd2700edefcee2820ac16cbfa65bf07c958f900bcd2"
+        },
+        {
+          "name": "pqcmap:spki_sha256",
+          "value": "sha256:6f0485c38b80225e875ab84e8d4c0842261e593e116d54fa0172b2212ff4dfbd"
+        },
+        {
+          "name": "pqcmap:pubkey_algorithm",
+          "value": "RSA"
+        },
+        {
+          "name": "pqcmap:signature_algorithm",
+          "value": "SHA256-RSA"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "e6a712d0315aac7da21cffd2700edefcee2820ac16cbfa65bf07c958f900bcd2"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "wire:tls://hybrid-partial-proxy:8443",
+      "name": "hybrid-partial-proxy (TLS)",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "tls",
+          "version": "1.3",
+          "cipherSuites": [
+            {
+              "name": "TLS_AES_128_GCM_SHA256"
+            }
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "pqcmap:endpoint_key",
+          "value": "tls://hybrid-partial-proxy:8443"
+        },
+        {
+          "name": "pqcmap:kex_grade",
+          "value": "HYBRID_NIST"
+        },
+        {
+          "name": "pqcmap:auth_grade",
+          "value": "CLASSICAL_STRONG"
+        },
+        {
+          "name": "pqcmap:chain_auth_grade",
+          "value": "CLASSICAL_STRONG"
+        },
+        {
+          "name": "pqcmap:pqc_readiness",
+          "value": "PARTIAL_KEX_ONLY"
+        },
+        {
+          "name": "pqcmap:cnsa2_compliant",
+          "value": "false"
+        },
+        {
+          "name": "pqcmap:cnsa2_kex_supported",
+          "value": "false"
+        },
+        {
+          "name": "pqcmap:middlebox_verdict",
+          "value": "none"
+        },
+        {
+          "name": "pqcmap:correlation_status",
+          "value": "matched"
+        },
+        {
+          "name": "pqcmap:hndl_tier",
+          "value": "MEDIUM"
+        },
+        {
+          "name": "pqcmap:hndl_score",
+          "value": "58"
+        },
+        {
+          "name": "pqcmap:regulatory_gates",
+          "value": "CNSA_2_0_2027_ACQUISITION,CNSA_2_0_2030_SIGNING,EO_14412"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo:x25519",
+      "name": "X25519",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "other"
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "cert:tls://legacy-tls-server:8443:0",
+      "name": "tls://legacy-tls-server:8443 cert[0]",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "CN=hybrid-partial-proxy,O=PQCMap Lab",
+          "issuerName": "CN=PQCMap Lab Classical RSA Root CA,O=PQCMap Lab",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "notValidAfter": "2027-03-25T21:45:39Z"
+        }
+      },
+      "properties": [
+        {
+          "name": "pqcmap:cert_sha256",
+          "value": "sha256:23225cecf7a99488e62cca1fc987fe17c25771292da51aaac146ca4aa11b4bdf"
+        },
+        {
+          "name": "pqcmap:spki_sha256",
+          "value": "sha256:e7332eee65a280fbf254ee47ad05471b1efcf2f518a9f2f2b1907ecf1d110ba4"
+        },
+        {
+          "name": "pqcmap:pubkey_algorithm",
+          "value": "RSA"
+        },
+        {
+          "name": "pqcmap:signature_algorithm",
+          "value": "SHA256-RSA"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "23225cecf7a99488e62cca1fc987fe17c25771292da51aaac146ca4aa11b4bdf"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "cert:tls://legacy-tls-server:8443:1",
+      "name": "tls://legacy-tls-server:8443 cert[1]",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "CN=PQCMap Lab Classical RSA Root CA,O=PQCMap Lab",
+          "issuerName": "CN=PQCMap Lab Classical RSA Root CA,O=PQCMap Lab",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "notValidAfter": "2027-12-25T21:45:39Z"
+        }
+      },
+      "properties": [
+        {
+          "name": "pqcmap:cert_sha256",
+          "value": "sha256:e6a712d0315aac7da21cffd2700edefcee2820ac16cbfa65bf07c958f900bcd2"
+        },
+        {
+          "name": "pqcmap:spki_sha256",
+          "value": "sha256:6f0485c38b80225e875ab84e8d4c0842261e593e116d54fa0172b2212ff4dfbd"
+        },
+        {
+          "name": "pqcmap:pubkey_algorithm",
+          "value": "RSA"
+        },
+        {
+          "name": "pqcmap:signature_algorithm",
+          "value": "SHA256-RSA"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "e6a712d0315aac7da21cffd2700edefcee2820ac16cbfa65bf07c958f900bcd2"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "wire:tls://legacy-tls-server:8443",
+      "name": "legacy-tls-server (TLS)",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "tls",
+          "version": "1.2",
+          "cipherSuites": [
+            {
+              "name": "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"
+            }
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "pqcmap:endpoint_key",
+          "value": "tls://legacy-tls-server:8443"
+        },
+        {
+          "name": "pqcmap:kex_grade",
+          "value": "CLASSICAL_STRONG"
+        },
+        {
+          "name": "pqcmap:auth_grade",
+          "value": "CLASSICAL_STRONG"
+        },
+        {
+          "name": "pqcmap:chain_auth_grade",
+          "value": "CLASSICAL_STRONG"
+        },
+        {
+          "name": "pqcmap:pqc_readiness",
+          "value": "NONE"
+        },
+        {
+          "name": "pqcmap:cnsa2_compliant",
+          "value": "false"
+        },
+        {
+          "name": "pqcmap:cnsa2_kex_supported",
+          "value": "false"
+        },
+        {
+          "name": "pqcmap:middlebox_verdict",
+          "value": "none"
+        },
+        {
+          "name": "pqcmap:correlation_status",
+          "value": "matched"
+        },
+        {
+          "name": "pqcmap:hndl_tier",
+          "value": "CRITICAL"
+        },
+        {
+          "name": "pqcmap:hndl_score",
+          "value": "93"
+        },
+        {
+          "name": "pqcmap:regulatory_gates",
+          "value": "CNSA_2_0_2027_ACQUISITION,CNSA_2_0_2030_SIGNING,EO_14412"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo:ml-dsa-87",
+      "name": "ML-DSA-87",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "parameterSetIdentifier": "87",
+          "cryptoFunctions": [
+            "sign",
+            "verify"
+          ]
+        },
+        "oid": "2.16.840.1.101.3.4.3.19"
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "cert:tls://middlebox-dpi-sim:8443:0",
+      "name": "tls://middlebox-dpi-sim:8443 cert[0]",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "CN=pqc-cnsa2-proxy,O=PQCMap Lab",
+          "issuerName": "CN=PQCMap Lab ML-DSA-87 Intermediate CA,O=PQCMap Lab",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "notValidAfter": "2027-03-25T21:45:39Z",
+          "subjectPublicKeyRef": "algo:ml-dsa-87",
+          "signatureAlgorithmRef": "algo:ml-dsa-87"
+        }
+      },
+      "properties": [
+        {
+          "name": "pqcmap:cert_sha256",
+          "value": "sha256:a377c6c697179c2d3d738bafeb39d8311cd8e064fe5d648fe656663222f43a67"
+        },
+        {
+          "name": "pqcmap:spki_sha256",
+          "value": "sha256:cfd2877a653d2b4d29a99167de05aae6f862e8d4acb92747cded0610547590a8"
+        },
+        {
+          "name": "pqcmap:pubkey_algorithm",
+          "value": "ML-DSA-87"
+        },
+        {
+          "name": "pqcmap:signature_algorithm",
+          "value": "ML-DSA-87"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "a377c6c697179c2d3d738bafeb39d8311cd8e064fe5d648fe656663222f43a67"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "cert:tls://middlebox-dpi-sim:8443:1",
+      "name": "tls://middlebox-dpi-sim:8443 cert[1]",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "CN=PQCMap Lab ML-DSA-87 Intermediate CA,O=PQCMap Lab",
+          "issuerName": "CN=PQCMap Lab ML-DSA-87 Root CA,O=PQCMap Lab",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "notValidAfter": "2027-06-23T21:45:39Z",
+          "subjectPublicKeyRef": "algo:ml-dsa-87",
+          "signatureAlgorithmRef": "algo:ml-dsa-87"
+        }
+      },
+      "properties": [
+        {
+          "name": "pqcmap:cert_sha256",
+          "value": "sha256:a956a253dd0e07dfff35d5d4f170741012529aa1b44fc556228ea0dda0ece23e"
+        },
+        {
+          "name": "pqcmap:spki_sha256",
+          "value": "sha256:9a9bb1ebcacf0e12d1bd2fab41b93d0183516d15d3268a3f76fb4b824bbea253"
+        },
+        {
+          "name": "pqcmap:pubkey_algorithm",
+          "value": "ML-DSA-87"
+        },
+        {
+          "name": "pqcmap:signature_algorithm",
+          "value": "ML-DSA-87"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "a956a253dd0e07dfff35d5d4f170741012529aa1b44fc556228ea0dda0ece23e"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "cert:tls://middlebox-dpi-sim:8443:2",
+      "name": "tls://middlebox-dpi-sim:8443 cert[2]",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "CN=PQCMap Lab ML-DSA-87 Root CA,O=PQCMap Lab",
+          "issuerName": "CN=PQCMap Lab ML-DSA-87 Root CA,O=PQCMap Lab",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "notValidAfter": "2027-12-25T21:45:39Z",
+          "subjectPublicKeyRef": "algo:ml-dsa-87",
+          "signatureAlgorithmRef": "algo:ml-dsa-87"
+        }
+      },
+      "properties": [
+        {
+          "name": "pqcmap:cert_sha256",
+          "value": "sha256:a0058685d64dd02178158bec574e02ba40472584ab67ce6b79aa36409df8807a"
+        },
+        {
+          "name": "pqcmap:spki_sha256",
+          "value": "sha256:a525621fd7d7a7fdd6e9dfac77b7df0b3be903da77a06f4ff26aaaf601946365"
+        },
+        {
+          "name": "pqcmap:pubkey_algorithm",
+          "value": "ML-DSA-87"
+        },
+        {
+          "name": "pqcmap:signature_algorithm",
+          "value": "ML-DSA-87"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "a0058685d64dd02178158bec574e02ba40472584ab67ce6b79aa36409df8807a"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "wire:tls://middlebox-dpi-sim:8443",
+      "name": "middlebox-dpi-sim (TLS)",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "tls",
+          "version": "1.3",
+          "cipherSuites": [
+            {
+              "name": "TLS_AES_256_GCM_SHA384"
+            }
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "pqcmap:endpoint_key",
+          "value": "tls://middlebox-dpi-sim:8443"
+        },
+        {
+          "name": "pqcmap:kex_grade",
+          "value": "CLASSICAL_STRONG"
+        },
+        {
+          "name": "pqcmap:auth_grade",
+          "value": "CNSA_2_0"
+        },
+        {
+          "name": "pqcmap:chain_auth_grade",
+          "value": "CNSA_2_0"
+        },
+        {
+          "name": "pqcmap:pqc_readiness",
+          "value": "BLOCKED_MIDDLEBOX"
+        },
+        {
+          "name": "pqcmap:cnsa2_compliant",
+          "value": "false"
+        },
+        {
+          "name": "pqcmap:cnsa2_kex_supported",
+          "value": "false"
+        },
+        {
+          "name": "pqcmap:middlebox_verdict",
+          "value": "pqc_codepoint_intolerance"
+        },
+        {
+          "name": "pqcmap:correlation_status",
+          "value": "matched"
+        },
+        {
+          "name": "pqcmap:hndl_tier",
+          "value": "CRITICAL"
+        },
+        {
+          "name": "pqcmap:hndl_score",
+          "value": "93"
+        },
+        {
+          "name": "pqcmap:regulatory_gates",
+          "value": "EO_14412,OMB_M26_15_2030_KEX,OMB_M26_15_2031_AUTH"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "cert:tls://middlebox-mtu-sim:8443:0",
+      "name": "tls://middlebox-mtu-sim:8443 cert[0]",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "CN=pqc-cnsa2-proxy,O=PQCMap Lab",
+          "issuerName": "CN=PQCMap Lab ML-DSA-87 Intermediate CA,O=PQCMap Lab",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "notValidAfter": "2027-03-25T21:45:39Z",
+          "subjectPublicKeyRef": "algo:ml-dsa-87",
+          "signatureAlgorithmRef": "algo:ml-dsa-87"
+        }
+      },
+      "properties": [
+        {
+          "name": "pqcmap:cert_sha256",
+          "value": "sha256:a377c6c697179c2d3d738bafeb39d8311cd8e064fe5d648fe656663222f43a67"
+        },
+        {
+          "name": "pqcmap:spki_sha256",
+          "value": "sha256:cfd2877a653d2b4d29a99167de05aae6f862e8d4acb92747cded0610547590a8"
+        },
+        {
+          "name": "pqcmap:pubkey_algorithm",
+          "value": "ML-DSA-87"
+        },
+        {
+          "name": "pqcmap:signature_algorithm",
+          "value": "ML-DSA-87"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "a377c6c697179c2d3d738bafeb39d8311cd8e064fe5d648fe656663222f43a67"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "cert:tls://middlebox-mtu-sim:8443:1",
+      "name": "tls://middlebox-mtu-sim:8443 cert[1]",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "CN=PQCMap Lab ML-DSA-87 Intermediate CA,O=PQCMap Lab",
+          "issuerName": "CN=PQCMap Lab ML-DSA-87 Root CA,O=PQCMap Lab",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "notValidAfter": "2027-06-23T21:45:39Z",
+          "subjectPublicKeyRef": "algo:ml-dsa-87",
+          "signatureAlgorithmRef": "algo:ml-dsa-87"
+        }
+      },
+      "properties": [
+        {
+          "name": "pqcmap:cert_sha256",
+          "value": "sha256:a956a253dd0e07dfff35d5d4f170741012529aa1b44fc556228ea0dda0ece23e"
+        },
+        {
+          "name": "pqcmap:spki_sha256",
+          "value": "sha256:9a9bb1ebcacf0e12d1bd2fab41b93d0183516d15d3268a3f76fb4b824bbea253"
+        },
+        {
+          "name": "pqcmap:pubkey_algorithm",
+          "value": "ML-DSA-87"
+        },
+        {
+          "name": "pqcmap:signature_algorithm",
+          "value": "ML-DSA-87"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "a956a253dd0e07dfff35d5d4f170741012529aa1b44fc556228ea0dda0ece23e"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "cert:tls://middlebox-mtu-sim:8443:2",
+      "name": "tls://middlebox-mtu-sim:8443 cert[2]",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "CN=PQCMap Lab ML-DSA-87 Root CA,O=PQCMap Lab",
+          "issuerName": "CN=PQCMap Lab ML-DSA-87 Root CA,O=PQCMap Lab",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "notValidAfter": "2027-12-25T21:45:39Z",
+          "subjectPublicKeyRef": "algo:ml-dsa-87",
+          "signatureAlgorithmRef": "algo:ml-dsa-87"
+        }
+      },
+      "properties": [
+        {
+          "name": "pqcmap:cert_sha256",
+          "value": "sha256:a0058685d64dd02178158bec574e02ba40472584ab67ce6b79aa36409df8807a"
+        },
+        {
+          "name": "pqcmap:spki_sha256",
+          "value": "sha256:a525621fd7d7a7fdd6e9dfac77b7df0b3be903da77a06f4ff26aaaf601946365"
+        },
+        {
+          "name": "pqcmap:pubkey_algorithm",
+          "value": "ML-DSA-87"
+        },
+        {
+          "name": "pqcmap:signature_algorithm",
+          "value": "ML-DSA-87"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "a0058685d64dd02178158bec574e02ba40472584ab67ce6b79aa36409df8807a"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "wire:tls://middlebox-mtu-sim:8443",
+      "name": "middlebox-mtu-sim (TLS)",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "tls",
+          "version": "1.3",
+          "cipherSuites": [
+            {
+              "name": "TLS_AES_256_GCM_SHA384"
+            }
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "pqcmap:endpoint_key",
+          "value": "tls://middlebox-mtu-sim:8443"
+        },
+        {
+          "name": "pqcmap:kex_grade",
+          "value": "CLASSICAL_STRONG"
+        },
+        {
+          "name": "pqcmap:auth_grade",
+          "value": "CNSA_2_0"
+        },
+        {
+          "name": "pqcmap:chain_auth_grade",
+          "value": "CNSA_2_0"
+        },
+        {
+          "name": "pqcmap:pqc_readiness",
+          "value": "BLOCKED_MIDDLEBOX"
+        },
+        {
+          "name": "pqcmap:cnsa2_compliant",
+          "value": "false"
+        },
+        {
+          "name": "pqcmap:cnsa2_kex_supported",
+          "value": "false"
+        },
+        {
+          "name": "pqcmap:middlebox_verdict",
+          "value": "middlebox_mtu_intolerance"
+        },
+        {
+          "name": "pqcmap:correlation_status",
+          "value": "matched"
+        },
+        {
+          "name": "pqcmap:hndl_tier",
+          "value": "CRITICAL"
+        },
+        {
+          "name": "pqcmap:hndl_score",
+          "value": "93"
+        },
+        {
+          "name": "pqcmap:regulatory_gates",
+          "value": "EO_14412,OMB_M26_15_2030_KEX,OMB_M26_15_2031_AUTH"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo:secp384r1mlkem1024",
+      "name": "SecP384r1MLKEM1024",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kem",
+          "parameterSetIdentifier": "1024",
+          "cryptoFunctions": [
+            "encapsulate",
+            "decapsulate",
+            "keyderive"
+          ]
+        },
+        "oid": "2.16.840.1.101.3.4.4.3"
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "cert:tls://pqc-cnsa2-proxy:8443:0",
+      "name": "tls://pqc-cnsa2-proxy:8443 cert[0]",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "CN=pqc-cnsa2-proxy,O=PQCMap Lab",
+          "issuerName": "CN=PQCMap Lab ML-DSA-87 Intermediate CA,O=PQCMap Lab",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "notValidAfter": "2027-03-25T21:45:39Z",
+          "subjectPublicKeyRef": "algo:ml-dsa-87",
+          "signatureAlgorithmRef": "algo:ml-dsa-87"
+        }
+      },
+      "properties": [
+        {
+          "name": "pqcmap:cert_sha256",
+          "value": "sha256:a377c6c697179c2d3d738bafeb39d8311cd8e064fe5d648fe656663222f43a67"
+        },
+        {
+          "name": "pqcmap:spki_sha256",
+          "value": "sha256:cfd2877a653d2b4d29a99167de05aae6f862e8d4acb92747cded0610547590a8"
+        },
+        {
+          "name": "pqcmap:pubkey_algorithm",
+          "value": "ML-DSA-87"
+        },
+        {
+          "name": "pqcmap:signature_algorithm",
+          "value": "ML-DSA-87"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "a377c6c697179c2d3d738bafeb39d8311cd8e064fe5d648fe656663222f43a67"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "cert:tls://pqc-cnsa2-proxy:8443:1",
+      "name": "tls://pqc-cnsa2-proxy:8443 cert[1]",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "CN=PQCMap Lab ML-DSA-87 Intermediate CA,O=PQCMap Lab",
+          "issuerName": "CN=PQCMap Lab ML-DSA-87 Root CA,O=PQCMap Lab",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "notValidAfter": "2027-06-23T21:45:39Z",
+          "subjectPublicKeyRef": "algo:ml-dsa-87",
+          "signatureAlgorithmRef": "algo:ml-dsa-87"
+        }
+      },
+      "properties": [
+        {
+          "name": "pqcmap:cert_sha256",
+          "value": "sha256:a956a253dd0e07dfff35d5d4f170741012529aa1b44fc556228ea0dda0ece23e"
+        },
+        {
+          "name": "pqcmap:spki_sha256",
+          "value": "sha256:9a9bb1ebcacf0e12d1bd2fab41b93d0183516d15d3268a3f76fb4b824bbea253"
+        },
+        {
+          "name": "pqcmap:pubkey_algorithm",
+          "value": "ML-DSA-87"
+        },
+        {
+          "name": "pqcmap:signature_algorithm",
+          "value": "ML-DSA-87"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "a956a253dd0e07dfff35d5d4f170741012529aa1b44fc556228ea0dda0ece23e"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "cert:tls://pqc-cnsa2-proxy:8443:2",
+      "name": "tls://pqc-cnsa2-proxy:8443 cert[2]",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "CN=PQCMap Lab ML-DSA-87 Root CA,O=PQCMap Lab",
+          "issuerName": "CN=PQCMap Lab ML-DSA-87 Root CA,O=PQCMap Lab",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "notValidAfter": "2027-12-25T21:45:39Z",
+          "subjectPublicKeyRef": "algo:ml-dsa-87",
+          "signatureAlgorithmRef": "algo:ml-dsa-87"
+        }
+      },
+      "properties": [
+        {
+          "name": "pqcmap:cert_sha256",
+          "value": "sha256:a0058685d64dd02178158bec574e02ba40472584ab67ce6b79aa36409df8807a"
+        },
+        {
+          "name": "pqcmap:spki_sha256",
+          "value": "sha256:a525621fd7d7a7fdd6e9dfac77b7df0b3be903da77a06f4ff26aaaf601946365"
+        },
+        {
+          "name": "pqcmap:pubkey_algorithm",
+          "value": "ML-DSA-87"
+        },
+        {
+          "name": "pqcmap:signature_algorithm",
+          "value": "ML-DSA-87"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "a0058685d64dd02178158bec574e02ba40472584ab67ce6b79aa36409df8807a"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "wire:tls://pqc-cnsa2-proxy:8443",
+      "name": "pqc-cnsa2-proxy (TLS)",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "tls",
+          "version": "1.3",
+          "cipherSuites": [
+            {
+              "name": "TLS_AES_256_GCM_SHA384"
+            }
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "pqcmap:endpoint_key",
+          "value": "tls://pqc-cnsa2-proxy:8443"
+        },
+        {
+          "name": "pqcmap:kex_grade",
+          "value": "CNSA_2_0"
+        },
+        {
+          "name": "pqcmap:auth_grade",
+          "value": "CNSA_2_0"
+        },
+        {
+          "name": "pqcmap:chain_auth_grade",
+          "value": "CNSA_2_0"
+        },
+        {
+          "name": "pqcmap:pqc_readiness",
+          "value": "CNSA_2_0_READY"
+        },
+        {
+          "name": "pqcmap:cnsa2_compliant",
+          "value": "true"
+        },
+        {
+          "name": "pqcmap:cnsa2_kex_supported",
+          "value": "true"
+        },
+        {
+          "name": "pqcmap:middlebox_verdict",
+          "value": "none"
+        },
+        {
+          "name": "pqcmap:correlation_status",
+          "value": "matched"
+        },
+        {
+          "name": "pqcmap:hndl_tier",
+          "value": "LOW"
+        },
+        {
+          "name": "pqcmap:hndl_score",
+          "value": "13"
+        },
+        {
+          "name": "pqcmap:regulatory_gates",
+          "value": "CNSA_2_0_2027_ACQUISITION,CNSA_2_0_2030_SIGNING,EO_14412"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:00af66e7-9d32-4a93-af7b-e2f2da3b9a73",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "ML-DSA",
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "parameterSetIdentifier": "87",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "2.16.840.1.101.3.4.3.19"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-server-leaf.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:00e641f9-afd4-4563-a459-de63e5c2e30e",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "certificateFileExtension": "pem",
+          "certificateFormat": "X.509",
+          "issuerName": "PQCMap Lab ML-DSA-87 Root CA",
+          "notValidAfter": "2027-06-23T21:45:39Z",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:bddfe48a-5c34-4ab2-9d1f-104d6164f8a9",
+              "type": "algorithm"
+            },
+            {
+              "ref": "cbom:lab-theia:52035574-eaf3-4b7d-a6ec-2e870df4b4f7",
+              "type": "publicKey"
+            }
+          ],
+          "subjectName": "PQCMap Lab ML-DSA-87 Intermediate CA"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-server-chain.pem"
+          }
+        ]
+      },
+      "name": "PQCMap Lab ML-DSA-87 Intermediate CA",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:0bdf97f5-82ba-48bc-9f53-ef5cad06b398",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "certificateFileExtension": "pem",
+          "certificateFormat": "X.509",
+          "issuerName": "PQCMap Lab ML-DSA-87 Root CA",
+          "notValidAfter": "2027-06-23T21:45:39Z",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:156e1db2-b468-41b8-974c-efa35d296f24",
+              "type": "algorithm"
+            },
+            {
+              "ref": "cbom:lab-theia:cd4f9f10-716b-4b74-b1a7-9f2438bd615e",
+              "type": "publicKey"
+            }
+          ],
+          "subjectName": "PQCMap Lab ML-DSA-87 Intermediate CA"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-intermediate.pem"
+          }
+        ]
+      },
+      "name": "PQCMap Lab ML-DSA-87 Intermediate CA",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:0f4f654c-cbd8-4755-a611-83f5e33a9fc9",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "ML-DSA",
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "parameterSetIdentifier": "87",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "2.16.840.1.101.3.4.3.19"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-server-leaf.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:122b56e2-ba0a-4179-84ec-fc39bb8e3c36",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "cryptoFunctions": [
+            "sign"
+          ],
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "1.2.840.113549.1.1.1"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "dormant/legacy-rsa-1024.pem"
+          }
+        ]
+      },
+      "name": "RSA",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:12c87c7f-9ace-4cd0-966e-2e9af466682d",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "oid": "1.2.840.113549.1.1.1",
+        "relatedCryptoMaterialProperties": {
+          "format": "DER",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:1649b24e-c6e2-4866-8a44-95c1f43a8529",
+              "type": "algorithm"
+            }
+          ],
+          "size": 2048,
+          "type": "public-key",
+          "value": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAweLjcOvfALrnFw7al/x4lyLUc9bl+N+cpOeQfda78VLr7zLrRpezw7+MMqQFYSKsYZo8om4kGLTzjLtfc/7pY1yoOKERH+CqSYSleIhodAeefzUg0vZtX7AWbEzhZpYFIYDDxpHty1MR2VXOsU5L3ozjXv52rV2GPw1qf0uuQ6uMB6nOBIEbJis23tfS4in0OJpxRgmtz8EiQ3oZs1gfMUizu+ZT1YtUn5XsON94vCeyHU0H1aEvvLy+w0pduAIv6dpILe26o0IwhvRHxDGAzaZn3GdMQVuZ+NC/2dtWrIuJd6eUKtUYa5fxS0GYfFsIDkFY32lqKVTxOYFwnKwVOQIDAQAB"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "rsa-root.pem"
+          }
+        ]
+      },
+      "name": "RSA-2048",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        },
+        {
+          "name": "pqcmap:correlation_status",
+          "value": "matched"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:156e1db2-b468-41b8-974c-efa35d296f24",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "ML-DSA",
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "parameterSetIdentifier": "87",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "2.16.840.1.101.3.4.3.19"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-intermediate.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:1649b24e-c6e2-4866-8a44-95c1f43a8529",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "cryptoFunctions": [
+            "sign"
+          ],
+          "parameterSetIdentifier": "2048",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "1.2.840.113549.1.1.1"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "rsa-root.pem"
+          }
+        ]
+      },
+      "name": "RSA-2048",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:1bf59eb8-eda9-475c-992d-6a22b1eafbfc",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "ML-DSA",
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "parameterSetIdentifier": "87",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "2.16.840.1.101.3.4.3.19"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lab-ca-bundle.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:1f6805c5-2eee-466c-8c7f-85289b02f242",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "ML-DSA",
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "parameterSetIdentifier": "87",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "2.16.840.1.101.3.4.3.19"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-server-chain.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:21bcb4f5-8805-4b68-94d8-36b160530030",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "oid": "2.16.840.1.101.3.4.3.19",
+        "relatedCryptoMaterialProperties": {
+          "format": "DER",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:0f4f654c-cbd8-4755-a611-83f5e33a9fc9",
+              "type": "algorithm"
+            }
+          ],
+          "size": 20736,
+          "type": "public-key",
+          "value": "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"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-server-leaf.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        },
+        {
+          "name": "pqcmap:correlation_status",
+          "value": "matched"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:2686b72e-7906-481b-990c-298a3c67b12c",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "certificateFileExtension": "pem",
+          "certificateFormat": "X.509",
+          "issuerName": "PQCMap Lab ML-DSA-87 Intermediate CA",
+          "notValidAfter": "2027-03-25T21:45:39Z",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:de667550-62f4-449e-bd73-2225961ad737",
+              "type": "algorithm"
+            },
+            {
+              "ref": "cbom:lab-theia:e04b9470-3cba-423f-8d51-692505f517cc",
+              "type": "publicKey"
+            }
+          ],
+          "subjectName": "pqc-cnsa2-proxy"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-server-chain.pem"
+          }
+        ]
+      },
+      "name": "pqc-cnsa2-proxy",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:2ab88050-a1f5-40b1-a351-e173d393f187",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "oid": "2.16.840.1.101.3.4.3.19",
+        "relatedCryptoMaterialProperties": {
+          "format": "PEM",
+          "type": "private-key"
+        }
+      },
+      "description": "Identified a Private Key, which may compromise cryptographic security and sensitive data encryption.",
+      "evidence": {
+        "occurrences": [
+          {
+            "line": 0,
+            "location": "mldsa87-server-key.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:2dfec1be-592e-463c-a8e0-4ab04811f125",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "SHA-2",
+          "cryptoFunctions": [
+            "digest"
+          ],
+          "parameterSetIdentifier": "256",
+          "primitive": "hash"
+        },
+        "assetType": "algorithm"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "dormant/legacy-rsa-1024.pem"
+          }
+        ]
+      },
+      "name": "SHA-256",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:36b787e6-3ae1-45b0-8a98-758cc33fefbc",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "oid": "1.2.840.113549.1.1.1",
+        "relatedCryptoMaterialProperties": {
+          "format": "DER",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:64c35b11-0415-4c49-9bb1-bda978818b32",
+              "type": "algorithm"
+            }
+          ],
+          "size": 2048,
+          "type": "public-key",
+          "value": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAweLjcOvfALrnFw7al/x4lyLUc9bl+N+cpOeQfda78VLr7zLrRpezw7+MMqQFYSKsYZo8om4kGLTzjLtfc/7pY1yoOKERH+CqSYSleIhodAeefzUg0vZtX7AWbEzhZpYFIYDDxpHty1MR2VXOsU5L3ozjXv52rV2GPw1qf0uuQ6uMB6nOBIEbJis23tfS4in0OJpxRgmtz8EiQ3oZs1gfMUizu+ZT1YtUn5XsON94vCeyHU0H1aEvvLy+w0pduAIv6dpILe26o0IwhvRHxDGAzaZn3GdMQVuZ+NC/2dtWrIuJd6eUKtUYa5fxS0GYfFsIDkFY32lqKVTxOYFwnKwVOQIDAQAB"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "rsa-server-chain.pem"
+          }
+        ]
+      },
+      "name": "RSA-2048",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        },
+        {
+          "name": "pqcmap:correlation_status",
+          "value": "matched"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:39d5980f-4c40-4dcd-9505-ac3804c24f01",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "oid": "1.2.840.113549.1.1.1",
+        "relatedCryptoMaterialProperties": {
+          "format": "DER",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:fd76cd33-3239-4260-bcb5-1de33ce32334",
+              "type": "algorithm"
+            }
+          ],
+          "size": 2048,
+          "type": "public-key",
+          "value": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyCGsQri0LBCR0XiPHK6gVWGErfQ7FHvXmji7M4MUpjrfwPG4cttfghK4VASNgBNni9OxOQ6hS3WCBh0YnYeFLODEmOzjRxmFS8YH+m0bsJHV1xuANEdi3agrb7XN1rp7qllOWdl08wWU10/ljldWxGt5zkf/cP3UB0cxI4EhlDejbHc1/9TL5FduasniiQx6e0i4sBNcEB5a9Sy++hRbc5A2PuxEG6aKMLyeHtXd09zY3hr8+qtLufg1kdKV4ZbvJsbtlV/7cV5/K88BrG8PTKGgn1k/JRGlLHU8l2MhPJHc953ntU3bqtHESh7Dgd3NXvEwyf8SnGOpD/RsIiZDiQIDAQAB"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "rsa-server-chain.pem"
+          }
+        ]
+      },
+      "name": "RSA-2048",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        },
+        {
+          "name": "pqcmap:correlation_status",
+          "value": "matched"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:3f524524-33fb-42ec-8838-b6c9fa9f429c",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "cryptoFunctions": [
+            "sign"
+          ],
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "1.2.840.113549.1.1.1"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "rsa-server-chain.pem"
+          }
+        ]
+      },
+      "name": "RSA",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:3f5c39b2-114c-4d7f-b64c-daae09aba372",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "SHA-2",
+          "cryptoFunctions": [
+            "digest"
+          ],
+          "parameterSetIdentifier": "256",
+          "primitive": "hash"
+        },
+        "assetType": "algorithm"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "rsa-root.pem"
+          }
+        ]
+      },
+      "name": "SHA-256",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:46789fe3-f1dc-4237-8294-dfb25c797986",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "cryptoFunctions": [
+            "sign"
+          ],
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "1.2.840.113549.1.1.1"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "rsa-root.pem"
+          }
+        ]
+      },
+      "name": "RSA",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:48fa0d7b-6d34-41b8-a313-2a2f72010598",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "oid": "1.2.840.113549.1.1.1",
+        "relatedCryptoMaterialProperties": {
+          "format": "PEM",
+          "size": 2048,
+          "type": "private-key"
+        }
+      },
+      "description": "Identified a Private Key, which may compromise cryptographic security and sensitive data encryption.",
+      "evidence": {
+        "occurrences": [
+          {
+            "line": 0,
+            "location": "rsa-server-key.pem"
+          }
+        ]
+      },
+      "name": "RSA-2048",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        },
+        {
+          "name": "pqcmap:correlation_status",
+          "value": "dormant_disk_crypto"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:4930f8a2-0266-48f5-9313-be3a8bde7ac1",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "ML-DSA",
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "parameterSetIdentifier": "87",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "2.16.840.1.101.3.4.3.19"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-root.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:4acfa3c1-9538-4c8d-82e0-995161d5121e",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "ML-DSA",
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "parameterSetIdentifier": "87",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "2.16.840.1.101.3.4.3.19"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-server-chain.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:52035574-eaf3-4b7d-a6ec-2e870df4b4f7",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "oid": "2.16.840.1.101.3.4.3.19",
+        "relatedCryptoMaterialProperties": {
+          "format": "DER",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:1f6805c5-2eee-466c-8c7f-85289b02f242",
+              "type": "algorithm"
+            }
+          ],
+          "size": 20736,
+          "type": "public-key",
+          "value": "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"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-server-chain.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        },
+        {
+          "name": "pqcmap:correlation_status",
+          "value": "matched"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:53ecf024-956e-4179-8eee-46514df51360",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "oid": "1.2.840.113549.1.1.1",
+        "relatedCryptoMaterialProperties": {
+          "format": "DER",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:7e132934-fe50-4153-aba6-313b993c6e81",
+              "type": "algorithm"
+            }
+          ],
+          "size": 2048,
+          "type": "public-key",
+          "value": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAweLjcOvfALrnFw7al/x4lyLUc9bl+N+cpOeQfda78VLr7zLrRpezw7+MMqQFYSKsYZo8om4kGLTzjLtfc/7pY1yoOKERH+CqSYSleIhodAeefzUg0vZtX7AWbEzhZpYFIYDDxpHty1MR2VXOsU5L3ozjXv52rV2GPw1qf0uuQ6uMB6nOBIEbJis23tfS4in0OJpxRgmtz8EiQ3oZs1gfMUizu+ZT1YtUn5XsON94vCeyHU0H1aEvvLy+w0pduAIv6dpILe26o0IwhvRHxDGAzaZn3GdMQVuZ+NC/2dtWrIuJd6eUKtUYa5fxS0GYfFsIDkFY32lqKVTxOYFwnKwVOQIDAQAB"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lab-ca-bundle.pem"
+          }
+        ]
+      },
+      "name": "RSA-2048",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        },
+        {
+          "name": "pqcmap:correlation_status",
+          "value": "matched"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:57269ed6-5c79-4de2-9728-14db6098ea36",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "certificateFileExtension": "pem",
+          "certificateFormat": "X.509",
+          "issuerName": "PQCMap Lab Classical RSA Root CA",
+          "notValidAfter": "2027-03-25T21:45:39Z",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:5ce7df2d-d927-4bd1-af68-742aca28f91a",
+              "type": "algorithm"
+            },
+            {
+              "ref": "cbom:lab-theia:39d5980f-4c40-4dcd-9505-ac3804c24f01",
+              "type": "publicKey"
+            }
+          ],
+          "subjectName": "hybrid-partial-proxy"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "rsa-server-chain.pem"
+          }
+        ]
+      },
+      "name": "hybrid-partial-proxy",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:58d884c5-fabc-4693-9a5b-b7fce2d460f4",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "certificateFileExtension": "pem",
+          "certificateFormat": "X.509",
+          "issuerName": "PQCMap Lab Classical RSA Root CA",
+          "notValidAfter": "2027-12-25T21:45:39Z",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:abc9530f-7044-4c62-8d1e-81e23e66793f",
+              "type": "algorithm"
+            },
+            {
+              "ref": "cbom:lab-theia:53ecf024-956e-4179-8eee-46514df51360",
+              "type": "publicKey"
+            }
+          ],
+          "subjectName": "PQCMap Lab Classical RSA Root CA"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lab-ca-bundle.pem"
+          }
+        ]
+      },
+      "name": "PQCMap Lab Classical RSA Root CA",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:58ee6fa1-3a69-4024-9926-5fc82971e8c9",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "certificateFileExtension": "pem",
+          "certificateFormat": "X.509",
+          "issuerName": "dormant-legacy.internal.lab",
+          "notValidAfter": "2027-01-24T21:45:39Z",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:6fc9ea90-a4f0-4dcd-8e16-3f63cb1faeeb",
+              "type": "algorithm"
+            },
+            {
+              "ref": "cbom:lab-theia:94ea2da7-def5-4abf-88ba-cba025bca427",
+              "type": "publicKey"
+            }
+          ],
+          "subjectName": "dormant-legacy.internal.lab"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "dormant/legacy-rsa-1024.pem"
+          }
+        ]
+      },
+      "name": "dormant-legacy.internal.lab",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        },
+        {
+          "name": "pqcmap:correlation_status",
+          "value": "dormant_disk_crypto"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:5a94e845-e2c0-4df2-b25f-b381495c2f22",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "SHA-2",
+          "cryptoFunctions": [
+            "digest"
+          ],
+          "parameterSetIdentifier": "256",
+          "primitive": "hash"
+        },
+        "assetType": "algorithm"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "rsa-server-chain.pem"
+          }
+        ]
+      },
+      "name": "SHA-256",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:5ce7df2d-d927-4bd1-af68-742aca28f91a",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "RSASSA-PKCS1",
+          "cryptoFunctions": [
+            "sign"
+          ],
+          "padding": "pkcs1v15",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "1.2.840.113549.1.1.11"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "rsa-server-chain.pem"
+          }
+        ]
+      },
+      "name": "RSA-PKCS1-1.5-SHA-256",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:5dd1dea6-0447-4ce6-9afe-54fe5ecb12ea",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "cryptoFunctions": [
+            "sign"
+          ],
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "1.2.840.113549.1.1.1"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "rsa-server-chain.pem"
+          }
+        ]
+      },
+      "name": "RSA",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:64c35b11-0415-4c49-9bb1-bda978818b32",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "cryptoFunctions": [
+            "sign"
+          ],
+          "parameterSetIdentifier": "2048",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "1.2.840.113549.1.1.1"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "rsa-server-chain.pem"
+          }
+        ]
+      },
+      "name": "RSA-2048",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:6630f067-6cec-4635-883a-6e54d83846ce",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "oid": "2.16.840.1.101.3.4.3.19",
+        "relatedCryptoMaterialProperties": {
+          "format": "DER",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:b9053d1c-2e26-49a1-91c8-d0e47fe42e2e",
+              "type": "algorithm"
+            }
+          ],
+          "size": 20736,
+          "type": "public-key",
+          "value": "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"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lab-ca-bundle.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        },
+        {
+          "name": "pqcmap:correlation_status",
+          "value": "matched"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:675df75d-089a-49cd-9bce-f11a4d89a761",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "oid": "2.16.840.1.101.3.4.3.19",
+        "relatedCryptoMaterialProperties": {
+          "format": "DER",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:f9ecdd82-076a-4709-b25c-874fd58f06e3",
+              "type": "algorithm"
+            }
+          ],
+          "size": 20736,
+          "type": "public-key",
+          "value": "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"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-server-chain.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        },
+        {
+          "name": "pqcmap:correlation_status",
+          "value": "matched"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:6fc9ea90-a4f0-4dcd-8e16-3f63cb1faeeb",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "RSASSA-PKCS1",
+          "cryptoFunctions": [
+            "sign"
+          ],
+          "padding": "pkcs1v15",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "1.2.840.113549.1.1.11"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "dormant/legacy-rsa-1024.pem"
+          }
+        ]
+      },
+      "name": "RSA-PKCS1-1.5-SHA-256",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:71728bce-f71f-43ed-9de9-fca121ad8d34",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "certificateFileExtension": "pem",
+          "certificateFormat": "X.509",
+          "issuerName": "PQCMap Lab ML-DSA-87 Intermediate CA",
+          "notValidAfter": "2027-03-25T21:45:39Z",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:00af66e7-9d32-4a93-af7b-e2f2da3b9a73",
+              "type": "algorithm"
+            },
+            {
+              "ref": "cbom:lab-theia:21bcb4f5-8805-4b68-94d8-36b160530030",
+              "type": "publicKey"
+            }
+          ],
+          "subjectName": "pqc-cnsa2-proxy"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-server-leaf.pem"
+          }
+        ]
+      },
+      "name": "pqc-cnsa2-proxy",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:773ef8b9-dde0-4ea4-b6c5-36f13aa7a0ec",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "ML-DSA",
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "parameterSetIdentifier": "87",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "2.16.840.1.101.3.4.3.19"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-intermediate.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:7e132934-fe50-4153-aba6-313b993c6e81",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "cryptoFunctions": [
+            "sign"
+          ],
+          "parameterSetIdentifier": "2048",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "1.2.840.113549.1.1.1"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lab-ca-bundle.pem"
+          }
+        ]
+      },
+      "name": "RSA-2048",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:8c85e414-d6e5-460f-b583-378cb46fb98e",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "certificateFileExtension": "pem",
+          "certificateFormat": "X.509",
+          "issuerName": "PQCMap Lab Classical RSA Root CA",
+          "notValidAfter": "2027-12-25T21:45:39Z",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:e9aefc45-556e-4d87-8799-116fc8ba5a44",
+              "type": "algorithm"
+            },
+            {
+              "ref": "cbom:lab-theia:36b787e6-3ae1-45b0-8a98-758cc33fefbc",
+              "type": "publicKey"
+            }
+          ],
+          "subjectName": "PQCMap Lab Classical RSA Root CA"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "rsa-server-chain.pem"
+          }
+        ]
+      },
+      "name": "PQCMap Lab Classical RSA Root CA",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:94ea2da7-def5-4abf-88ba-cba025bca427",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "oid": "1.2.840.113549.1.1.1",
+        "relatedCryptoMaterialProperties": {
+          "format": "DER",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:a2507e23-29df-44a4-b6a6-808fddde11ed",
+              "type": "algorithm"
+            }
+          ],
+          "size": 1024,
+          "type": "public-key",
+          "value": "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDYac11Vm5+0ptwU8JGIiSC2b3brRQX9uv1GHcNCsnIClL1UaWfESis5Q1goW0YqY29pXGGnmsF82m+AUjI5HiJUwXnF5PtHSjK9kog6B8d18lbFYA55WrHJQp7zpHpLUDetm1DK7D2YcjhtlA7lf7aH4pYkmKYRnS8HP2WouJAQQIDAQAB"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "dormant/legacy-rsa-1024.pem"
+          }
+        ]
+      },
+      "name": "RSA-1024",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        },
+        {
+          "name": "pqcmap:correlation_status",
+          "value": "dormant_disk_crypto"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:9d372257-5b46-472a-a7ea-0000ddedc602",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "certificateFileExtension": "pem",
+          "certificateFormat": "X.509",
+          "issuerName": "PQCMap Lab Classical RSA Root CA",
+          "notValidAfter": "2027-12-25T21:45:39Z",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:d980db58-a468-483b-811d-b74d352c82eb",
+              "type": "algorithm"
+            },
+            {
+              "ref": "cbom:lab-theia:12c87c7f-9ace-4cd0-966e-2e9af466682d",
+              "type": "publicKey"
+            }
+          ],
+          "subjectName": "PQCMap Lab Classical RSA Root CA"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "rsa-root.pem"
+          }
+        ]
+      },
+      "name": "PQCMap Lab Classical RSA Root CA",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:a2507e23-29df-44a4-b6a6-808fddde11ed",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "cryptoFunctions": [
+            "sign"
+          ],
+          "parameterSetIdentifier": "1024",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "1.2.840.113549.1.1.1"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "dormant/legacy-rsa-1024.pem"
+          }
+        ]
+      },
+      "name": "RSA-1024",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:a6b2d263-7a55-4845-bfb4-b6c2d1f7d94f",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "certificateFileExtension": "pem",
+          "certificateFormat": "X.509",
+          "issuerName": "PQCMap Lab ML-DSA-87 Root CA",
+          "notValidAfter": "2027-12-25T21:45:39Z",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:1bf59eb8-eda9-475c-992d-6a22b1eafbfc",
+              "type": "algorithm"
+            },
+            {
+              "ref": "cbom:lab-theia:6630f067-6cec-4635-883a-6e54d83846ce",
+              "type": "publicKey"
+            }
+          ],
+          "subjectName": "PQCMap Lab ML-DSA-87 Root CA"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lab-ca-bundle.pem"
+          }
+        ]
+      },
+      "name": "PQCMap Lab ML-DSA-87 Root CA",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:abc9530f-7044-4c62-8d1e-81e23e66793f",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "RSASSA-PKCS1",
+          "cryptoFunctions": [
+            "sign"
+          ],
+          "padding": "pkcs1v15",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "1.2.840.113549.1.1.11"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lab-ca-bundle.pem"
+          }
+        ]
+      },
+      "name": "RSA-PKCS1-1.5-SHA-256",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:af27ec85-48d0-422e-9ea1-6218b363547d",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "oid": "2.16.840.1.101.3.4.3.19",
+        "relatedCryptoMaterialProperties": {
+          "format": "DER",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:4930f8a2-0266-48f5-9313-be3a8bde7ac1",
+              "type": "algorithm"
+            }
+          ],
+          "size": 20736,
+          "type": "public-key",
+          "value": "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"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-root.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        },
+        {
+          "name": "pqcmap:correlation_status",
+          "value": "matched"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:b656ccaf-3f57-48a4-9bec-e69b24401777",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "SHA-2",
+          "cryptoFunctions": [
+            "digest"
+          ],
+          "parameterSetIdentifier": "256",
+          "primitive": "hash"
+        },
+        "assetType": "algorithm"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "rsa-server-chain.pem"
+          }
+        ]
+      },
+      "name": "SHA-256",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:b9053d1c-2e26-49a1-91c8-d0e47fe42e2e",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "ML-DSA",
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "parameterSetIdentifier": "87",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "2.16.840.1.101.3.4.3.19"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lab-ca-bundle.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:bb05e7be-5ac2-4f84-a38a-9f13b5051e8f",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "certificateFileExtension": "pem",
+          "certificateFormat": "X.509",
+          "issuerName": "PQCMap Lab ML-DSA-87 Root CA",
+          "notValidAfter": "2027-12-25T21:45:39Z",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:4acfa3c1-9538-4c8d-82e0-995161d5121e",
+              "type": "algorithm"
+            },
+            {
+              "ref": "cbom:lab-theia:675df75d-089a-49cd-9bce-f11a4d89a761",
+              "type": "publicKey"
+            }
+          ],
+          "subjectName": "PQCMap Lab ML-DSA-87 Root CA"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-server-chain.pem"
+          }
+        ]
+      },
+      "name": "PQCMap Lab ML-DSA-87 Root CA",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:bddfe48a-5c34-4ab2-9d1f-104d6164f8a9",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "ML-DSA",
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "parameterSetIdentifier": "87",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "2.16.840.1.101.3.4.3.19"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-server-chain.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:c7503a3a-b136-4727-ab54-8b25822d3ccc",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "SHA-2",
+          "cryptoFunctions": [
+            "digest"
+          ],
+          "parameterSetIdentifier": "256",
+          "primitive": "hash"
+        },
+        "assetType": "algorithm"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lab-ca-bundle.pem"
+          }
+        ]
+      },
+      "name": "SHA-256",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:cd4f9f10-716b-4b74-b1a7-9f2438bd615e",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "oid": "2.16.840.1.101.3.4.3.19",
+        "relatedCryptoMaterialProperties": {
+          "format": "DER",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:773ef8b9-dde0-4ea4-b6c5-36f13aa7a0ec",
+              "type": "algorithm"
+            }
+          ],
+          "size": 20736,
+          "type": "public-key",
+          "value": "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"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-intermediate.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        },
+        {
+          "name": "pqcmap:correlation_status",
+          "value": "matched"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:d486f20a-17fe-490d-a4d3-fe932fc7e39e",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "cryptoFunctions": [
+            "sign"
+          ],
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "1.2.840.113549.1.1.1"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lab-ca-bundle.pem"
+          }
+        ]
+      },
+      "name": "RSA",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:d980db58-a468-483b-811d-b74d352c82eb",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "RSASSA-PKCS1",
+          "cryptoFunctions": [
+            "sign"
+          ],
+          "padding": "pkcs1v15",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "1.2.840.113549.1.1.11"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "rsa-root.pem"
+          }
+        ]
+      },
+      "name": "RSA-PKCS1-1.5-SHA-256",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:db85bbab-0187-420d-b3b9-27fc0b6ee439",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "ML-DSA",
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "parameterSetIdentifier": "87",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "2.16.840.1.101.3.4.3.19"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-server-chain.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:dc643911-400b-43eb-8dda-a068ac981d8c",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "certificateFileExtension": "pem",
+          "certificateFormat": "X.509",
+          "issuerName": "PQCMap Lab ML-DSA-87 Root CA",
+          "notValidAfter": "2027-12-25T21:45:39Z",
+          "notValidBefore": "2026-12-25T20:45:39Z",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:e26e3dab-a0f2-4369-ac4c-b5853ebe8ce8",
+              "type": "algorithm"
+            },
+            {
+              "ref": "cbom:lab-theia:af27ec85-48d0-422e-9ea1-6218b363547d",
+              "type": "publicKey"
+            }
+          ],
+          "subjectName": "PQCMap Lab ML-DSA-87 Root CA"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-root.pem"
+          }
+        ]
+      },
+      "name": "PQCMap Lab ML-DSA-87 Root CA",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:de667550-62f4-449e-bd73-2225961ad737",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "ML-DSA",
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "parameterSetIdentifier": "87",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "2.16.840.1.101.3.4.3.19"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-server-chain.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:e04b9470-3cba-423f-8d51-692505f517cc",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "oid": "2.16.840.1.101.3.4.3.19",
+        "relatedCryptoMaterialProperties": {
+          "format": "DER",
+          "relatedCryptographicAssets": [
+            {
+              "ref": "cbom:lab-theia:db85bbab-0187-420d-b3b9-27fc0b6ee439",
+              "type": "algorithm"
+            }
+          ],
+          "size": 20736,
+          "type": "public-key",
+          "value": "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"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-server-chain.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        },
+        {
+          "name": "pqcmap:correlation_status",
+          "value": "matched"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:e26e3dab-a0f2-4369-ac4c-b5853ebe8ce8",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "ML-DSA",
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "parameterSetIdentifier": "87",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "2.16.840.1.101.3.4.3.19"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-root.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:e9aefc45-556e-4d87-8799-116fc8ba5a44",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "RSASSA-PKCS1",
+          "cryptoFunctions": [
+            "sign"
+          ],
+          "padding": "pkcs1v15",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "1.2.840.113549.1.1.11"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "rsa-server-chain.pem"
+          }
+        ]
+      },
+      "name": "RSA-PKCS1-1.5-SHA-256",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:f9ecdd82-076a-4709-b25c-874fd58f06e3",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "ML-DSA",
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "parameterSetIdentifier": "87",
+          "primitive": "signature"
+        },
+        "assetType": "algorithm",
+        "oid": "2.16.840.1.101.3.4.3.19"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "mldsa87-server-chain.pem"
+          }
+        ]
+      },
+      "name": "ML-DSA-87",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "bom-ref": "cbom:lab-theia:fd76cd33-3239-4260-bcb5-1de33ce32334",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "cryptoFunctions": [
+            "encapsulate",
+            "decapsulate",
+            "sign"
+          ],
+          "parameterSetIdentifier": "2048",
+          "primitive": "pke"
+        },
+        "assetType": "algorithm",
+        "oid": "1.2.840.113549.1.1.1"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "rsa-server-chain.pem"
+          }
+        ]
+      },
+      "name": "RSA-2048",
+      "type": "cryptographic-asset",
+      "properties": [
+        {
+          "name": "pqcmap:source_import_id",
+          "value": "lab-theia"
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "bom-ref": "pqcmap:ast-findings",
+      "name": "pqcmap-ast-source-evidence",
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "cmd/labpki/main.go",
+            "line": 115,
+            "symbol": "rsa.GenerateKey",
+            "additionalContext": "GO-KEYGEN-RSA [MEDIUM/go] RSA: Quantum-vulnerable RSA key generation chain=[\"main\", \"rsa.GenerateKey\"]"
+          },
+          {
+            "location": "cmd/labpki/main.go",
+            "line": 137,
+            "symbol": "rsa.GenerateKey",
+            "additionalContext": "GO-KEYGEN-RSA [MEDIUM/go] RSA: Quantum-vulnerable RSA key generation chain=[\"main\", \"rsa.GenerateKey\"]"
+          },
+          {
+            "location": "cmd/labpki/main.go",
+            "line": 173,
+            "symbol": "rsa.GenerateKey",
+            "additionalContext": "GO-KEYGEN-RSA [MEDIUM/go] RSA: Quantum-vulnerable RSA key generation chain=[\"main\", \"rsa.GenerateKey\"]"
+          },
+          {
+            "location": "cmd/labserver/main.go",
+            "line": 102,
+            "symbol": "MaxVersion: tls.VersionTLS12",
+            "additionalContext": "GO-TLS-WEAK-VER [MEDIUM/go] tls.VersionTLS12: Pinned max TLS 1.2 blocks TLS 1.3 ML-KEM chain=[\"main\", \"runTLSServer\", \"MaxVersion: tls.VersionTLS12\"]"
+          },
+          {
+            "location": "cmd/labserver/main.go",
+            "line": 104,
+            "symbol": "CipherSuites:",
+            "additionalContext": "GO-TLS-PINNED-CIPHERS [MEDIUM/go] TLS_CIPHER_PIN: Hardcoded cipher suite list may impede PQC agility chain=[\"main\", \"runTLSServer\", \"CipherSuites:\"]"
+          },
+          {
+            "location": "cmd/labserver/main_test.go",
+            "line": 22,
+            "symbol": "ecdsa.GenerateKey",
+            "additionalContext": "GO-KEYGEN-ECDSA [MEDIUM/go] ECDSA: Quantum-vulnerable ECDSA key generation chain=[\"TestLoadX509KeyPairSafeHardening\", \"generateTestCertKeyPEM\", \"ecdsa.GenerateKey\"]"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqcmap:ast_finding_count",
+          "value": "6"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "wire:ssh://openssh-legacy:22",
+      "dependsOn": [
+        "algo:curve25519-sha256"
+      ]
+    },
+    {
+      "ref": "wire:ssh://openssh-pqc:22",
+      "dependsOn": [
+        "algo:mlkem768x25519-sha256"
+      ]
+    },
+    {
+      "ref": "wire:tls://hybrid-partial-proxy:8443",
+      "dependsOn": [
+        "algo:x25519mlkem768",
+        "cbom:lab-theia:12c87c7f-9ace-4cd0-966e-2e9af466682d",
+        "cbom:lab-theia:36b787e6-3ae1-45b0-8a98-758cc33fefbc",
+        "cbom:lab-theia:39d5980f-4c40-4dcd-9505-ac3804c24f01",
+        "cbom:lab-theia:53ecf024-956e-4179-8eee-46514df51360",
+        "cert:tls://hybrid-partial-proxy:8443:0",
+        "cert:tls://hybrid-partial-proxy:8443:1"
+      ]
+    },
+    {
+      "ref": "wire:tls://legacy-tls-server:8443",
+      "dependsOn": [
+        "algo:x25519",
+        "cbom:lab-theia:12c87c7f-9ace-4cd0-966e-2e9af466682d",
+        "cbom:lab-theia:36b787e6-3ae1-45b0-8a98-758cc33fefbc",
+        "cbom:lab-theia:39d5980f-4c40-4dcd-9505-ac3804c24f01",
+        "cbom:lab-theia:53ecf024-956e-4179-8eee-46514df51360",
+        "cert:tls://legacy-tls-server:8443:0",
+        "cert:tls://legacy-tls-server:8443:1"
+      ]
+    },
+    {
+      "ref": "wire:tls://middlebox-dpi-sim:8443",
+      "dependsOn": [
+        "algo:x25519",
+        "cbom:lab-theia:21bcb4f5-8805-4b68-94d8-36b160530030",
+        "cbom:lab-theia:52035574-eaf3-4b7d-a6ec-2e870df4b4f7",
+        "cbom:lab-theia:6630f067-6cec-4635-883a-6e54d83846ce",
+        "cbom:lab-theia:675df75d-089a-49cd-9bce-f11a4d89a761",
+        "cbom:lab-theia:af27ec85-48d0-422e-9ea1-6218b363547d",
+        "cbom:lab-theia:cd4f9f10-716b-4b74-b1a7-9f2438bd615e",
+        "cbom:lab-theia:e04b9470-3cba-423f-8d51-692505f517cc",
+        "cert:tls://middlebox-dpi-sim:8443:0",
+        "cert:tls://middlebox-dpi-sim:8443:1",
+        "cert:tls://middlebox-dpi-sim:8443:2"
+      ]
+    },
+    {
+      "ref": "wire:tls://middlebox-mtu-sim:8443",
+      "dependsOn": [
+        "algo:x25519",
+        "cbom:lab-theia:21bcb4f5-8805-4b68-94d8-36b160530030",
+        "cbom:lab-theia:52035574-eaf3-4b7d-a6ec-2e870df4b4f7",
+        "cbom:lab-theia:6630f067-6cec-4635-883a-6e54d83846ce",
+        "cbom:lab-theia:675df75d-089a-49cd-9bce-f11a4d89a761",
+        "cbom:lab-theia:af27ec85-48d0-422e-9ea1-6218b363547d",
+        "cbom:lab-theia:cd4f9f10-716b-4b74-b1a7-9f2438bd615e",
+        "cbom:lab-theia:e04b9470-3cba-423f-8d51-692505f517cc",
+        "cert:tls://middlebox-mtu-sim:8443:0",
+        "cert:tls://middlebox-mtu-sim:8443:1",
+        "cert:tls://middlebox-mtu-sim:8443:2"
+      ]
+    },
+    {
+      "ref": "wire:tls://pqc-cnsa2-proxy:8443",
+      "dependsOn": [
+        "algo:secp384r1mlkem1024",
+        "cbom:lab-theia:21bcb4f5-8805-4b68-94d8-36b160530030",
+        "cbom:lab-theia:52035574-eaf3-4b7d-a6ec-2e870df4b4f7",
+        "cbom:lab-theia:6630f067-6cec-4635-883a-6e54d83846ce",
+        "cbom:lab-theia:675df75d-089a-49cd-9bce-f11a4d89a761",
+        "cbom:lab-theia:af27ec85-48d0-422e-9ea1-6218b363547d",
+        "cbom:lab-theia:cd4f9f10-716b-4b74-b1a7-9f2438bd615e",
+        "cbom:lab-theia:e04b9470-3cba-423f-8d51-692505f517cc",
+        "cert:tls://pqc-cnsa2-proxy:8443:0",
+        "cert:tls://pqc-cnsa2-proxy:8443:1",
+        "cert:tls://pqc-cnsa2-proxy:8443:2",
+        "pqcmap:ast-findings"
+      ]
+    },
+    {
+      "ref": "cbom:lab-theia:00af66e7-9d32-4a93-af7b-e2f2da3b9a73",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:00e641f9-afd4-4563-a459-de63e5c2e30e",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:0bdf97f5-82ba-48bc-9f53-ef5cad06b398",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:0f4f654c-cbd8-4755-a611-83f5e33a9fc9",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:122b56e2-ba0a-4179-84ec-fc39bb8e3c36",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:12c87c7f-9ace-4cd0-966e-2e9af466682d",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:156e1db2-b468-41b8-974c-efa35d296f24",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:1649b24e-c6e2-4866-8a44-95c1f43a8529",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:1bf59eb8-eda9-475c-992d-6a22b1eafbfc",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:1f6805c5-2eee-466c-8c7f-85289b02f242",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:21bcb4f5-8805-4b68-94d8-36b160530030",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:2686b72e-7906-481b-990c-298a3c67b12c",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:2ab88050-a1f5-40b1-a351-e173d393f187",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:2dfec1be-592e-463c-a8e0-4ab04811f125",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:36b787e6-3ae1-45b0-8a98-758cc33fefbc",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:39d5980f-4c40-4dcd-9505-ac3804c24f01",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:3f524524-33fb-42ec-8838-b6c9fa9f429c",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:3f5c39b2-114c-4d7f-b64c-daae09aba372",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:46789fe3-f1dc-4237-8294-dfb25c797986",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:48fa0d7b-6d34-41b8-a313-2a2f72010598",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:4930f8a2-0266-48f5-9313-be3a8bde7ac1",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:4acfa3c1-9538-4c8d-82e0-995161d5121e",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:52035574-eaf3-4b7d-a6ec-2e870df4b4f7",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:53ecf024-956e-4179-8eee-46514df51360",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:57269ed6-5c79-4de2-9728-14db6098ea36",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:58d884c5-fabc-4693-9a5b-b7fce2d460f4",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:58ee6fa1-3a69-4024-9926-5fc82971e8c9",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:5a94e845-e2c0-4df2-b25f-b381495c2f22",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:5ce7df2d-d927-4bd1-af68-742aca28f91a",
+      "dependsOn": [
+        "cbom:lab-theia:3f524524-33fb-42ec-8838-b6c9fa9f429c",
+        "cbom:lab-theia:b656ccaf-3f57-48a4-9bec-e69b24401777"
+      ]
+    },
+    {
+      "ref": "cbom:lab-theia:5dd1dea6-0447-4ce6-9afe-54fe5ecb12ea",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:64c35b11-0415-4c49-9bb1-bda978818b32",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:6630f067-6cec-4635-883a-6e54d83846ce",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:675df75d-089a-49cd-9bce-f11a4d89a761",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:6fc9ea90-a4f0-4dcd-8e16-3f63cb1faeeb",
+      "dependsOn": [
+        "cbom:lab-theia:122b56e2-ba0a-4179-84ec-fc39bb8e3c36",
+        "cbom:lab-theia:2dfec1be-592e-463c-a8e0-4ab04811f125"
+      ]
+    },
+    {
+      "ref": "cbom:lab-theia:71728bce-f71f-43ed-9de9-fca121ad8d34",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:773ef8b9-dde0-4ea4-b6c5-36f13aa7a0ec",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:7e132934-fe50-4153-aba6-313b993c6e81",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:8c85e414-d6e5-460f-b583-378cb46fb98e",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:94ea2da7-def5-4abf-88ba-cba025bca427",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:9d372257-5b46-472a-a7ea-0000ddedc602",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:a2507e23-29df-44a4-b6a6-808fddde11ed",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:a6b2d263-7a55-4845-bfb4-b6c2d1f7d94f",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:abc9530f-7044-4c62-8d1e-81e23e66793f",
+      "dependsOn": [
+        "cbom:lab-theia:c7503a3a-b136-4727-ab54-8b25822d3ccc",
+        "cbom:lab-theia:d486f20a-17fe-490d-a4d3-fe932fc7e39e"
+      ]
+    },
+    {
+      "ref": "cbom:lab-theia:af27ec85-48d0-422e-9ea1-6218b363547d",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:b656ccaf-3f57-48a4-9bec-e69b24401777",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:b9053d1c-2e26-49a1-91c8-d0e47fe42e2e",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:bb05e7be-5ac2-4f84-a38a-9f13b5051e8f",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:bddfe48a-5c34-4ab2-9d1f-104d6164f8a9",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:c7503a3a-b136-4727-ab54-8b25822d3ccc",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:cd4f9f10-716b-4b74-b1a7-9f2438bd615e",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:d486f20a-17fe-490d-a4d3-fe932fc7e39e",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:d980db58-a468-483b-811d-b74d352c82eb",
+      "dependsOn": [
+        "cbom:lab-theia:3f5c39b2-114c-4d7f-b64c-daae09aba372",
+        "cbom:lab-theia:46789fe3-f1dc-4237-8294-dfb25c797986"
+      ]
+    },
+    {
+      "ref": "cbom:lab-theia:db85bbab-0187-420d-b3b9-27fc0b6ee439",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:dc643911-400b-43eb-8dda-a068ac981d8c",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:de667550-62f4-449e-bd73-2225961ad737",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:e04b9470-3cba-423f-8d51-692505f517cc",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:e26e3dab-a0f2-4369-ac4c-b5853ebe8ce8",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:e9aefc45-556e-4d87-8799-116fc8ba5a44",
+      "dependsOn": [
+        "cbom:lab-theia:5a94e845-e2c0-4df2-b25f-b381495c2f22",
+        "cbom:lab-theia:5dd1dea6-0447-4ce6-9afe-54fe5ecb12ea"
+      ]
+    },
+    {
+      "ref": "cbom:lab-theia:f9ecdd82-076a-4709-b25c-874fd58f06e3",
+      "dependsOn": []
+    },
+    {
+      "ref": "cbom:lab-theia:fd76cd33-3239-4260-bcb5-1de33ce32334",
+      "dependsOn": []
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+FROM alpine@sha256:2dea97a48e36f00d50cb2bb9dda99384da355affd1e2041e85dcf20321d9cc83
+RUN apk add --no-cache openssl && \
+    echo "=== OpenSSL version ===" && openssl version && \
+    openssl list -kem-algorithms | grep -i ml-kem && \
+    openssl list -signature-algorithms | grep -i ml-dsa
+EXPOSE 8443
+CMD ["openssl", "s_server", "-accept", "8443", "-tls1_3", "-ciphersuites", "TLS_AES_256_GCM_SHA384", "-groups", "SecP384r1MLKEM1024:X25519MLKEM768:X25519", "-cert", "/certs/mldsa87-server-leaf.pem", "-cert_chain", "/certs/mldsa87-intermediate.pem", "-key", "/certs/mldsa87-server-key.pem", "-www"]

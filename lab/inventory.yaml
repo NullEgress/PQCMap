@@ -1,0 +1,73 @@
+services:
+  - name: pqc-cnsa2-proxy
+    endpoint_pattern: "tls://pqc-cnsa2-proxy:*"
+    owner: platform-security
+    image_ref: "alpine:3.21"
+    repo_path: "lab/simulators"
+    exposure: dmz
+    system_type: nss
+    data_retention_years: 10
+    migration_years: 2
+    criticality: critical
+    notes: "Reference CNSA 2.0 TLS 1.3 SecP384r1MLKEM1024 + ML-DSA-87 3-tier chain"
+
+  - name: hybrid-partial-proxy
+    endpoint_pattern: "tls://hybrid-partial-proxy:*"
+    owner: platform-security
+    image_ref: "alpine:3.21"
+    exposure: internet
+    system_type: nss
+    data_retention_years: 10
+    migration_years: 2
+    criticality: high
+    notes: "Transitional X25519MLKEM768 with classical RSA-2048 cert (PARTIAL_KEX_ONLY)"
+
+  - name: legacy-tls-server
+    endpoint_pattern: "tls://legacy-tls-server:*"
+    owner: legacy-ops
+    exposure: internet
+    system_type: nss
+    data_retention_years: 15
+    migration_years: 3
+    criticality: critical
+    notes: "Legacy TLS 1.2 classical ECDHE+RSA-2048 — highest HNDL priority"
+
+  - name: middlebox-mtu-sim
+    endpoint_pattern: "tls://middlebox-mtu-sim:*"
+    owner: neteng
+    exposure: dmz
+    system_type: hva
+    data_retention_years: 7
+    migration_years: 2
+    criticality: high
+    notes: "Firewall dropping ClientHello records > 1200 bytes"
+
+  - name: middlebox-dpi-sim
+    endpoint_pattern: "tls://middlebox-dpi-sim:*"
+    owner: neteng
+    exposure: dmz
+    system_type: hva
+    data_retention_years: 7
+    migration_years: 2
+    criticality: high
+    notes: "DPI appliance resetting PQC key_share group IDs"
+
+  - name: openssh-pqc
+    endpoint_pattern: "ssh://openssh-pqc:*"
+    owner: infra-ops
+    exposure: internal
+    system_type: nss
+    data_retention_years: 7
+    migration_years: 1
+    criticality: high
+    notes: "OpenSSH with mlkem768x25519-sha256 hybrid KEX"
+
+  - name: openssh-legacy
+    endpoint_pattern: "ssh://openssh-legacy:*"
+    owner: infra-ops
+    exposure: internal
+    system_type: fce
+    data_retention_years: 7
+    migration_years: 2
+    criticality: medium
+    notes: "OpenSSH classical curve25519-sha256 only"

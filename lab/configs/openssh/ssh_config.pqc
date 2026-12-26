@@ -1,0 +1,7 @@
+# Reference OpenSSH Client Hybrid PQC Profile (~/.ssh/config or /etc/ssh/ssh_config.d/10-pqc-hybrid.conf)
+# Verify negotiated KEX with: ssh -vv <host> | grep "kex: algorithm"
+Host *
+    KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256
+    Ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com
+    MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com
+    UpdateHostKeys yes

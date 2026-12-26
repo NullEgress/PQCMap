@@ -1,0 +1,403 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validation-gate:
+    name: Release Validation Gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.gate.outputs.tag }}
+      version: ${{ steps.gate.outputs.version }}
+      is_prerelease: ${{ steps.gate.outputs.is_prerelease }}
+    steps:
+      - name: Validate tag ref before checkout
+        id: refcheck
+        shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          FULL_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "error: release workflow must run on a git tag (got ref_type=$REF_TYPE)" >&2
+            exit 1
+          fi
+          if [[ ! "$FULL_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$ ]]; then
+            echo "error: tag '$FULL_REF' must match refs/tags/vX.Y.Z or refs/tags/vX.Y.Z-rcN" >&2
+            exit 1
+          fi
+          echo "tag=${REF_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout pinned commit SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify immutable tag-to-SHA binding
+        shell: bash
+        env:
+          TAG: ${{ steps.refcheck.outputs.tag }}
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          HEAD_SHA="$(git rev-parse HEAD)"
+          if [ "$HEAD_SHA" != "$EXPECTED_SHA" ]; then
+            echo "error: HEAD ($HEAD_SHA) != github.sha ($EXPECTED_SHA)" >&2
+            exit 1
+          fi
+          REMOTE_DEREF="$(git ls-remote origin "refs/tags/${TAG}^{}" | awk '{print $1}')"
+          REMOTE_LIGHT="$(git ls-remote origin "refs/tags/${TAG}" | awk '{print $1}')"
+          TAG_SHA="${REMOTE_DEREF:-$REMOTE_LIGHT}"
+          if [ "$TAG_SHA" != "$EXPECTED_SHA" ]; then
+            echo "error: origin refs/tags/${TAG} ($TAG_SHA) != github.sha ($EXPECTED_SHA)" >&2
+            exit 1
+          fi
+
+      - name: Setup Go 1.27
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Run zero-drift gate, vet & linters
+        id: gate
+        shell: bash
+        env:
+          TAG: ${{ steps.refcheck.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 scripts/check_release_drift.py --tag "$TAG"
+          go vet ./...
+          GOOS=windows GOARCH=amd64 go vet ./...
+          GOOS=darwin GOARCH=arm64 go vet ./...
+          go mod tidy -diff
+          python3 -m venv .venv-lint
+          .venv-lint/bin/pip install --no-cache-dir ruff
+          .venv-lint/bin/ruff check analyzer
+          shellcheck -s bash scripts/run-pqcmap-lab.sh lab/configs/mldsa-ca/init-mldsa-ca.sh lab/configs/reverse-proxy/pmtu-check.sh
+
+          VERSION="${TAG#v}"
+          IS_PRERELEASE="false"
+          if [[ "$TAG" == *-rc* ]]; then
+            IS_PRERELEASE="true"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+
+  test-go:
+    name: Release Go Test Gate (${{ matrix.os }})
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [validation-gate]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    steps:
+      - name: Checkout pinned commit SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Go 1.27
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run Go tests
+        shell: bash
+        env:
+          RUNNER_OS_NAME: ${{ runner.os }}
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS_NAME" = "Windows" ]; then
+            go test -count=1 ./...
+          else
+            go test -count=1 -race -p 4 ./...
+          fi
+
+  test-python:
+    name: Release Python Test Gate (Python ${{ matrix.python-version }})
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [validation-gate]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - name: Checkout pinned commit SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Python ${{ matrix.python-version }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: analyzer/pyproject.toml
+
+      - name: Run pytest suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv .venv
+          .venv/bin/pip install --no-cache-dir -e './analyzer[ast,dev]'
+          .venv/bin/pip check
+          .venv/bin/pytest -v -W error::DeprecationWarning analyzer/tests
+
+  build-and-sbom:
+    name: Build Release Artifacts, SBOMs & Checksums
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [validation-gate, test-go, test-python]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout pinned commit SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Go 1.27
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Build cross-platform static Go archives & Python dists
+        shell: bash
+        env:
+          VERSION: ${{ needs.validation-gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          make VERSION="$VERSION" build-all
+          file dist/pqcmap-linux-amd64 | grep -q "statically linked"
+          mkdir -p release-assets
+          for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
+            stage="$(mktemp -d)"
+            cp "dist/pqcmap-${target}" "$stage/pqcmap"
+            chmod 0755 "$stage/pqcmap"
+            cp LICENSE README.md "$stage/"
+            tar -C "$stage" -czf "release-assets/pqcmap-${VERSION}-${target}.tar.gz" pqcmap LICENSE README.md
+            rm -rf "$stage"
+          done
+          stage="$(mktemp -d)"
+          cp dist/pqcmap-windows-amd64.exe "$stage/pqcmap.exe"
+          cp LICENSE README.md "$stage/"
+          (cd "$stage" && zip -q -r "$GITHUB_WORKSPACE/release-assets/pqcmap-${VERSION}-windows-amd64.zip" pqcmap.exe LICENSE README.md)
+          rm -rf "$stage"
+
+          python3 -m venv .venv-build
+          .venv-build/bin/pip install --no-cache-dir build
+          .venv-build/bin/python -m build --outdir release-assets analyzer
+
+      - name: Generate CycloneDX SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: release-assets/pqcmap-${{ needs.validation-gate.outputs.tag }}.cdx.json
+          upload-artifact: false
+
+      - name: Generate SPDX SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: spdx-json
+          output-file: release-assets/pqcmap-${{ needs.validation-gate.outputs.tag }}.spdx.json
+          upload-artifact: false
+
+      - name: Generate SHA256SUMS & GPG signature verification
+        shell: bash
+        env:
+          IS_PRERELEASE: ${{ needs.validation-gate.outputs.is_prerelease }}
+          GPG_KEY: ${{ secrets.RELEASE_GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          (cd release-assets && LC_ALL=C sha256sum pqcmap-* pqcmap_cbom-* > SHA256SUMS)
+          (cd release-assets && sha256sum -c SHA256SUMS)
+
+          GNUPGHOME="$(mktemp -d)"
+          chmod 0700 "$GNUPGHOME"
+          export GNUPGHOME
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+
+          if [ "$IS_PRERELEASE" != "true" ] && [ -n "$GPG_KEY" ]; then
+            printf '%s' "$GPG_KEY" | gpg --batch --import
+            gpg --batch --yes --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" \
+              --armor --detach-sign --output release-assets/SHA256SUMS.asc release-assets/SHA256SUMS
+            gpg --verify release-assets/SHA256SUMS.asc release-assets/SHA256SUMS
+          else
+            # Always exercise real GPG signing & tamper verification even on -rcN / unsigned runs.
+            gpg --batch --passphrase '' --quick-generate-key "PQCMap Ephemeral Verify <ephemeral@example.invalid>" ed25519 sign 1d
+            gpg --batch --yes --armor --detach-sign --output "$GNUPGHOME/SHA256SUMS.asc" release-assets/SHA256SUMS
+            gpg --verify "$GNUPGHOME/SHA256SUMS.asc" release-assets/SHA256SUMS
+          fi
+
+      - name: Upload release bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pqcmap-release-assets
+          path: release-assets/
+          retention-days: 7
+
+  smoke-test-artifacts:
+    name: Release Native Artifact Smoke (${{ matrix.os }})
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [validation-gate, build-and-sbom]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            archive_suffix: linux-amd64.tar.gz
+            bin_name: pqcmap
+          - os: macos-15
+            archive_suffix: darwin-arm64.tar.gz
+            bin_name: pqcmap
+          - os: windows-latest
+            archive_suffix: windows-amd64.zip
+            bin_name: pqcmap.exe
+    steps:
+      - name: Download release bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pqcmap-release-assets
+          path: bundle
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Verify checksum, native binary & wheel install
+        shell: bash
+        env:
+          VERSION: ${{ needs.validation-gate.outputs.version }}
+          ARCHIVE_SUFFIX: ${{ matrix.archive_suffix }}
+          BIN_NAME: ${{ matrix.bin_name }}
+        run: |
+          set -euo pipefail
+          ARCHIVE="pqcmap-${VERSION}-${ARCHIVE_SUFFIX}"
+          python3 - <<'PY'
+          import hashlib, os, pathlib
+          bundle = pathlib.Path("bundle")
+          target = f"pqcmap-{os.environ['VERSION']}-{os.environ['ARCHIVE_SUFFIX']}"
+          expected = {}
+          for line in (bundle / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+              digest, name = line.split(None, 1)
+              expected[name.strip()] = digest.strip()
+          actual = hashlib.sha256((bundle / target).read_bytes()).hexdigest()
+          if expected.get(target) != actual:
+              raise SystemExit(f"checksum mismatch for {target}")
+          print(f"CHECKSUM_VERIFIED: {target}")
+          PY
+
+          mkdir -p extracted
+          if [[ "$ARCHIVE" == *.tar.gz ]]; then
+            tar -xzf "bundle/$ARCHIVE" -C extracted
+          else
+            python3 -m zipfile -e "bundle/$ARCHIVE" extracted
+          fi
+          "./extracted/$BIN_NAME" version | grep -q "pqcmap $VERSION"
+          python3 -m venv .venv-smoke
+          if [ -x .venv-smoke/bin/pip ]; then
+            .venv-smoke/bin/pip install --no-cache-dir bundle/pqcmap_cbom-*.whl
+            .venv-smoke/bin/pqcmap-cbom --help >/dev/null
+          else
+            .venv-smoke/Scripts/pip install --no-cache-dir bundle/pqcmap_cbom-*.whl
+            .venv-smoke/Scripts/pqcmap-cbom --help >/dev/null
+          fi
+
+  attest-and-publish:
+    name: Attest Provenance/SBOM & Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [validation-gate, build-and-sbom, smoke-test-artifacts]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download release bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pqcmap-release-assets
+          path: release-assets
+
+      - name: Attest SLSA Build Provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release-assets/*.tar.gz
+            release-assets/*.zip
+            release-assets/*.whl
+
+      - name: Attest CycloneDX SBOM
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: |
+            release-assets/*.tar.gz
+            release-assets/*.zip
+            release-assets/*.whl
+          sbom-path: release-assets/pqcmap-${{ needs.validation-gate.outputs.tag }}.cdx.json
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validation-gate.outputs.tag }}
+          TARGET_SHA: ${{ github.sha }}
+          IS_PRERELEASE: ${{ needs.validation-gate.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          EXTRA_FLAGS=()
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            EXTRA_FLAGS+=(--prerelease)
+          fi
+          gh release create "$TAG" \
+            --target "$TARGET_SHA" \
+            --title "PQCMap ${TAG}" \
+            --generate-notes \
+            "${EXTRA_FLAGS[@]}" \
+            release-assets/*

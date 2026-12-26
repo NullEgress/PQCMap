@@ -1,0 +1,21 @@
+# GitLab Omnibus Hybrid PQC Reference Configuration (/etc/gitlab/gitlab.rb snippet)
+# DO NOT apply blindly to production without running pqcmap --probe-pqc in staging first.
+# Note: GitLab SSH requires host OpenSSH 9.9+/10.x (or gitlab-sshd built with Go 1.24+ x/crypto/ssh).
+
+# 1. Reverse proxy / Omnibus Nginx TLS 1.3 hybrid KEX (requires OpenSSL 3.5+ in Omnibus or front proxy):
+nginx['ssl_protocols'] = "TLSv1.3"
+# Note: nginx['ssl_ciphers'] applies only to TLS <= 1.2; enforce TLS 1.3 ciphers via ssl_conf_command.
+nginx['custom_gitlab_server_config'] = "ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256;\n"
+nginx['ssl_prefer_server_ciphers'] = "on"
+# When Omnibus ships OpenSSL 3.5+/4.x (or in your upstream TLS terminator):
+# nginx['ssl_ecdh_curve'] = "SecP384r1MLKEM1024:X25519MLKEM768:X25519:secp384r1"
+
+# 2. Container Registry & Pages TLS parity:
+registry_nginx['ssl_protocols'] = "TLSv1.3"
+pages_nginx['ssl_protocols'] = "TLSv1.3"
+
+# 3. Git over SSH (drop-in /etc/ssh/sshd_config.d/10-pqc-hybrid.conf for OpenSSH 9.9+/10.x):
+# KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256
+
+# 4. Verify without modifying auth:
+# pqcmap scan --probe-pqc tls://<gitlab-host>:443 ssh://<gitlab-host>:2222

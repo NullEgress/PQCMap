@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-PLACEHOLDER'; img-src data:; base-uri 'none'; object-src 'none'; form-action 'none';">
+<title>PQCMap — CNSA 2.0 Readiness Dashboard</title>
+<style>
+:root {
+  --bg: #0f172a; --surface: #1e293b; --surface2: #283548; --border: #334155;
+  --text: #f1f5f9; --muted: #94a3b8; --accent: #38bdf8;
+  --crit: #ef4444; --high: #f97316; --med: #eab308; --low: #22c55e; --info: #6366f1;
+}
+[data-theme="light"] {
+  --bg: #f8fafc; --surface: #ffffff; --surface2: #f1f5f9; --border: #cbd5e1;
+  --text: #0f172a; --muted: #475569; --accent: #0284c7;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
+header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 1rem; padding: 1.25rem 1.75rem; background: var(--surface); border-bottom: 1px solid var(--border); }
+header h1 { margin: 0; font-size: 1.35rem; letter-spacing: -0.02em; }
+.meta { color: var(--muted); font-size: 0.85rem; }
+button, select, input { background: var(--surface2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 0.45rem 0.75rem; font-size: 0.875rem; }
+button { cursor: pointer; }
+main { max-width: 1360px; margin: 0 auto; padding: 1.5rem; display: grid; gap: 1.25rem; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 1rem; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 1rem 1.25rem; }
+.kpi-val { font-size: 1.9rem; font-weight: 700; margin-top: 0.25rem; }
+.kpi-lbl { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; }
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 1rem; }
+h2 { margin: 0 0 0.75rem; font-size: 1rem; }
+.controls { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-bottom: 0.85rem; }
+table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+th, td { text-align: left; padding: 0.55rem 0.65rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; }
+.badge { display: inline-block; padding: 0.15rem 0.45rem; border-radius: 999px; font-size: 0.75rem; font-weight: 600; }
+.b-CRITICAL, .b-BLOCKED_MIDDLEBOX { background: rgba(239,68,68,0.18); color: #fca5a5; }
+.b-HIGH, .b-NONE, .b-shadow_wire_crypto { background: rgba(249,115,22,0.18); color: #fdba74; }
+.b-MEDIUM, .b-PARTIAL_KEX_ONLY, .b-PARTIAL_AUTH_ONLY, .b-dormant_disk_crypto { background: rgba(234,179,8,0.18); color: #fde047; }
+.b-LOW, .b-CNSA_2_0_READY, .b-HYBRID_NIST_FULL, .b-matched { background: rgba(34,197,94,0.18); color: #86efac; }
+.b-ERROR { background: rgba(100,116,139,0.22); color: #cbd5e1; }
+[data-theme="light"] .b-CRITICAL, [data-theme="light"] .b-BLOCKED_MIDDLEBOX { color: #b91c1c; }
+[data-theme="light"] .b-HIGH, [data-theme="light"] .b-NONE, [data-theme="light"] .b-shadow_wire_crypto { color: #c2410c; }
+[data-theme="light"] .b-MEDIUM, [data-theme="light"] .b-PARTIAL_KEX_ONLY, [data-theme="light"] .b-PARTIAL_AUTH_ONLY, [data-theme="light"] .b-dormant_disk_crypto { color: #854d0e; }
+[data-theme="light"] .b-LOW, [data-theme="light"] .b-CNSA_2_0_READY, [data-theme="light"] .b-HYBRID_NIST_FULL, [data-theme="light"] .b-matched { color: #15803d; }
+[data-theme="light"] .b-ERROR { color: #334155; }
+.actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.75rem; }
+.action-box { background: var(--surface2); border-radius: 8px; padding: 0.75rem; border: 1px solid var(--border); }
+.scroll-x { overflow-x: auto; }
+code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.8rem; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>PQCMap — CNSA 2.0 Network CBOM &amp; HNDL Dashboard</h1>
+    <div class="meta" id="meta-line"></div>
+  </div>
+  <div style="display:flex;gap:0.5rem;align-items:center;">
+    <button id="theme-toggle" type="button">Toggle Light/Dark</button>
+  </div>
+</header>
+<main>
+  <section class="kpis" id="kpis"></section>
+  <section class="grid-2">
+    <div class="card"><h2>PQC Readiness Breakdown</h2><svg id="chart-readiness" width="100%" height="210" viewBox="0 0 420 210"></svg></div>
+    <div class="card"><h2>Mosca HNDL Risk Distribution</h2><svg id="chart-risk" width="100%" height="210" viewBox="0 0 420 210"></svg></div>
+  </section>
+  <section class="card">
+    <h2>NSA Dec 2, 2026 Six Priority Actions (PP-26-4956)</h2>
+    <div class="actions" id="nsa-actions"></div>
+  </section>
+  <section class="card">
+    <h2>Wire Endpoints — KEX vs. Auth &amp; Middlebox Posture</h2>
+    <div class="controls">
+      <input id="search-box" type="search" placeholder="Filter endpoint, host, or algorithm…">
+      <select id="filter-tier"><option value="">All HNDL Tiers</option><option value="CRITICAL">CRITICAL</option><option value="HIGH">HIGH</option><option value="MEDIUM">MEDIUM</option><option value="LOW">LOW</option></select>
+      <select id="filter-ready"><option value="">All Readiness</option><option value="CNSA_2_0_READY">CNSA_2_0_READY</option><option value="HYBRID_NIST_FULL">HYBRID_NIST_FULL</option><option value="PARTIAL_KEX_ONLY">PARTIAL_KEX_ONLY</option><option value="PARTIAL_AUTH_ONLY">PARTIAL_AUTH_ONLY</option><option value="BLOCKED_MIDDLEBOX">BLOCKED_MIDDLEBOX</option><option value="NONE">NONE</option><option value="ERROR">ERROR</option></select>
+    </div>
+    <div class="scroll-x">
+      <table><thead><tr><th>Endpoint</th><th>Proto</th><th>KEX Grade</th><th>Chain Auth</th><th>Readiness</th><th>Middlebox</th><th>HNDL</th><th>Correlation</th></tr></thead><tbody id="ep-tbody"></tbody></table>
+    </div>
+  </section>
+  <section class="grid-2">
+    <div class="card">
+      <h2>Shadow Wire &amp; Dormant Disk Crypto</h2>
+      <div class="scroll-x"><table><thead><tr><th>Status</th><th>Endpoint / Asset</th><th>Reason</th></tr></thead><tbody id="corr-tbody"></tbody></table></div>
+    </div>
+    <div class="card">
+      <h2>AST Source-to-Sink Call-Chain Findings</h2>
+      <div class="scroll-x"><table><thead><tr><th>Rule</th><th>Location</th><th>Primitive / Chain</th></tr></thead><tbody id="ast-tbody"></tbody></table></div>
+    </div>
+  </section>
+  <section class="card" id="diff-section" style="display:none;">
+    <h2>Scan-to-Scan Drift Summary</h2>
+    <div id="diff-body"></div>
+  </section>
+</main>
+<script id="pqcmap-data" type="application/json">{{ payload_json | safe }}</script>
+<script id="pqcmap-exec">
+(function() {
+  const data = JSON.parse(document.getElementById("pqcmap-data").textContent);
+  document.getElementById("theme-toggle").addEventListener("click", () => {
+    const root = document.documentElement;
+    root.setAttribute("data-theme", root.getAttribute("data-theme") === "light" ? "dark" : "light");
+  });
+
+  function el(tag, attrs, text) {
+    const n = document.createElement(tag);
+    if (attrs) for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+  function svgEl(tag, attrs, text) {
+    const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    if (attrs) for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+
+  document.getElementById("meta-line").textContent =
+    `Scan: ${data.scan_id} | Generated: ${data.generated_at} | Redacted: ${data.redacted ? "Yes" : "No"} | Endpoints: ${data.endpoints.length}`;
+
+  const kpis = [
+    ["Total Endpoints", data.summary.total_endpoints],
+    ["CNSA 2.0 Ready", data.summary.cnsa2_ready],
+    ["Partial (KEX-Only)", data.summary.partial_kex_only],
+    ["Middlebox Blocked", data.summary.blocked_middlebox],
+    ["CRITICAL / HIGH HNDL", (data.summary.risk_counts.CRITICAL || 0) + (data.summary.risk_counts.HIGH || 0)],
+    ["Shadow / Dormant", data.summary.shadow_wire_crypto + data.summary.dormant_disk_crypto],
+  ];
+  const kpiWrap = document.getElementById("kpis");
+  for (const [lbl, val] of kpis) {
+    const c = el("div", { class: "card" });
+    c.appendChild(el("div", { class: "kpi-lbl" }, lbl));
+    c.appendChild(el("div", { class: "kpi-val" }, val));
+    kpiWrap.appendChild(c);
+  }
+
+  function renderBars(svgId, entries, colorMap) {
+    const svg = document.getElementById(svgId);
+    const maxVal = Math.max(1, ...entries.map(e => e[1]));
+    const rowH = Math.min(30, Math.floor(185 / Math.max(1, entries.length)));
+    entries.forEach(([label, count], idx) => {
+      const y = 14 + idx * rowH;
+      const barW = Math.round((count / maxVal) * 210);
+      svg.appendChild(svgEl("text", { x: 4, y: y + 14, fill: "currentColor", "font-size": "11" }, label));
+      svg.appendChild(svgEl("rect", { x: 155, y: y + 3, width: barW, height: 14, rx: 3, fill: Object.hasOwn(colorMap, label) ? colorMap[label] : "#38bdf8" }));
+      svg.appendChild(svgEl("text", { x: 162 + barW, y: y + 14, fill: "currentColor", "font-size": "11" }, String(count)));
+    });
+  }
+
+  renderBars("chart-readiness", Object.entries(data.summary.readiness_counts), {
+    CNSA_2_0_READY: "#22c55e", HYBRID_NIST_FULL: "#10b981", PARTIAL_KEX_ONLY: "#eab308",
+    PARTIAL_AUTH_ONLY: "#f59e0b", BLOCKED_MIDDLEBOX: "#ef4444", NONE: "#f97316", ERROR: "#64748b"
+  });
+  renderBars("chart-risk", Object.entries(data.summary.risk_counts), {
+    CRITICAL: "#ef4444", HIGH: "#f97316", MEDIUM: "#eab308", LOW: "#22c55e"
+  });
+
+  const actionWrap = document.getElementById("nsa-actions");
+  for (const act of data.nsa_actions) {
+    const box = el("div", { class: "action-box" });
+    box.appendChild(el("div", { style: "font-weight:700;font-size:0.85rem;margin-bottom:0.2rem;" }, act.title));
+    box.appendChild(el("div", { class: "meta" }, act.status));
+    actionWrap.appendChild(box);
+  }
+
+  const tbody = document.getElementById("ep-tbody");
+  const searchBox = document.getElementById("search-box");
+  const fTier = document.getElementById("filter-tier");
+  const fReady = document.getElementById("filter-ready");
+
+  function renderEndpoints() {
+    tbody.replaceChildren();
+    const q = searchBox.value.trim().toLowerCase();
+    const tier = fTier.value;
+    const ready = fReady.value;
+    for (const ep of data.endpoints) {
+      if (tier && ep.hndl_tier !== tier) continue;
+      if (ready && ep.pqc_readiness !== ready) continue;
+      if (q && !(ep.endpoint_key + " " + ep.kex_detail + " " + ep.chain_auth_grade).toLowerCase().includes(q)) continue;
+      const tr = el("tr");
+      const tdEp = el("td");
+      tdEp.appendChild(el("code", null, ep.endpoint_key));
+      tr.appendChild(tdEp);
+      tr.appendChild(el("td", null, ep.protocol.toUpperCase()));
+      tr.appendChild(el("td", null, `${ep.kex_grade} (${ep.kex_detail})`));
+      tr.appendChild(el("td", null, ep.chain_auth_grade));
+      const ALLOWED_BADGES = new Set(["CRITICAL","HIGH","MEDIUM","LOW","CNSA_2_0_READY","HYBRID_NIST_FULL","PARTIAL_KEX_ONLY","PARTIAL_AUTH_ONLY","BLOCKED_MIDDLEBOX","NONE","ERROR","matched","shadow_wire_crypto","dormant_disk_crypto"]);
+      const readyCls = ALLOWED_BADGES.has(ep.pqc_readiness) ? `badge b-${ep.pqc_readiness}` : "badge";
+      const tierCls = ALLOWED_BADGES.has(ep.hndl_tier) ? `badge b-${ep.hndl_tier}` : "badge";
+      const corrCls = ALLOWED_BADGES.has(ep.correlation_status) ? `badge b-${ep.correlation_status}` : "badge";
+      const tdR = el("td"); tdR.appendChild(el("span", { class: readyCls }, ep.pqc_readiness)); tr.appendChild(tdR);
+      tr.appendChild(el("td", null, ep.middlebox_verdict));
+      const tdH = el("td"); tdH.appendChild(el("span", { class: tierCls }, `${ep.hndl_tier} (${ep.hndl_score})`)); tr.appendChild(tdH);
+      const tdC = el("td"); tdC.appendChild(el("span", { class: corrCls }, ep.correlation_status)); tr.appendChild(tdC);
+      tbody.appendChild(tr);
+    }
+  }
+  searchBox.addEventListener("input", renderEndpoints);
+  fTier.addEventListener("change", renderEndpoints);
+  fReady.addEventListener("change", renderEndpoints);
+  renderEndpoints();
+
+  const corrBody = document.getElementById("corr-tbody");
+  for (const c of data.drift_assets) {
+    const tr = el("tr");
+    const tdS = el("td"); tdS.appendChild(el("span", { class: `badge b-${c.status === "shadow_wire_crypto" ? "HIGH" : "MEDIUM"}` }, c.status));
+    tr.appendChild(tdS);
+    const tdRef = el("td"); tdRef.appendChild(el("code", null, c.target)); tr.appendChild(tdRef);
+    tr.appendChild(el("td", null, c.reason));
+    corrBody.appendChild(tr);
+  }
+
+  const astBody = document.getElementById("ast-tbody");
+  for (const a of data.ast_findings) {
+    const tr = el("tr");
+    tr.appendChild(el("td", null, `${a.rule_id} (${a.severity})`));
+    const tdLoc = el("td"); tdLoc.appendChild(el("code", null, `${a.file_path}:${a.line_number}`)); tr.appendChild(tdLoc);
+    const chain = (a.call_chain || []).join(" -> ");
+    tr.appendChild(el("td", null, chain ? `${a.crypto_primitive} [${chain}]` : a.crypto_primitive));
+    astBody.appendChild(tr);
+  }
+
+  if (data.diff) {
+    document.getElementById("diff-section").style.display = "block";
+    const db = document.getElementById("diff-body");
+    const sc = data.diff.summary_counts;
+    db.appendChild(el("p", null,
+      `Base: ${data.diff.base_scan_id} -> New: ${data.diff.new_scan_id} | ` +
+      `KEX upgrades: ${sc.kex_upgrades}, regressions: ${sc.kex_regressions} | ` +
+      `Auth upgrades: ${sc.auth_upgrades}, regressions: ${sc.auth_regressions} | ` +
+      `Middlebox changes: ${sc.middlebox_changes}`));
+  }
+})();
+</script>
+</body>
+</html>
