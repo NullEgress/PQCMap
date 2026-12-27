@@ -13,15 +13,52 @@ import duckdb
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from pqcmap_cbom.crypto_norm import (
+    ALLOWED_CHAIN_DIAGNOSTICS,
+    ALLOWED_MATCH_REASONS,
+    ALLOWED_MIDDLEBOX_VERDICTS,
     KNOWN_TLS_KEX_GROUPS,
-    is_canonical_sha256_digest,
-    is_canonical_ssh_fp,
+    TLS_BEARING_PROTOCOLS,
     redact_ssh_algo,
 )
 from pqcmap_cbom.diff import diff_scans
 
 TEMPLATE_DIR = Path(__file__).parent / "templates"
+_STYLE_RE = re.compile(r"<style>(.*?)</style>", re.DOTALL)
 _EXEC_SCRIPT_RE = re.compile(r'<script id="pqcmap-exec">(.*?)</script>', re.DOTALL)
+_ALLOWED_QUIC_INT_KEYS: frozenset[str] = frozenset(
+    {"quic_initial_datagrams", "quic_initial_bytes", "quic_retry_count"}
+)
+_ALLOWED_QUIC_BOOL_KEYS: frozenset[str] = frozenset(
+    {"reverse_order_verified", "control_probe_first"}
+)
+_ALLOWED_KEX_GRADES: frozenset[str] = frozenset(
+    {"CNSA_2_0", "HYBRID_NIST", "HYBRID_NON_NIST", "CLASSICAL_STRONG", "CLASSICAL_WEAK", "UNKNOWN"}
+)
+_ALLOWED_AUTH_GRADES: frozenset[str] = frozenset(
+    {"CNSA_2_0", "PQC_NIST", "CLASSICAL_STRONG", "CLASSICAL_WEAK", "UNKNOWN"}
+)
+_ALLOWED_READINESS: frozenset[str] = frozenset(
+    {
+        "CNSA_2_0_READY",
+        "HYBRID_NIST_FULL",
+        "PARTIAL_KEX_ONLY",
+        "PARTIAL_AUTH_ONLY",
+        "NONE",
+        "BLOCKED_MIDDLEBOX",
+        "ERROR",
+    }
+)
+_ALLOWED_TIERS: frozenset[str] = frozenset({"CRITICAL", "HIGH", "MEDIUM", "LOW"})
+_ALLOWED_CORR_STATUSES: frozenset[str] = frozenset(
+    {
+        "matched",
+        "shadow_wire_crypto",
+        "dormant_disk_crypto",
+        "unverified_single_scan",
+        "excluded_non_server",
+        "uncorrelated",
+    }
+)
 _MD_LINE_BREAK_RE = re.compile(r"[\r\n\t\u0085\u2028\u2029]")
 _MD_STRIP_CTRL_RE = re.compile(
     r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]"
@@ -74,14 +111,37 @@ def build_report_payload(
 ) -> dict:
     """Aggregate DuckDB wire observations, correlations, HNDL risks, AST, and drift data."""
 
+    scan_cols = {row[1] for row in con.execute("PRAGMA table_info('scans')").fetchall()}
+    scan_already_redacted = False
+    if "redacted" in scan_cols:
+        srow = con.execute("SELECT redacted FROM scans WHERE scan_id = ?", [scan_id]).fetchone()
+        if srow is not None:
+            scan_already_redacted = bool(srow[0])
+
     def r_ep(v: str) -> str:
-        return redactor.endpoint(v) if redactor else v
+        return (
+            redactor.endpoint_for_scan(v, scan_already_redacted=scan_already_redacted)
+            if redactor
+            else v
+        )
 
     def r_path(v: str) -> str:
         return redactor.path(v) if redactor else v
 
     def r_tok(v: str) -> str:
         return redactor.token(v) if redactor else v
+
+    def r_reason(v: str | None) -> str:
+        raw = v or ""
+        if not redactor or not raw:
+            return raw
+        return raw if raw in ALLOWED_MATCH_REASONS else redactor.token(raw)
+
+    def r_enum(v: str | None, allowed: frozenset[str]) -> str:
+        raw = v or ""
+        if not redactor or not raw:
+            return raw
+        return raw if raw in allowed else redactor.token(raw)
 
     risks: dict[str, tuple[str, int]] = {}
     for ep, tier, score in con.execute(
@@ -93,8 +153,11 @@ def build_report_payload(
 
     ep_corr: dict[str, str] = {}
     drift_assets: list[dict] = []
+    excluded_assets: list[dict] = []
     shadow_count = 0
     dormant_count = 0
+    unverified_count = 0
+    excluded_count = 0
     for ep, imp_id, bref, status, reason in con.execute(
         """
         SELECT endpoint_key, import_id, cbom_bom_ref, status, match_reason
@@ -106,24 +169,44 @@ def build_report_payload(
     ).fetchall():
         if ep and ep_corr.get(ep) != "matched":
             ep_corr[ep] = status
+        safe_reason = r_reason(reason)
         if status == "shadow_wire_crypto":
             shadow_count += 1
-            drift_assets.append({"status": status, "target": r_ep(ep or ""), "reason": reason})
+            drift_assets.append({"status": status, "target": r_ep(ep or ""), "reason": safe_reason})
         elif status == "dormant_disk_crypto":
             dormant_count += 1
             label = f"{r_tok(imp_id or '')}:{r_tok(bref or '')}" if redactor else f"{imp_id}:{bref}"
-            drift_assets.append({"status": status, "target": label, "reason": reason})
+            drift_assets.append({"status": status, "target": label, "reason": safe_reason})
+        elif status == "unverified_single_scan":
+            unverified_count += 1
+            label = f"{r_tok(imp_id or '')}:{r_tok(bref or '')}" if redactor else f"{imp_id}:{bref}"
+            drift_assets.append({"status": status, "target": label, "reason": safe_reason})
+        elif status == "excluded_non_server":
+            excluded_count += 1
+            label = f"{r_tok(imp_id or '')}:{r_tok(bref or '')}" if redactor else f"{imp_id}:{bref}"
+            excluded_assets.append({"status": status, "target": label, "reason": safe_reason})
 
-    wire_rows = con.execute(
-        """
+    wire_cols = {row[1] for row in con.execute("PRAGMA table_info('wire_observations')").fetchall()}
+    has_diag_quic = {"chain_diagnostics_json", "quic_info_json"}.issubset(wire_cols)
+    if has_diag_quic:
+        wire_sql = """
         SELECT endpoint_key, protocol, tls_version, pass1_kex, pass2_kex, kex_grade,
-               auth_grade, chain_auth_grade, pqc_readiness, cnsa2_compliant, middlebox_verdict
+               auth_grade, chain_auth_grade, pqc_readiness, cnsa2_compliant, middlebox_verdict,
+               chain_diagnostics_json, quic_info_json
         FROM wire_observations
         WHERE scan_id = ?
         ORDER BY endpoint_key ASC
-        """,
-        [scan_id],
-    ).fetchall()
+        """
+    else:
+        wire_sql = """
+        SELECT endpoint_key, protocol, tls_version, pass1_kex, pass2_kex, kex_grade,
+               auth_grade, chain_auth_grade, pqc_readiness, cnsa2_compliant, middlebox_verdict,
+               '[]' AS chain_diagnostics_json, '{}' AS quic_info_json
+        FROM wire_observations
+        WHERE scan_id = ?
+        ORDER BY endpoint_key ASC
+        """
+    wire_rows = con.execute(wire_sql, [scan_id]).fetchall()
 
     readiness_counts: dict[str, int] = {}
     risk_counts: dict[str, int] = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0}
@@ -160,26 +243,34 @@ def build_report_payload(
         ready,
         cnsa2_ok,
         mb,
+        diag_json,
+        quic_json,
     ) in wire_rows:
         tier, score = risks[ep]
-        risk_counts[tier] = risk_counts.get(tier, 0) + 1
-        readiness_counts[ready] = readiness_counts.get(ready, 0) + 1
+        proto_norm = (proto or "").strip().lower()
+        tier_out = r_enum(tier, _ALLOWED_TIERS)
+        ready_out = r_enum(ready, _ALLOWED_READINESS)
+        risk_counts[tier_out] = risk_counts.get(tier_out, 0) + 1
+        readiness_counts[ready_out] = readiness_counts.get(ready_out, 0) + 1
         if ready == "CNSA_2_0_READY":
             cnsa2_ready += 1
         if ready == "PARTIAL_KEX_ONLY":
             partial_kex += 1
         if ready == "BLOCKED_MIDDLEBOX":
             blocked_mb += 1
-        if proto == "tls" and tls_ver == "TLS 1.3" and kex_g in {"CNSA_2_0", "HYBRID_NIST"}:
+        if (
+            proto_norm in TLS_BEARING_PROTOCOLS
+            and tls_ver == "TLS 1.3"
+            and kex_g in {"CNSA_2_0", "HYBRID_NIST"}
+        ):
             tls13_hybrid += 1
         if auth_g == "CNSA_2_0" and chain_g == "CNSA_2_0":
             cnsa2_auth += 1
         raw_kex_detail = p2_kex or p1_kex or "unknown"
         if redactor:
-            proto_norm = (proto or "").strip().lower()
             if proto_norm == "ssh":
                 kex_detail = redact_ssh_algo(raw_kex_detail, redactor)
-            elif proto_norm == "tls":
+            elif proto_norm in TLS_BEARING_PROTOCOLS:
                 stripped_kex = raw_kex_detail.strip()
                 kex_detail = (
                     stripped_kex
@@ -190,19 +281,52 @@ def build_report_payload(
                 kex_detail = redactor.token(raw_kex_detail)
         else:
             kex_detail = raw_kex_detail
+
+        try:
+            raw_diags = json.loads(diag_json or "[]")
+            if not isinstance(raw_diags, list):
+                raw_diags = []
+        except (json.JSONDecodeError, TypeError):
+            raw_diags = []
+        if redactor:
+            chain_diags = [
+                d if (isinstance(d, str) and d in ALLOWED_CHAIN_DIAGNOSTICS) else r_tok(str(d))
+                for d in raw_diags
+            ]
+        else:
+            chain_diags = [str(d) for d in raw_diags if isinstance(d, str)]
+
+        try:
+            raw_quic = json.loads(quic_json or "{}")
+            if not isinstance(raw_quic, dict):
+                raw_quic = {}
+        except (json.JSONDecodeError, TypeError):
+            raw_quic = {}
+        quic_info: dict[str, int | bool] = {}
+        for qk, qv in raw_quic.items():
+            if (
+                (qk in _ALLOWED_QUIC_INT_KEYS and isinstance(qv, int) and not isinstance(qv, bool))
+                or (qk in _ALLOWED_QUIC_BOOL_KEYS and isinstance(qv, bool))
+            ):
+                quic_info[qk] = qv
+
         endpoints.append(
             {
                 "endpoint_key": r_ep(ep),
                 "protocol": proto,
-                "kex_grade": kex_g,
+                "kex_grade": r_enum(kex_g, _ALLOWED_KEX_GRADES),
                 "kex_detail": kex_detail,
-                "chain_auth_grade": chain_g,
-                "pqc_readiness": ready,
+                "chain_auth_grade": r_enum(chain_g, _ALLOWED_AUTH_GRADES),
+                "pqc_readiness": ready_out,
                 "cnsa2_compliant": bool(cnsa2_ok),
-                "middlebox_verdict": mb or "none",
-                "hndl_tier": tier,
+                "middlebox_verdict": r_enum(mb or "none", ALLOWED_MIDDLEBOX_VERDICTS),
+                "hndl_tier": tier_out,
                 "hndl_score": score,
-                "correlation_status": ep_corr.get(ep, "uncorrelated"),
+                "correlation_status": r_enum(
+                    ep_corr.get(ep, "uncorrelated"), _ALLOWED_CORR_STATUSES
+                ),
+                "chain_diagnostics": chain_diags,
+                "quic_info": quic_info,
             }
         )
 
@@ -238,36 +362,11 @@ def build_report_payload(
             }
         )
 
-    diff_data = diff_scans(con, base_scan_id, scan_id) if base_scan_id is not None else None
-    if diff_data and redactor:
-        diff_data["base_scan_id"] = r_tok(diff_data["base_scan_id"])
-        diff_data["new_scan_id"] = r_tok(diff_data["new_scan_id"])
-        diff_data["new_endpoints"] = [r_ep(e) for e in diff_data["new_endpoints"]]
-        diff_data["removed_endpoints"] = [r_ep(e) for e in diff_data["removed_endpoints"]]
-        for k in (
-            "kex_regressions",
-            "kex_upgrades",
-            "auth_regressions",
-            "auth_upgrades",
-            "readiness_regressions",
-            "cnsa2_regressions",
-            "cert_rotations",
-            "ssh_host_key_rotations",
-            "middlebox_changes",
-            "probe_recoveries",
-        ):
-            for item in diff_data.get(k, ()):
-                item["endpoint_key"] = r_ep(item["endpoint_key"])
-        for item in diff_data.get("cert_rotations", ()):
-            for field in ("from", "to"):
-                val = item.get(field)
-                if isinstance(val, str) and val and not is_canonical_sha256_digest(val):
-                    item[field] = r_tok(val)
-        for item in diff_data.get("ssh_host_key_rotations", ()):
-            for field in ("from", "to"):
-                val = item.get(field)
-                if isinstance(val, str) and val and not is_canonical_ssh_fp(val):
-                    item[field] = r_tok(val)
+    diff_data = (
+        diff_scans(con, base_scan_id, scan_id, redactor=redactor)
+        if base_scan_id is not None
+        else None
+    )
 
     total = len(endpoints)
     nsa_actions = [
@@ -300,9 +399,10 @@ def build_report_payload(
         },
     ]
 
+    now_ts = datetime.now(UTC).isoformat().replace("+00:00", "Z")
     return {
         "scan_id": r_tok(scan_id),
-        "generated_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        "generated_at": redactor.coarsen_date(now_ts) if redactor else now_ts,
         "redacted": redactor is not None,
         "summary": {
             "total_endpoints": total,
@@ -311,12 +411,15 @@ def build_report_payload(
             "blocked_middlebox": blocked_mb,
             "shadow_wire_crypto": shadow_count,
             "dormant_disk_crypto": dormant_count,
+            "unverified_single_scan": unverified_count,
+            "excluded_non_server": excluded_count,
             "readiness_counts": readiness_counts,
             "risk_counts": risk_counts,
         },
         "nsa_actions": nsa_actions,
         "endpoints": endpoints,
         "drift_assets": drift_assets,
+        "excluded_assets": excluded_assets,
         "ast_findings": ast_findings,
         "diff": diff_data,
     }
@@ -344,21 +447,34 @@ def render_markdown(payload: dict) -> str:
         ),
         (
             f"- **Wire-to-Disk Drift:** shadow_wire_crypto={s['shadow_wire_crypto']}, "
-            f"dormant_disk_crypto={s['dormant_disk_crypto']}"
+            f"dormant_disk_crypto={s['dormant_disk_crypto']}, "
+            f"unverified_single_scan={s.get('unverified_single_scan', 0)}, "
+            f"excluded_non_server={s.get('excluded_non_server', 0)}"
         ),
         "",
         "## Endpoint Posture",
         "",
         "| Endpoint | Proto | KEX Grade | Chain Auth | Readiness | "
-        "Middlebox | HNDL | Correlation |",
-        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+        "Middlebox | Chain Diagnostics | HNDL | Correlation |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
     ]
     for ep in payload["endpoints"]:
+        diags = ep.get("chain_diagnostics") or []
+        diag_str = ", ".join(_md_escape(d) for d in diags) if diags else "-"
+        quic_info = ep.get("quic_info") or {}
+        if quic_info:
+            quic_parts = [f"{_md_escape(k)}={_md_escape(v)}" for k, v in sorted(quic_info.items())]
+            diag_str = (
+                f"{diag_str} ({'; '.join(quic_parts)})"
+                if diags
+                else "; ".join(quic_parts)
+            )
         lines.append(
             f"| {_md_code(ep['endpoint_key'])} | {_md_escape(ep['protocol'].upper())} | "
             f"{_md_escape(ep['kex_grade'])} ({_md_escape(ep['kex_detail'])}) | "
             f"{_md_escape(ep['chain_auth_grade'])} | {_md_escape(ep['pqc_readiness'])} | "
             f"{_md_escape(ep['middlebox_verdict'])} | "
+            f"{diag_str} | "
             f"{_md_escape(ep['hndl_tier'])} ({ep['hndl_score']}) | "
             f"{_md_escape(ep['correlation_status'])} |"
         )
@@ -411,15 +527,24 @@ def render_markdown(payload: dict) -> str:
 
 
 def render_html(payload: dict) -> str:
-    """Render standalone single-file HTML dashboard with SHA-256 CSP locked static script."""
+    """Render standalone single-file HTML dashboard with SHA-256 CSP locked style & script."""
     env = Environment(
         loader=FileSystemLoader(str(TEMPLATE_DIR)),
         autoescape=select_autoescape(["html", "j2"]),
     )
     tmpl = env.get_template("dashboard.html.j2")
     raw_html = tmpl.render(payload_json=_safe_script_json(payload), script_csp_hash="PLACEHOLDER")
+    sm = _STYLE_RE.search(raw_html)
+    if sm is None:
+        raise ValueError("dashboard template missing style block")
+    style_digest = base64.b64encode(
+        hashlib.sha256(sm.group(1).encode("utf-8")).digest()
+    ).decode("ascii")
     m = _EXEC_SCRIPT_RE.search(raw_html)
     if m is None:
         raise ValueError("dashboard template missing executable script block")
-    digest = base64.b64encode(hashlib.sha256(m.group(1).encode("utf-8")).digest()).decode("ascii")
-    return raw_html.replace("'sha256-PLACEHOLDER'", f"'sha256-{digest}'", 1)
+    script_digest = base64.b64encode(
+        hashlib.sha256(m.group(1).encode("utf-8")).digest()
+    ).decode("ascii")
+    out_html = raw_html.replace("'sha256-STYLE_PLACEHOLDER'", f"'sha256-{style_digest}'", 1)
+    return out_html.replace("'sha256-PLACEHOLDER'", f"'sha256-{script_digest}'", 1)

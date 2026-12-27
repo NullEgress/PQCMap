@@ -30,9 +30,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shade/pqcmap/internal/detect"
-	"github.com/shade/pqcmap/internal/grade"
-	"github.com/shade/pqcmap/internal/schema"
+	"github.com/NullEgress/PQCMap/internal/detect"
+	"github.com/NullEgress/PQCMap/internal/grade"
+	"github.com/NullEgress/PQCMap/internal/schema"
+	"github.com/NullEgress/PQCMap/internal/x509diag"
 )
 
 func makeMLDSAChain(t *testing.T) (tls.Certificate, *x509.CertPool) {
@@ -782,9 +783,9 @@ func TestVerifyChainChecksIPLiteral(t *testing.T) {
 	}
 	pool := x509.NewCertPool()
 	pool.AddCert(cert)
-	ok, _, _ := verifyChain([]*x509.Certificate{cert}, "127.0.0.1", pool)
+	ok, _, _, _ := x509diag.VerifyAndDiagnose([]*x509.Certificate{cert}, "127.0.0.1", pool, time.Now().UTC())
 	if ok {
-		t.Fatal("expected verifyChain to reject cert lacking IP SAN 127.0.0.1")
+		t.Fatal("expected VerifyAndDiagnose to reject cert lacking IP SAN 127.0.0.1")
 	}
 }
 

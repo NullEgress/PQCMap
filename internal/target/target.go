@@ -11,7 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/shade/pqcmap/internal/safefile"
+	"github.com/NullEgress/PQCMap/internal/safefile"
+	"github.com/NullEgress/PQCMap/internal/schema"
 )
 
 // DefaultMaxTargets caps expanded target count to protect sensitive/OT segments.
@@ -28,10 +29,20 @@ var DefaultPorts = []int{443, 22}
 
 // Spec represents a canonical, deduplicated scan target.
 type Spec struct {
-	Scheme string // "", "tls", or "ssh"
+	Scheme string // "", "tls", "ssh", "quic", "h3", "smtp", "imap", "ldap", or "postgres"
 	Host   string // DNS name or canonical IP string
 	Port   int
-	SNI    string // Explicit SNI override (allowed on TLS/auto only)
+	SNI    string // Explicit SNI override (allowed on all non-SSH schemes)
+}
+
+// Transport returns the canonical network transport ("udp" for quic/h3, "tcp" for all others).
+func (s Spec) Transport() string {
+	switch strings.ToLower(strings.TrimSpace(s.Scheme)) {
+	case schema.ProtocolQUIC, "h3":
+		return "udp"
+	default:
+		return schema.ProtocolTransport(s.Scheme)
+	}
 }
 
 // EndpointKey returns the canonical identifier used across NDJSON, DuckDB, and reports.
@@ -184,14 +195,17 @@ func Parse(inputs []string, opts Options) ([]Spec, error) {
 		return nil, err
 	}
 
-	// Deduplicate by (host, port, sni) preferring explicit scheme over auto.
+	// Deduplicate by (transport, host, port, sni) preferring explicit scheme over auto,
+	// while keeping TCP and UDP endpoints on the same host:port distinct (SEC-11).
 	type tupleKey struct {
-		host string
-		port int
-		sni  string
+		transport string
+		host      string
+		port      int
+		sni       string
 	}
 	byTuple := make(map[tupleKey]Spec)
-	// Track exact explicit-scheme tuples so tls://h:p and ssh://h:p remain distinct if both requested.
+	// Track exact explicit-scheme tuples so distinct explicit schemes (e.g., tls:// and ssh://,
+	// or quic:// and h3://) remain distinct if both are explicitly requested.
 	seenExact := make(map[string]struct{})
 	out := make([]Spec, 0, len(inputs))
 
@@ -206,12 +220,13 @@ func Parse(inputs []string, opts Options) ([]Spec, error) {
 		if _, ok := seenExact[exactKey]; ok {
 			return nil
 		}
-		tk := tupleKey{host: sp.Host, port: sp.Port, sni: sp.SNI}
+		tk := tupleKey{transport: sp.Transport(), host: sp.Host, port: sp.Port, sni: sp.SNI}
 		if prev, exists := byTuple[tk]; exists {
 			if prev.Scheme == "" && sp.Scheme != "" {
-				// Upgrade auto target to explicit scheme without duplicating the endpoint.
+				// Upgrade auto target on the same transport to explicit scheme without duplicating.
 				for i := range out {
-					if out[i].Host == sp.Host && out[i].Port == sp.Port && out[i].SNI == sp.SNI && out[i].Scheme == "" {
+					if out[i].Transport() == sp.Transport() &&
+						out[i].Host == sp.Host && out[i].Port == sp.Port && out[i].SNI == sp.SNI && out[i].Scheme == "" {
 						out[i] = sp
 						break
 					}
@@ -463,10 +478,15 @@ func parseSingle(raw string, defaultPorts []int) ([]Spec, error) {
 	scheme := ""
 	if idx := strings.Index(rest, "://"); idx >= 0 {
 		s := strings.ToLower(rest[:idx])
-		if s != "tls" && s != "ssh" {
-			return nil, fmt.Errorf("unsupported scheme %q in target %q (allowed: tls, ssh)", s, raw)
+		switch s {
+		case schema.ProtocolTLS, schema.ProtocolSSH, schema.ProtocolQUIC, "h3",
+			schema.ProtocolSMTP, schema.ProtocolIMAP, schema.ProtocolLDAP, schema.ProtocolPostgres:
+			scheme = s
+		case "postgresql":
+			scheme = schema.ProtocolPostgres
+		default:
+			return nil, fmt.Errorf("unsupported scheme %q in target %q (allowed: tls, ssh, quic, h3, smtp, imap, ldap, postgres, postgresql)", s, raw)
 		}
-		scheme = s
 		rest = rest[idx+3:]
 	}
 	if strings.ContainsAny(rest, "/?#\\") {
@@ -475,7 +495,7 @@ func parseSingle(raw string, defaultPorts []int) ([]Spec, error) {
 
 	sni := ""
 	if at := strings.LastIndexByte(rest, '@'); at >= 0 {
-		if scheme == "ssh" {
+		if scheme == schema.ProtocolSSH {
 			return nil, fmt.Errorf("SNI override (@sni) is not permitted for ssh:// target %q", raw)
 		}
 		sniRaw := rest[at+1:]
@@ -550,12 +570,28 @@ func parseSingle(raw string, defaultPorts []int) ([]Spec, error) {
 	return expandHostPorts(scheme, host, sni, defaultPorts), nil
 }
 
-func expandHostPorts(scheme, host, sni string, defaultPorts []int) []Spec {
-	if scheme == "tls" {
-		return []Spec{{Scheme: scheme, Host: host, Port: 443, SNI: sni}}
+func defaultPortForScheme(scheme string) (int, bool) {
+	switch scheme {
+	case schema.ProtocolTLS, schema.ProtocolQUIC, "h3":
+		return 443, true
+	case schema.ProtocolSSH:
+		return 22, true
+	case schema.ProtocolSMTP:
+		return 25, true
+	case schema.ProtocolIMAP:
+		return 143, true
+	case schema.ProtocolLDAP:
+		return 389, true
+	case schema.ProtocolPostgres:
+		return 5432, true
+	default:
+		return 0, false
 	}
-	if scheme == "ssh" {
-		return []Spec{{Scheme: scheme, Host: host, Port: 22, SNI: sni}}
+}
+
+func expandHostPorts(scheme, host, sni string, defaultPorts []int) []Spec {
+	if port, ok := defaultPortForScheme(scheme); ok {
+		return []Spec{{Scheme: scheme, Host: host, Port: port, SNI: sni}}
 	}
 	out := make([]Spec, 0, len(defaultPorts))
 	for _, p := range defaultPorts {

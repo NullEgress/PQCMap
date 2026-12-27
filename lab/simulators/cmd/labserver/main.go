@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shade/pqcmap/internal/safefile"
+	"github.com/NullEgress/PQCMap/internal/safefile"
 )
 
 const (

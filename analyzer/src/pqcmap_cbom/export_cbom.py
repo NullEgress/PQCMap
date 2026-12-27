@@ -17,13 +17,15 @@ import duckdb
 from jsonschema import Draft7Validator, FormatChecker
 from referencing import Registry, Resource
 
+from pqcmap_cbom import __version__
 from pqcmap_cbom.crypto_norm import (
+    ALLOWED_MIDDLEBOX_VERDICTS,
     KNOWN_CERT_PK_ALGOS,
     KNOWN_CERT_SIG_ALGOS,
     KNOWN_TLS_CIPHERS,
     KNOWN_TLS_KEX_GROUPS,
     KNOWN_TLS_VERSIONS,
-    is_canonical_sha256_digest,
+    TLS_BEARING_PROTOCOLS,
     redact_ssh_algo,
 )
 
@@ -95,7 +97,69 @@ _SAFE_MIME_TYPES: frozenset[str] = frozenset(
     }
 )
 _SAFE_PROPERTY_NAMES: frozenset[str] = frozenset(
-    {"path", "location", "file", "version", "specversion", "oid", "algorithmfamily"}
+    {
+        "path",
+        "location",
+        "file",
+        "version",
+        "specversion",
+        "oid",
+        "algorithmfamily",
+        "pqcmap:cert_sha256",
+        "pqcmap:spki_sha256",
+        "pqcmap:ssh_host_key_sha256",
+        "pqcmap:ssh_host_key_ca_sha256",
+        "pqcmap:serial_hex",
+        "pqcmap:pubkey_oid",
+        "pqcmap:signature_oid",
+    }
+)
+_OID_PROP_NAMES: frozenset[str] = frozenset(
+    {"oid", "pqcmap:pubkey_oid", "pqcmap:signature_oid"}
+)
+_SHA256_PROP_NAMES: frozenset[str] = frozenset(
+    {
+        "pqcmap:cert_sha256",
+        "pqcmap:spki_sha256",
+        "cert:sha256",
+        "certificate:sha256",
+        "fingerprint:sha256",
+        "spki:sha256",
+    }
+)
+_SSH_FP_PROP_NAMES: frozenset[str] = frozenset(
+    {"pqcmap:ssh_host_key_sha256", "pqcmap:ssh_host_key_ca_sha256"}
+)
+_SERIAL_PROP_NAMES: frozenset[str] = frozenset(
+    {"pqcmap:serial_hex", "serial_hex", "certificate:serial_hex"}
+)
+_SAFE_KEY_USAGE_NAMES: frozenset[str] = frozenset(
+    {
+        "digitalSignature",
+        "contentCommitment",
+        "nonRepudiation",
+        "keyEncipherment",
+        "dataEncipherment",
+        "keyAgreement",
+        "keyCertSign",
+        "cRLSign",
+        "encipherOnly",
+        "decipherOnly",
+    }
+)
+_SAFE_EKU_NAMES: frozenset[str] = frozenset(
+    {
+        "serverAuth",
+        "clientAuth",
+        "codeSigning",
+        "emailProtection",
+        "ipsecEndSystem",
+        "ipsecTunnel",
+        "ipsecUser",
+        "timeStamping",
+        "ocspSigning",
+        "anyExtendedKeyUsage",
+    }
 )
 _SAFE_CERT_FORMATS: frozenset[str] = frozenset({"X.509", "X509", "PGP", "CVC"})
 _SAFE_CERT_EXTS: frozenset[str] = frozenset(
@@ -669,7 +733,17 @@ _ALGO_OID_MAP = {
     "ML-DSA-87": ("2.16.840.1.101.3.4.3.19", "signature", "87", ["sign", "verify"]),
 }
 
-_PROTO_TYPE_MAP = {"tls": "tls", "ssh": "ssh"}
+def _cdx_protocol_type(proto: str, spec_version: str) -> str:
+    p = (proto or "").strip().lower()
+    if p == "ssh":
+        return "ssh"
+    if p == "quic":
+        return "quic" if spec_version == "1.7" else "other"
+    if p in TLS_BEARING_PROTOCOLS:
+        return "tls"
+    return "unknown"
+
+
 _16_CACHE: dict[str, set[str]] = {}
 _17_ENUM_CACHE: dict[str, frozenset[str]] = {}
 
@@ -1699,6 +1773,139 @@ _BOM_REF_CTXS: frozenset[str] = frozenset(
 )
 
 
+def _redact_oid_str(val: str, redactor) -> str:
+    """Scrub private IANA PEN OIDs via redactor.oid while preserving optional urn:oid:/oid:."""
+    s = val.strip()
+    low = s.lower()
+    prefix = ""
+    body = s
+    if low.startswith("urn:oid:"):
+        prefix = s[:8]
+        body = s[8:]
+    elif low.startswith("oid:"):
+        prefix = s[:4]
+        body = s[4:]
+    return f"{prefix}{redactor.oid(body)}"
+
+
+def _redact_sha256_value(val: str, redactor) -> str:
+    if redactor is None or not val:
+        return val
+    s = val.strip()
+    if s.lower().startswith("sha256:"):
+        body = s[7:]
+        if len(body) == 64 and all(c in "0123456789abcdefABCDEF" for c in body):
+            return redactor.sha256_digest(f"sha256:{body}")
+    if _HASH_CONTENT_RE.match(s):
+        return redactor.hex_digest(s)
+    return redactor.token(val)
+
+
+def _redact_ssh_fp_value(val: str, redactor) -> str:
+    if redactor is None or not val:
+        return val
+    s = val.strip()
+    if s.startswith("SHA256:"):
+        return redactor.ssh_fingerprint(s)
+    if s.lower().startswith("sha256:"):
+        body = s[7:]
+        if len(body) == 64 and all(c in "0123456789abcdefABCDEF" for c in body):
+            return redactor.sha256_digest(f"sha256:{body}")
+    if len(s) == 64 and all(c in "0123456789abcdefABCDEF" for c in s):
+        return redactor.hex_digest(s)
+    return redactor.token(val)
+
+
+def _redact_cert_extension_obj(ext: dict, redactor, enums: dict[str, frozenset[str]]) -> None:
+    """Redact CycloneDX 1.7 certificateExtension entries while scrubbing private PEN OIDs."""
+    if "commonExtensionName" in ext:
+        common_name = ext.get("commonExtensionName")
+        if (
+            not isinstance(common_name, str)
+            or not common_name
+            or common_name not in enums["common_ext_names"]
+        ):
+            cval = ext.get("commonExtensionValue")
+            raw_name = (
+                common_name
+                if isinstance(common_name, str) and common_name
+                else str(common_name or "extension")
+            )
+            ext.clear()
+            ext["customExtensionName"] = redactor.token(raw_name)
+            if cval is not None and str(cval) != "":
+                ext["customExtensionValue"] = redactor.token(str(cval))
+            return
+
+        cval = ext.get("commonExtensionValue")
+        if isinstance(cval, str) and cval:
+            cs = cval.strip()
+            if common_name == "extendedKeyUsage":
+                parts = [p.strip() for p in cs.split(",") if p.strip()]
+                red_parts = []
+                for p in parts:
+                    if p in _SAFE_EKU_NAMES:
+                        red_parts.append(p)
+                    elif _PURE_OID_RE.match(p):
+                        red_parts.append(_redact_oid_str(p, redactor))
+                    else:
+                        red_parts.append(redactor.token(p))
+                ext["commonExtensionValue"] = (
+                    ", ".join(red_parts) if red_parts else redactor.token(cval)
+                )
+            elif common_name == "certificatePolicies":
+                parts = [p.strip() for p in cs.split(",") if p.strip()]
+                red_parts = [
+                    _redact_oid_str(p, redactor) if _PURE_OID_RE.match(p) else redactor.token(p)
+                    for p in parts
+                ]
+                ext["commonExtensionValue"] = (
+                    ", ".join(red_parts) if red_parts else redactor.token(cval)
+                )
+            elif common_name == "keyUsage":
+                parts = [p.strip() for p in cs.split(",") if p.strip()]
+                red_parts = [
+                    p if p in _SAFE_KEY_USAGE_NAMES else redactor.token(p) for p in parts
+                ]
+                ext["commonExtensionValue"] = (
+                    ", ".join(red_parts) if red_parts else redactor.token(cval)
+                )
+            elif common_name == "basicConstraints":
+                low = re.sub(r"\s+", "", cs.lower())
+                if low in {"ca:true", "ca=true"}:
+                    ext["commonExtensionValue"] = "CA:TRUE"
+                elif low in {"ca:false", "ca=false"}:
+                    ext["commonExtensionValue"] = "CA:FALSE"
+                else:
+                    ext["commonExtensionValue"] = redactor.token(cval)
+            else:
+                ext["commonExtensionValue"] = redactor.token(cval)
+
+    custom_name = ext.get("customExtensionName")
+    if isinstance(custom_name, str) and custom_name:
+        xs = custom_name.strip()
+        ext["customExtensionName"] = (
+            _redact_oid_str(xs, redactor) if _PURE_OID_RE.match(xs) else redactor.token(custom_name)
+        )
+    custom_val = ext.get("customExtensionValue")
+    if isinstance(custom_val, str) and custom_val:
+        ext["customExtensionValue"] = redactor.token(custom_val)
+
+    for extra_k, extra_v in list(ext.items()):
+        if (
+            extra_k
+            not in {
+                "commonExtensionName",
+                "commonExtensionValue",
+                "customExtensionName",
+                "customExtensionValue",
+            }
+            and isinstance(extra_v, str)
+            and extra_v
+        ):
+            ext[extra_k] = redactor.token(extra_v)
+
+
 def _redact_property_obj(prop: dict, redactor, enums: dict[str, frozenset[str]]) -> None:
     raw_name = prop.get("name")
     pname_l = raw_name.strip().lower() if isinstance(raw_name, str) else ""
@@ -1709,9 +1916,18 @@ def _redact_property_obj(prop: dict, redactor, enums: dict[str, frozenset[str]])
         s = pval.strip()
         if pname_l in {"path", "location", "file"}:
             prop["value"] = redactor.path(pval)
+        elif pname_l in _SHA256_PROP_NAMES:
+            prop["value"] = _redact_sha256_value(pval, redactor)
+        elif pname_l in _SSH_FP_PROP_NAMES:
+            prop["value"] = _redact_ssh_fp_value(pval, redactor)
+        elif pname_l in _SERIAL_PROP_NAMES:
+            prop["value"] = redactor.serial_hex(pval)
+        elif pname_l in _OID_PROP_NAMES:
+            prop["value"] = (
+                _redact_oid_str(s, redactor) if _PURE_OID_RE.match(s) else redactor.token(pval)
+            )
         elif not (
             (pname_l in {"version", "specversion"} and _STRICT_NUM_VERSION_RE.match(s))
-            or (pname_l == "oid" and _PURE_OID_RE.match(s))
             or (pname_l == "algorithmfamily" and s in enums["alg_families"])
         ):
             prop["value"] = redactor.token(pval)
@@ -1773,7 +1989,9 @@ def _redact_str_field(
         return _redact_email_str(val, redactor)
 
     if key in _DATETIME_KEYS_BY_CTX.get(ctx, ()):
-        return val if _check_rfc3339_datetime(val) else "1970-01-01T00:00:00Z"
+        return (
+            redactor.coarsen_date(val) if _check_rfc3339_datetime(val) else "1970-01-01T00:00:00Z"
+        )
 
     if ctx == "component":
         if key == "type" and val in enums["component_types"]:
@@ -1794,7 +2012,7 @@ def _redact_str_field(
         if key == "alg" and val in enums["hash_algs"]:
             return val
         if key == "content" and _HASH_CONTENT_RE.match(val):
-            return val
+            return redactor.hex_digest(val)
         return redactor.token(val)
 
     if ctx == "externalReference" and key == "type" and val in enums["external_ref_types"]:
@@ -1878,7 +2096,7 @@ def _redact_str_field(
         if key == "assetType" and val in enums["asset_types"]:
             return val
         if key == "oid" and _PURE_OID_RE.match(s):
-            return val
+            return _redact_oid_str(s, redactor)
         return redactor.token(val)
 
     if ctx == "algorithmProperties":
@@ -1903,6 +2121,8 @@ def _redact_str_field(
         return redactor.token(val)
 
     if ctx == "certificateProperties":
+        if key == "serialNumber":
+            return redactor.serial_hex(val)
         if key in {"signatureAlgorithmRef", "subjectPublicKeyRef"}:
             return _redact_ref_str(val, redactor, valid_refs)
         if key == "certificateFormat" and s in _SAFE_CERT_FORMATS:
@@ -2068,9 +2288,16 @@ def _redact_imported_component(
             _redact_property_obj(node, redactor, enums)
             continue
 
+        if ctx == "certExtension":
+            _redact_cert_extension_obj(node, redactor, enums)
+            continue
+
         if ctx == "attachment":
             _redact_attachment_obj(node, redactor)
             continue
+
+        if ctx in {"relatedCryptoMaterialProperties", "certificateProperties"}:
+            node.pop("value", None)
 
         for k, v in list(node.items()):
             if isinstance(v, str):
@@ -2163,11 +2390,33 @@ def export_cyclonedx(
     if spec_version not in {"1.6", "1.7"}:
         raise ValueError(f"unsupported spec_version {spec_version!r} (allowed: 1.6, 1.7)")
 
+    scan_cols = {row[1] for row in con.execute("PRAGMA table_info('scans')").fetchall()}
+    scan_already_redacted = False
+    if "redacted" in scan_cols:
+        srow = con.execute("SELECT redacted FROM scans WHERE scan_id = ?", [scan_id]).fetchone()
+        if srow is not None:
+            scan_already_redacted = bool(srow[0])
+
     def r_ep(v: str) -> str:
-        return redactor.endpoint(v) if redactor else v
+        return (
+            redactor.endpoint_for_scan(v, scan_already_redacted=scan_already_redacted)
+            if redactor
+            else v
+        )
 
     def r_host(v: str) -> str:
-        return redactor.host(v) if redactor else v
+        return (
+            redactor.host_for_scan(v, scan_already_redacted=scan_already_redacted)
+            if redactor
+            else v
+        )
+
+    def r_ip(v: str) -> str:
+        return (
+            redactor.ip_for_scan(v, scan_already_redacted=scan_already_redacted)
+            if redactor
+            else v
+        )
 
     def r_path(v: str) -> str:
         return redactor.path(v) if redactor else v
@@ -2182,7 +2431,7 @@ def export_cyclonedx(
             stripped = name.strip()
             if proto == "ssh":
                 out_name = redact_ssh_algo(name, redactor)
-            elif proto == "tls":
+            elif proto in TLS_BEARING_PROTOCOLS:
                 out_name = (
                     stripped if stripped in KNOWN_TLS_KEX_GROUPS else redactor.token(name)
                 )
@@ -2308,9 +2557,10 @@ def export_cyclonedx(
 
     wire_rows = con.execute(
         """
-        SELECT endpoint_key, host, port, protocol, tls_version, tls_cipher, pass1_kex, pass2_kex,
-               cnsa2_kex_supported, middlebox_verdict, kex_grade, auth_grade, chain_auth_grade,
-               pqc_readiness, cnsa2_compliant, ssh_banner, ssh_host_key_algo
+        SELECT endpoint_key, host, resolved_ip, port, protocol, tls_version, tls_cipher,
+               pass1_kex, pass2_kex, cnsa2_kex_supported, middlebox_verdict, kex_grade,
+               auth_grade, chain_auth_grade, pqc_readiness, cnsa2_compliant, ssh_banner,
+               ssh_host_key_algo, ssh_host_key_sha256, raw_record_json
         FROM wire_observations
         WHERE scan_id = ?
         ORDER BY endpoint_key ASC
@@ -2323,6 +2573,7 @@ def export_cyclonedx(
         (
             ep_key,
             host,
+            resolved_ip,
             _port,
             proto,
             tls_ver,
@@ -2338,6 +2589,8 @@ def export_cyclonedx(
             cnsa2_ok,
             ssh_banner,
             ssh_hk_algo,
+            ssh_hk_sha256,
+            raw_record_json,
         ) = row
         ep_ref = f"wire:{r_ep(ep_key)}"
         if ep_ref in seen_refs:
@@ -2349,9 +2602,9 @@ def export_cyclonedx(
         if active_kex:
             dep_targets.append(ensure_algo_component(active_kex, proto=proto))
 
-        for pos, sha, spki, subj, iss, nb, na, pk_algo, sig_algo in con.execute(
+        for pos, sha, spki, subj, iss, serial_hex, nb, na, pk_algo, sig_algo in con.execute(
             """
-            SELECT position, sha256, spki_sha256, subject, issuer,
+            SELECT position, sha256, spki_sha256, subject, issuer, serial_hex,
                    not_before, not_after, pubkey_algo, sig_algo
             FROM cert_chain_entries
             WHERE scan_id = ? AND endpoint_key = ?
@@ -2368,9 +2621,14 @@ def export_cyclonedx(
                 "issuerName": redactor.token(iss) if redactor else iss,
             }
             if nb:
-                cert_props["notValidBefore"] = nb
+                cert_props["notValidBefore"] = redactor.coarsen_date(nb) if redactor else nb
             if na:
-                cert_props["notValidAfter"] = na
+                cert_props["notValidAfter"] = redactor.coarsen_date(na) if redactor else na
+            serial_out = (
+                redactor.serial_hex(serial_hex) if (redactor and serial_hex) else (serial_hex or "")
+            )
+            if spec_version == "1.7" and serial_out:
+                cert_props["serialNumber"] = serial_out
             if pk_algo in _ALGO_OID_MAP:
                 cert_props["subjectPublicKeyRef"] = ensure_algo_component(pk_algo)
             if sig_algo in _ALGO_OID_MAP:
@@ -2385,16 +2643,11 @@ def export_cyclonedx(
                 if (not redactor or not sig_algo or sig_algo.strip() in KNOWN_CERT_SIG_ALGOS)
                 else redactor.token(sig_algo)
             )
-            cert_sha_out = (
-                sha
-                if (not redactor or not sha or is_canonical_sha256_digest(sha))
-                else redactor.token(sha)
-            )
-            spki_sha_out = (
-                spki
-                if (not redactor or not spki or is_canonical_sha256_digest(spki))
-                else redactor.token(spki)
-            )
+            cert_sha_out = _redact_sha256_value(sha, redactor)
+            spki_sha_out = _redact_sha256_value(spki, redactor)
+            hex_sha = _sha256_hex(cert_sha_out)
+            if spec_version == "1.7" and hex_sha:
+                cert_props["fingerprint"] = {"alg": "SHA-256", "content": hex_sha}
             c_comp: dict = {
                 "type": "cryptographic-asset",
                 "bom-ref": cert_ref,
@@ -2407,12 +2660,12 @@ def export_cyclonedx(
                     [
                         ("pqcmap:cert_sha256", cert_sha_out),
                         ("pqcmap:spki_sha256", spki_sha_out),
+                        ("pqcmap:serial_hex", serial_out),
                         ("pqcmap:pubkey_algorithm", pk_out),
                         ("pqcmap:signature_algorithm", sig_out),
                     ]
                 ),
             }
-            hex_sha = _sha256_hex(cert_sha_out)
             if hex_sha:
                 c_comp["hashes"] = [{"alg": "SHA-256", "content": hex_sha}]
             components.append(c_comp)
@@ -2422,8 +2675,9 @@ def export_cyclonedx(
         if risk.get("service_name"):
             svc_ep_refs.setdefault(risk["service_name"], []).append(ep_ref)
 
-        proto_props: dict = {"type": _PROTO_TYPE_MAP.get(proto, "unknown")}
-        if proto == "tls" and tls_ver:
+        proto_norm = (proto or "").strip().lower()
+        proto_props: dict = {"type": _cdx_protocol_type(proto_norm, spec_version)}
+        if proto_norm in TLS_BEARING_PROTOCOLS and tls_ver:
             if redactor and tls_ver.strip() not in KNOWN_TLS_VERSIONS:
                 proto_props["version"] = redactor.token(tls_ver)
             else:
@@ -2435,20 +2689,29 @@ def export_cyclonedx(
                     else redactor.token(tls_cipher)
                 )
                 proto_props["cipherSuites"] = [{"name": cipher_out}]
-        elif proto == "ssh" and ssh_banner:
+        elif proto_norm == "ssh" and ssh_banner:
             proto_props["version"] = "redacted" if redactor else ssh_banner
 
+        mb_raw = mb_verdict or "none"
+        mb_out = (
+            mb_raw
+            if (not redactor or mb_raw in ALLOWED_MIDDLEBOX_VERDICTS)
+            else redactor.token(mb_raw)
+        )
         prop_items = [
             ("pqcmap:endpoint_key", r_ep(ep_key)),
+            ("pqcmap:protocol", proto_norm),
             ("pqcmap:kex_grade", kex_g),
             ("pqcmap:auth_grade", auth_g),
             ("pqcmap:chain_auth_grade", chain_g),
             ("pqcmap:pqc_readiness", readiness),
             ("pqcmap:cnsa2_compliant", str(bool(cnsa2_ok)).lower()),
             ("pqcmap:cnsa2_kex_supported", str(bool(cnsa2_kex)).lower()),
-            ("pqcmap:middlebox_verdict", mb_verdict or "none"),
+            ("pqcmap:middlebox_verdict", mb_out),
             ("pqcmap:correlation_status", ep_corr_status.get(ep_key, "uncorrelated")),
         ]
+        if resolved_ip:
+            prop_items.append(("pqcmap:resolved_ip", r_ip(resolved_ip)))
         if risk:
             prop_items.append(("pqcmap:hndl_tier", risk["tier"]))
             prop_items.append(("pqcmap:hndl_score", str(risk["score"])))
@@ -2458,6 +2721,31 @@ def export_cyclonedx(
                 (
                     "pqcmap:ssh_host_key_algo",
                     redact_ssh_algo(ssh_hk_algo, redactor) if redactor else ssh_hk_algo,
+                )
+            )
+        if ssh_hk_sha256:
+            prop_items.append(
+                ("pqcmap:ssh_host_key_sha256", _redact_ssh_fp_value(ssh_hk_sha256, redactor))
+            )
+        ssh_hk_ca_sha256 = ""
+        if raw_record_json:
+            try:
+                rec_obj = json.loads(raw_record_json)
+            except (json.JSONDecodeError, TypeError):
+                rec_obj = None
+            if isinstance(rec_obj, dict):
+                p1_obj = rec_obj.get("pass1_classical")
+                if isinstance(p1_obj, dict):
+                    ssh_obj = p1_obj.get("ssh")
+                    if isinstance(ssh_obj, dict) and isinstance(
+                        ssh_obj.get("host_key_ca_fingerprint_sha256"), str
+                    ):
+                        ssh_hk_ca_sha256 = ssh_obj["host_key_ca_fingerprint_sha256"]
+        if ssh_hk_ca_sha256:
+            prop_items.append(
+                (
+                    "pqcmap:ssh_host_key_ca_sha256",
+                    _redact_ssh_fp_value(ssh_hk_ca_sha256, redactor),
                 )
             )
 
@@ -2567,6 +2855,7 @@ def export_cyclonedx(
                     if dep["ref"] == ep_ref:
                         dep["dependsOn"] = sorted(set(dep["dependsOn"] + [ast_ref]))
 
+    now_ts = datetime.now(UTC).isoformat().replace("+00:00", "Z")
     doc = {
         "$schema": f"http://cyclonedx.org/schema/bom-{spec_version}.schema.json",
         "bomFormat": "CycloneDX",
@@ -2574,13 +2863,13 @@ def export_cyclonedx(
         "serialNumber": f"urn:uuid:{uuid.uuid4()}",
         "version": 1,
         "metadata": {
-            "timestamp": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+            "timestamp": redactor.coarsen_date(now_ts) if redactor is not None else now_ts,
             "tools": {
                 "components": [
                     {
                         "type": "application",
                         "name": "pqcmap-cbom",
-                        "version": "0.1.0",
+                        "version": __version__,
                     }
                 ]
             },

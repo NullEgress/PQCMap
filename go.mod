@@ -1,4 +1,4 @@
-module github.com/shade/pqcmap
+module github.com/NullEgress/PQCMap
 
 go 1.27.0
 

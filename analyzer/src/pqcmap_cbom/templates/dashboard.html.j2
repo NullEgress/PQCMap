@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-PLACEHOLDER'; img-src data:; base-uri 'none'; object-src 'none'; form-action 'none';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-STYLE_PLACEHOLDER'; script-src 'sha256-PLACEHOLDER'; img-src data:; base-uri 'none'; object-src 'none'; form-action 'none';">
 <title>PQCMap — CNSA 2.0 Readiness Dashboard</title>
 <style>
 :root {
@@ -38,14 +38,19 @@ th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: 
 .b-HIGH, .b-NONE, .b-shadow_wire_crypto { background: rgba(249,115,22,0.18); color: #fdba74; }
 .b-MEDIUM, .b-PARTIAL_KEX_ONLY, .b-PARTIAL_AUTH_ONLY, .b-dormant_disk_crypto { background: rgba(234,179,8,0.18); color: #fde047; }
 .b-LOW, .b-CNSA_2_0_READY, .b-HYBRID_NIST_FULL, .b-matched { background: rgba(34,197,94,0.18); color: #86efac; }
-.b-ERROR { background: rgba(100,116,139,0.22); color: #cbd5e1; }
+.b-unverified_single_scan { background: rgba(99,102,241,0.18); color: #a5b4fc; }
+.b-ERROR, .b-excluded_non_server { background: rgba(100,116,139,0.22); color: #cbd5e1; }
 [data-theme="light"] .b-CRITICAL, [data-theme="light"] .b-BLOCKED_MIDDLEBOX { color: #b91c1c; }
 [data-theme="light"] .b-HIGH, [data-theme="light"] .b-NONE, [data-theme="light"] .b-shadow_wire_crypto { color: #c2410c; }
 [data-theme="light"] .b-MEDIUM, [data-theme="light"] .b-PARTIAL_KEX_ONLY, [data-theme="light"] .b-PARTIAL_AUTH_ONLY, [data-theme="light"] .b-dormant_disk_crypto { color: #854d0e; }
 [data-theme="light"] .b-LOW, [data-theme="light"] .b-CNSA_2_0_READY, [data-theme="light"] .b-HYBRID_NIST_FULL, [data-theme="light"] .b-matched { color: #15803d; }
-[data-theme="light"] .b-ERROR { color: #334155; }
+[data-theme="light"] .b-unverified_single_scan { color: #4338ca; }
+[data-theme="light"] .b-ERROR, [data-theme="light"] .b-excluded_non_server { color: #334155; }
 .actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.75rem; }
 .action-box { background: var(--surface2); border-radius: 8px; padding: 0.75rem; border: 1px solid var(--border); }
+.action-title { font-weight: 700; font-size: 0.85rem; margin-bottom: 0.2rem; }
+.header-actions { display: flex; gap: 0.5rem; align-items: center; }
+.is-hidden { display: none; }
 .scroll-x { overflow-x: auto; }
 code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.8rem; }
 </style>
@@ -56,7 +61,7 @@ code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.8rem; 
     <h1>PQCMap — CNSA 2.0 Network CBOM &amp; HNDL Dashboard</h1>
     <div class="meta" id="meta-line"></div>
   </div>
-  <div style="display:flex;gap:0.5rem;align-items:center;">
+  <div class="header-actions">
     <button id="theme-toggle" type="button">Toggle Light/Dark</button>
   </div>
 </header>
@@ -78,7 +83,7 @@ code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.8rem; 
       <select id="filter-ready"><option value="">All Readiness</option><option value="CNSA_2_0_READY">CNSA_2_0_READY</option><option value="HYBRID_NIST_FULL">HYBRID_NIST_FULL</option><option value="PARTIAL_KEX_ONLY">PARTIAL_KEX_ONLY</option><option value="PARTIAL_AUTH_ONLY">PARTIAL_AUTH_ONLY</option><option value="BLOCKED_MIDDLEBOX">BLOCKED_MIDDLEBOX</option><option value="NONE">NONE</option><option value="ERROR">ERROR</option></select>
     </div>
     <div class="scroll-x">
-      <table><thead><tr><th>Endpoint</th><th>Proto</th><th>KEX Grade</th><th>Chain Auth</th><th>Readiness</th><th>Middlebox</th><th>HNDL</th><th>Correlation</th></tr></thead><tbody id="ep-tbody"></tbody></table>
+      <table><thead><tr><th>Endpoint</th><th>Proto</th><th>KEX Grade</th><th>Chain Auth</th><th>Readiness</th><th>Middlebox</th><th>Chain Diagnostics</th><th>HNDL</th><th>Correlation</th></tr></thead><tbody id="ep-tbody"></tbody></table>
     </div>
   </section>
   <section class="grid-2">
@@ -91,7 +96,7 @@ code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.8rem; 
       <div class="scroll-x"><table><thead><tr><th>Rule</th><th>Location</th><th>Primitive / Chain</th></tr></thead><tbody id="ast-tbody"></tbody></table></div>
     </div>
   </section>
-  <section class="card" id="diff-section" style="display:none;">
+  <section class="card is-hidden" id="diff-section">
     <h2>Scan-to-Scan Drift Summary</h2>
     <div id="diff-body"></div>
   </section>
@@ -128,6 +133,8 @@ code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.8rem; 
     ["Middlebox Blocked", data.summary.blocked_middlebox],
     ["CRITICAL / HIGH HNDL", (data.summary.risk_counts.CRITICAL || 0) + (data.summary.risk_counts.HIGH || 0)],
     ["Shadow / Dormant", data.summary.shadow_wire_crypto + data.summary.dormant_disk_crypto],
+    ["Unverified (1-Scan)", data.summary.unverified_single_scan || 0],
+    ["Excluded Non-Server", data.summary.excluded_non_server || 0],
   ];
   const kpiWrap = document.getElementById("kpis");
   for (const [lbl, val] of kpis) {
@@ -161,7 +168,7 @@ code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.8rem; 
   const actionWrap = document.getElementById("nsa-actions");
   for (const act of data.nsa_actions) {
     const box = el("div", { class: "action-box" });
-    box.appendChild(el("div", { style: "font-weight:700;font-size:0.85rem;margin-bottom:0.2rem;" }, act.title));
+    box.appendChild(el("div", { class: "action-title" }, act.title));
     box.appendChild(el("div", { class: "meta" }, act.status));
     actionWrap.appendChild(box);
   }
@@ -187,12 +194,14 @@ code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.8rem; 
       tr.appendChild(el("td", null, ep.protocol.toUpperCase()));
       tr.appendChild(el("td", null, `${ep.kex_grade} (${ep.kex_detail})`));
       tr.appendChild(el("td", null, ep.chain_auth_grade));
-      const ALLOWED_BADGES = new Set(["CRITICAL","HIGH","MEDIUM","LOW","CNSA_2_0_READY","HYBRID_NIST_FULL","PARTIAL_KEX_ONLY","PARTIAL_AUTH_ONLY","BLOCKED_MIDDLEBOX","NONE","ERROR","matched","shadow_wire_crypto","dormant_disk_crypto"]);
+      const ALLOWED_BADGES = new Set(["CRITICAL","HIGH","MEDIUM","LOW","CNSA_2_0_READY","HYBRID_NIST_FULL","PARTIAL_KEX_ONLY","PARTIAL_AUTH_ONLY","BLOCKED_MIDDLEBOX","NONE","ERROR","matched","shadow_wire_crypto","dormant_disk_crypto","unverified_single_scan","excluded_non_server"]);
       const readyCls = ALLOWED_BADGES.has(ep.pqc_readiness) ? `badge b-${ep.pqc_readiness}` : "badge";
       const tierCls = ALLOWED_BADGES.has(ep.hndl_tier) ? `badge b-${ep.hndl_tier}` : "badge";
       const corrCls = ALLOWED_BADGES.has(ep.correlation_status) ? `badge b-${ep.correlation_status}` : "badge";
       const tdR = el("td"); tdR.appendChild(el("span", { class: readyCls }, ep.pqc_readiness)); tr.appendChild(tdR);
       tr.appendChild(el("td", null, ep.middlebox_verdict));
+      const diags = Array.isArray(ep.chain_diagnostics) && ep.chain_diagnostics.length > 0 ? ep.chain_diagnostics.join(", ") : "-";
+      tr.appendChild(el("td", null, diags));
       const tdH = el("td"); tdH.appendChild(el("span", { class: tierCls }, `${ep.hndl_tier} (${ep.hndl_score})`)); tr.appendChild(tdH);
       const tdC = el("td"); tdC.appendChild(el("span", { class: corrCls }, ep.correlation_status)); tr.appendChild(tdC);
       tbody.appendChild(tr);
@@ -203,10 +212,12 @@ code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.8rem; 
   fReady.addEventListener("change", renderEndpoints);
   renderEndpoints();
 
+  const CORR_BADGES = new Set(["shadow_wire_crypto", "dormant_disk_crypto", "unverified_single_scan", "excluded_non_server"]);
   const corrBody = document.getElementById("corr-tbody");
   for (const c of data.drift_assets) {
     const tr = el("tr");
-    const tdS = el("td"); tdS.appendChild(el("span", { class: `badge b-${c.status === "shadow_wire_crypto" ? "HIGH" : "MEDIUM"}` }, c.status));
+    const statusCls = CORR_BADGES.has(c.status) ? `badge b-${c.status}` : "badge";
+    const tdS = el("td"); tdS.appendChild(el("span", { class: statusCls }, c.status));
     tr.appendChild(tdS);
     const tdRef = el("td"); tdRef.appendChild(el("code", null, c.target)); tr.appendChild(tdRef);
     tr.appendChild(el("td", null, c.reason));
@@ -224,7 +235,7 @@ code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.8rem; 
   }
 
   if (data.diff) {
-    document.getElementById("diff-section").style.display = "block";
+    document.getElementById("diff-section").classList.remove("is-hidden");
     const db = document.getElementById("diff-body");
     const sc = data.diff.summary_counts;
     db.appendChild(el("p", null,

@@ -18,9 +18,9 @@ func writeAtomicFile(path, rawDir, baseName string, perm os.FileMode, writeFn fu
 		return fmt.Errorf("invalid target file name %q in path %q", baseName, path)
 	}
 
-	// Traverse, create if missing, and verify every parent directory component BEFORE touching
-	// any temp file or target.
-	dirH, verifiedDir, err := openDirNoFollow(rawDir, true)
+	// Traverse, create if missing, and pin the parent directory WITHOUT FILE_SHARE_DELETE
+	// so dirH cannot be renamed or swapped while temp creation and MoveFileEx commit occur.
+	dirH, verifiedDir, err := openDirNoFollowWithShare(rawDir, true, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
 	if err != nil {
 		return fmt.Errorf("open parent dir %s: %w", rawDir, err)
 	}
@@ -51,6 +51,11 @@ func writeAtomicFile(path, rawDir, baseName string, perm os.FileMode, writeFn fu
 		ft, ftErr := windows.GetFileType(leafH)
 		var leafInfo windows.ByHandleFileInformation
 		infoErr := windows.GetFileInformationByHandle(leafH, &leafInfo)
+		leafFinal, finalErr := finalPathByHandle(leafH)
+		var childVerifyErr error
+		if finalErr == nil {
+			childVerifyErr = verifyChildHandleFinalPath(verifiedDir, baseName, leafFinal, leafH)
+		}
 		_ = windows.CloseHandle(leafH)
 		if infoErr != nil {
 			return fmt.Errorf("inspect target %s: %w", path, infoErr)
@@ -64,12 +69,19 @@ func writeAtomicFile(path, rawDir, baseName string, perm os.FileMode, writeFn fu
 		if ftErr != nil || ft != windows.FILE_TYPE_DISK {
 			return fmt.Errorf("refusing to overwrite non-regular target %s", path)
 		}
+		if finalErr != nil {
+			return fmt.Errorf("resolve target %s: %w", path, finalErr)
+		}
+		if childVerifyErr != nil {
+			return fmt.Errorf("target %s resolved outside verified parent directory: %w", path, childVerifyErr)
+		}
 	} else if !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
 		return fmt.Errorf("inspect target %s: %w", path, err)
 	}
 
 	var (
 		tmpH    windows.Handle
+		tmpName string
 		tmpPath string
 		tmpPtr  *uint16
 	)
@@ -94,6 +106,7 @@ func writeAtomicFile(path, rawDir, baseName string, perm os.FileMode, writeFn fu
 		)
 		if cerr == nil {
 			tmpH = h
+			tmpName = name
 			tmpPath = candPath
 			tmpPtr = candPtr
 			break
@@ -103,6 +116,25 @@ func writeAtomicFile(path, rawDir, baseName string, perm os.FileMode, writeFn fu
 			continue
 		}
 		return fmt.Errorf("temp file for %s: %w", path, cerr)
+	}
+
+	tmpFinal, ferr := finalPathByHandle(tmpH)
+	if ferr != nil {
+		_ = windows.CloseHandle(tmpH)
+		return fmt.Errorf("resolve temp file for %s: %w", path, ferr)
+	}
+	if verr := verifyChildHandleFinalPath(verifiedDir, tmpName, tmpFinal, tmpH); verr != nil {
+		_ = windows.CloseHandle(tmpH)
+		return fmt.Errorf("temp file for %s resolved outside verified parent directory: %w", path, verr)
+	}
+	curDirFinal, derr := finalPathByHandle(dirH)
+	if derr != nil {
+		_ = windows.CloseHandle(tmpH)
+		return fmt.Errorf("re-verify parent dir %s: %w", rawDir, derr)
+	}
+	if !sameWindowsFinalPath(curDirFinal, verifiedDir) {
+		_ = windows.CloseHandle(tmpH)
+		return fmt.Errorf("parent directory %s moved or swapped during temp creation", rawDir)
 	}
 
 	tmp := os.NewFile(uintptr(tmpH), tmpPath)
@@ -135,6 +167,13 @@ func writeAtomicFile(path, rawDir, baseName string, perm os.FileMode, writeFn fu
 	tmpClosed = true
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close %s: %w", path, err)
+	}
+	curDirFinal, derr = finalPathByHandle(dirH)
+	if derr != nil {
+		return fmt.Errorf("re-verify parent dir %s before commit: %w", rawDir, derr)
+	}
+	if !sameWindowsFinalPath(curDirFinal, verifiedDir) {
+		return fmt.Errorf("parent directory %s moved or swapped before commit", rawDir)
 	}
 	if err := windows.MoveFileEx(tmpPtr, targetPtr, windows.MOVEFILE_REPLACE_EXISTING); err != nil {
 		return fmt.Errorf("rename %s: %w", path, err)

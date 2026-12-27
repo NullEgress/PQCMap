@@ -328,3 +328,208 @@ func TestParseRedundantSNIDedup(t *testing.T) {
 		t.Fatalf("expected redundant SNI omitted from EndpointKey, got %q", got)
 	}
 }
+func TestV020ExplicitURISchemesAndDefaultPorts(t *testing.T) {
+	tests := []struct {
+		input    string
+		wantScheme string
+		wantPort   int
+		wantTransport string
+	}{
+		{"tls://example.com", "tls", 443, "tcp"},
+		{"ssh://example.com", "ssh", 22, "tcp"},
+		{"quic://example.com", "quic", 443, "udp"},
+		{"h3://example.com", "h3", 443, "udp"},
+		{"smtp://example.com", "smtp", 25, "tcp"},
+		{"imap://example.com", "imap", 143, "tcp"},
+		{"ldap://example.com", "ldap", 389, "tcp"},
+		{"postgres://example.com", "postgres", 5432, "tcp"},
+		{"postgresql://example.com", "postgres", 5432, "tcp"},
+		// Uppercase schemes should be normalized.
+		{"POSTGRESQL://example.com", "postgres", 5432, "tcp"},
+		{"QUIC://example.com", "quic", 443, "udp"},
+		// Bracketed IPv6 literals.
+		{"quic://[::1]:443", "quic", 443, "udp"},
+		{"ssh://[2001:db8::1]:22", "ssh", 22, "tcp"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			specs, err := Parse([]string{tt.input}, Options{})
+			if err != nil {
+				t.Fatalf("Parse(%q) unexpected error: %v", tt.input, err)
+			}
+			if len(specs) != 1 {
+				t.Fatalf("Parse(%q) expected 1 spec, got %d: %+v", tt.input, len(specs), specs)
+			}
+			s := specs[0]
+			if s.Scheme != tt.wantScheme {
+				t.Errorf("Scheme = %q; want %q", s.Scheme, tt.wantScheme)
+			}
+			if s.Port != tt.wantPort {
+				t.Errorf("Port = %d; want %d", s.Port, tt.wantPort)
+			}
+			if s.Transport() != tt.wantTransport {
+				t.Errorf("Transport() = %q; want %q", s.Transport(), tt.wantTransport)
+			}
+		})
+	}
+}
+
+func TestV020SNIOverrides(t *testing.T) {
+	// SNI overrides accepted on all non-SSH schemes.
+	acceptedSchemes := []string{"", "tls", "quic", "h3", "smtp", "imap", "ldap", "postgres", "postgresql"}
+	for _, scheme := range acceptedSchemes {
+		var input string
+		if scheme == "" {
+			input = "example.com:443@override.example.com"
+		} else {
+			input = scheme + "://example.com:443@override.example.com"
+		}
+		t.Run(scheme+"_sni_accepted", func(t *testing.T) {
+			specs, err := Parse([]string{input}, Options{})
+			if err != nil {
+				t.Fatalf("Parse(%q) unexpected error: %v", input, err)
+			}
+			if len(specs) != 1 {
+				t.Fatalf("expected 1 spec, got %d: %+v", len(specs), specs)
+			}
+			if specs[0].SNI != "override.example.com" {
+				t.Errorf("SNI = %q; want %q", specs[0].SNI, "override.example.com")
+			}
+		})
+	}
+
+	// SNI on ssh:// must be rejected.
+	_, err := Parse([]string{"ssh://example.com:22@override.example.com"}, Options{})
+	if err == nil {
+		t.Fatal("expected error for SNI on ssh://, got nil")
+	}
+
+	// Redundant SNI equal to host normalizes to empty SNI.
+	redundantTests := []string{
+		"tls://example.com:443@example.com",
+		"tls://example.com:443@example.com.",
+		"example.com:443@example.com",
+		"QUIC://EXAMPLE.COM:443@Example.Com",
+	}
+	for _, input := range redundantTests {
+		t.Run("redundant_sni_"+input, func(t *testing.T) {
+			specs, err := Parse([]string{input}, Options{})
+			if err != nil {
+				t.Fatalf("Parse(%q) unexpected error: %v", input, err)
+			}
+			if len(specs) != 1 {
+				t.Fatalf("expected 1 spec, got %d: %+v", len(specs), specs)
+			}
+			if specs[0].SNI != "" {
+				t.Errorf("SNI = %q; want empty", specs[0].SNI)
+			}
+		})
+	}
+}
+
+func TestV020SEC11CrossTransportDeduplication(t *testing.T) {
+	// tls://example.com:443 and quic://example.com:443 MUST coexist (2 specs).
+	t.Run("tls_quic_coexist", func(t *testing.T) {
+		specs, err := Parse([]string{"tls://example.com:443", "quic://example.com:443"}, Options{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(specs) != 2 {
+			t.Fatalf("expected 2 specs, got %d: %+v", len(specs), specs)
+		}
+	})
+
+	// bare example.com:443 (auto tcp) and quic://example.com:443 (udp) MUST coexist (2 specs).
+	t.Run("auto_tcp_quic_coexist", func(t *testing.T) {
+		specs, err := Parse([]string{"example.com:443", "quic://example.com:443"}, Options{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(specs) != 2 {
+			t.Fatalf("expected 2 specs, got %d: %+v", len(specs), specs)
+		}
+	})
+
+	// h3://example.com:443 and quic://example.com:443 MUST coexist (2 specs).
+	t.Run("h3_quic_coexist", func(t *testing.T) {
+		specs, err := Parse([]string{"h3://example.com:443", "quic://example.com:443"}, Options{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(specs) != 2 {
+			t.Fatalf("expected 2 specs, got %d: %+v", len(specs), specs)
+		}
+	})
+
+	// duplicate quic://example.com and quic://example.com:443 deduped to 1 spec.
+	t.Run("quic_dedup", func(t *testing.T) {
+		specs, err := Parse([]string{"quic://example.com", "quic://example.com:443"}, Options{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(specs) != 1 {
+			t.Fatalf("expected 1 spec, got %d: %+v", len(specs), specs)
+		}
+	})
+
+	// postgres://db.example and postgresql://db.example:5432 deduped to 1 spec with Scheme == "postgres".
+	t.Run("postgres_postgresql_dedup", func(t *testing.T) {
+		specs, err := Parse([]string{"postgres://db.example", "postgresql://db.example:5432"}, Options{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(specs) != 1 {
+			t.Fatalf("expected 1 spec, got %d: %+v", len(specs), specs)
+		}
+		if specs[0].Scheme != "postgres" {
+			t.Errorf("Scheme = %q; want postgres", specs[0].Scheme)
+		}
+	})
+
+	// auto + explicit TCP scheme on same host:port (e.g. mail.example:25 + smtp://mail.example) upgrades auto to explicit smtp (1 spec).
+	t.Run("auto_smtp_upgrade", func(t *testing.T) {
+		specs, err := Parse([]string{"mail.example:25", "smtp://mail.example"}, Options{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(specs) != 1 {
+			t.Fatalf("expected 1 spec, got %d: %+v", len(specs), specs)
+		}
+		if specs[0].Scheme != "smtp" {
+			t.Errorf("Scheme = %q; want smtp", specs[0].Scheme)
+		}
+	})
+}
+
+func TestV020AdversarialRejections(t *testing.T) {
+	// Unsupported schemes still rejected.
+	unsupportedSchemes := []string{"http://example.com", "ftps://example.com", "ldaps://example.com", "smtps://example.com"}
+	for _, input := range unsupportedSchemes {
+		t.Run("unsupported_scheme_"+input, func(t *testing.T) {
+			_, err := Parse([]string{input}, Options{})
+			if err == nil {
+				t.Fatalf("expected error for unsupported scheme %q, got nil", input)
+			}
+		})
+	}
+
+	// Path/query/fragment/control chars rejected on new schemes.
+	badInputs := []string{
+		"quic://host/path",
+		"smtp://host?x=1",
+		"ldap://host\r\nX-Injected: 1",
+		"ldap://host\x00",
+		"tls://host#frag",
+		"ssh://host?q=1",
+		"postgres://host/path",
+	}
+	for _, input := range badInputs {
+		t.Run("bad_input_"+input, func(t *testing.T) {
+			_, err := Parse([]string{input}, Options{})
+			if err == nil {
+				t.Fatalf("expected error for bad input %q, got nil", input)
+			}
+		})
+	}
+}

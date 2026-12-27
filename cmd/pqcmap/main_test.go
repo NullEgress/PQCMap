@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shade/pqcmap/internal/schema"
+	"github.com/NullEgress/PQCMap/internal/schema"
 )
 
 func makeTestRSACert(t *testing.T) tls.Certificate {
@@ -324,7 +324,7 @@ func TestCLIOutputAndLabPKISymlinkTraversalFailClosed(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		labpkiBin += ".exe"
 	}
-	buildCmd := exec.Command(goBin, "build", "-o", labpkiBin, "github.com/shade/pqcmap/lab/simulators/cmd/labpki")
+	buildCmd := exec.Command(goBin, "build", "-o", labpkiBin, "github.com/NullEgress/PQCMap/lab/simulators/cmd/labpki")
 	if buildOut, berr := buildCmd.CombinedOutput(); berr != nil {
 		t.Fatalf("failed to build labpki: %v\n%s", berr, string(buildOut))
 	}

@@ -263,7 +263,7 @@ services:
     with pytest.raises(ValueError, match="invalid exposure"):
         load_inventory_file(con, bad_inv)
 
-    corr = correlate_scan(con, "s-main")
+    corr = correlate_scan(con, "s-main", min_dormant_scans=1)
     assert corr["matched_tier1"] == 1
     assert corr["shadow_wire_crypto"] == 2
     assert corr["dormant_disk_crypto"] == 1
@@ -970,7 +970,7 @@ def test_a09_a10_a11_a13_stream_bounds_nested_cbom_and_16_projection(tmp_path: P
     con_bad = connect(":memory:")
     r_bad = _sample_record("s-bad-dt", "tls://bad-dt.lab:443", host="bad-dt.lab")
     r_bad["certificates"][0]["not_before"] = "bad-date"
-    with pytest.raises(ValueError, match="not_before|RFC 3339|bad-date"):
+    with pytest.raises(ValueError, match=r"not_before|RFC 3339|bad-date"):
         ingest_wire_stream(con_bad, io.StringIO(json.dumps(r_bad) + "\n"), "baddt.jsonl")
 
 
@@ -1316,7 +1316,7 @@ services:
         encoding="utf-8",
     )
     load_inventory_file(con, inv)
-    correlate_scan(con, "s-g")
+    correlate_scan(con, "s-g", min_dormant_scans=1)
 
     by_ep = dict(
         con.execute(
@@ -2154,7 +2154,7 @@ def test_r5_b401_b403_b404_ssh_isolation_serial_and_crypto_defs_oracle(tmp_path:
     ingest_wire_stream(con, io.StringIO(json.dumps(ssh_rec) + "\n"), "b401.jsonl")
     ingest_cbom_file(con, cbom_path, import_id="b401")
     load_inventory_file(con, inv_path)
-    corr = correlate_scan(con, "s-b401")
+    corr = correlate_scan(con, "s-b401", min_dormant_scans=1)
     assert corr["shadow_wire_crypto"] == 1
     assert corr["dormant_disk_crypto"] >= 1
     db_b401 = tmp_path / "b401.duckdb"
@@ -2231,7 +2231,7 @@ def test_r5_b401_b403_b404_ssh_isolation_serial_and_crypto_defs_oracle(tmp_path:
         "b403.jsonl",
     )
     ingest_cbom_file(con_ser, cbom_ser, import_id="b403")
-    c_ser = correlate_scan(con_ser, "s-b403")
+    c_ser = correlate_scan(con_ser, "s-b403", min_dormant_scans=1)
     assert c_ser["matched_tier1"] == 1
     assert c_ser["shadow_wire_crypto"] == 1
     assert c_ser["dormant_disk_crypto"] == 1
@@ -2867,7 +2867,7 @@ def test_r6_b01_to_b04_spoof_proto_closure_and_classifier(tmp_path: Path) -> Non
     )
     ingest_wire_stream(con, io.StringIO(json.dumps(spoof) + "\n"), "b01.jsonl")
     ingest_cbom_file(con, cbom_b01, import_id="b01")
-    corr1 = correlate_scan(con, "s-b01")
+    corr1 = correlate_scan(con, "s-b01", min_dormant_scans=1)
     assert corr1["shadow_wire_crypto"] == 1
     assert corr1["dormant_disk_crypto"] == 1
 
@@ -2959,7 +2959,7 @@ def test_r6_b01_to_b04_spoof_proto_closure_and_classifier(tmp_path: Path) -> Non
         "b02.jsonl",
     )
     ingest_cbom_file(con2, cbom_b02, import_id="b02")
-    corr2 = correlate_scan(con2, "s-b02")
+    corr2 = correlate_scan(con2, "s-b02", min_dormant_scans=1)
     assert corr2["matched_tier1"] == 0
     assert corr2["matched_tier2"] == 0
     assert corr2["shadow_wire_crypto"] == 2
@@ -3885,7 +3885,12 @@ def test_r7_b_unverified_tier1_dependencies_ipv6_zone_and_classifier(tmp_path: P
     w_p1.write_text(json.dumps(rogue) + "\n", encoding="utf-8")
     assert cli_main(["--db", str(db_p1), "ingest-wire", str(w_p1)]) == 0
     assert cli_main(["--db", str(db_p1), "ingest-cbom", str(cbom_p1)]) == 0
-    assert cli_main(["--db", str(db_p1), "correlate", "--scan-id", "s-p1b01"]) == 0
+    assert (
+        cli_main(
+            ["--db", str(db_p1), "correlate", "--scan-id", "s-p1b01", "--min-dormant-scans", "1"]
+        )
+        == 0
+    )
     assert cli_main(["--db", str(db_p1), "gate", "--fail-on", "SHADOW_CRYPTO"]) == 2
     c_p1 = connect(db_p1)
     st_counts = dict(
@@ -3994,7 +3999,7 @@ def test_r7_b_unverified_tier1_dependencies_ipv6_zone_and_classifier(tmp_path: P
     )
     ingest_wire_stream(con_dep, io.StringIO(json.dumps(wire_b) + "\n"), "p1b02.jsonl")
     ingest_cbom_file(con_dep, cbom_dep, import_id="p1b02")
-    corr_dep = correlate_scan(con_dep, "s-p1b02")
+    corr_dep = correlate_scan(con_dep, "s-p1b02", min_dormant_scans=1)
     assert corr_dep["matched_tier1"] == 1
     assert corr_dep["dormant_disk_crypto"] == 2
     dormant_refs = {
@@ -4523,7 +4528,7 @@ def test_r8_b_redact_multihop_isolation_classifier_and_tls_kex_parity(tmp_path: 
         con_mh, io.StringIO(json.dumps(tls_x) + "\n" + json.dumps(ssh_y) + "\n"), "mh.jsonl"
     )
     ingest_cbom_file(con_mh, cbom_mh, import_id="mh")
-    corr_mh = correlate_scan(con_mh, "s-mh")
+    corr_mh = correlate_scan(con_mh, "s-mh", min_dormant_scans=1)
     assert corr_mh["matched_tier1"] == 0
     assert corr_mh["matched_tier2"] == 0
     assert corr_mh["shadow_wire_crypto"] == 2

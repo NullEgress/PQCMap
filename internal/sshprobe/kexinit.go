@@ -12,7 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/shade/pqcmap/internal/detect"
+	"github.com/NullEgress/PQCMap/internal/detect"
+	"github.com/NullEgress/PQCMap/internal/wireguard"
 )
 
 const (
@@ -24,6 +25,8 @@ const (
 	msgDebug            = 4
 	msgKexInit          = 20
 	maxNameListElements = 256
+	sshMaxReadBytes     = 512 * 1024
+	sshMaxWriteBytes    = 64 * 1024
 )
 
 // ClientVersion builds a sanitized RFC 4253 SSH client identification string
@@ -69,52 +72,73 @@ func CaptureKEXInit(ctx context.Context, dialer *net.Dialer, addr string, timeou
 }
 
 func captureKEXInitWithBanner(ctx context.Context, dialer *net.Dialer, addr string, timeout time.Duration, bannerStr string) (KEXInitInfo, error) {
+	dctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return captureKEXInit(dctx, ctx, dialer, addr, bannerStr)
+}
+
+func captureKEXInit(dctx, parentCtx context.Context, dialer *net.Dialer, addr string, bannerStr string) (KEXInitInfo, error) {
 	if dialer == nil {
 		dialer = &net.Dialer{}
 	}
-	dctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 
-	conn, err := dialer.DialContext(dctx, "tcp", addr)
+	rawConn, err := dialer.DialContext(dctx, "tcp", addr)
 	if err != nil {
-		return KEXInitInfo{}, err
+		if wireguard.IsWireLimitErr(err) {
+			return KEXInitInfo{}, err
+		}
+		return KEXInitInfo{}, &sshDialError{err: err}
 	}
-	stop := context.AfterFunc(dctx, func() { _ = conn.Close() })
+	bc := wireguard.NewBoundedConn(rawConn, sshMaxReadBytes, sshMaxWriteBytes)
+	stop := context.AfterFunc(dctx, func() { _ = bc.Close() })
 	defer func() {
 		stop()
-		_ = conn.Close()
+		_ = bc.Close()
 	}()
 
 	info := KEXInitInfo{}
-	if ra := conn.RemoteAddr(); ra != nil {
+	if ra := bc.RemoteAddr(); ra != nil {
 		if h, _, serr := net.SplitHostPort(ra.String()); serr == nil {
 			info.ResolvedIP = h
 		}
 	}
 
 	if dl, ok := dctx.Deadline(); ok {
-		_ = conn.SetDeadline(dl)
+		_ = bc.SetDeadline(dl)
 	}
-	r := bufio.NewReaderSize(conn, 4096)
+	r := bufio.NewReaderSize(bc, 4096)
+
+	normalizeIOErr := func(stage string, ioErr error) error {
+		if wireguard.IsWireLimitErr(ioErr) {
+			return fmt.Errorf("%s: %w", stage, ioErr)
+		}
+		if bc.BytesRead() > sshMaxReadBytes {
+			return fmt.Errorf("%s: %w", stage, wireguard.ErrReadLimitExceeded)
+		}
+		if parentCtx.Err() == nil && errors.Is(dctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("%s: %w: %v", stage, context.DeadlineExceeded, ioErr)
+		}
+		return fmt.Errorf("%s: %w", stage, ioErr)
+	}
 
 	banner, err := detect.ReadSSHBanner(r)
 	if err != nil {
-		return info, fmt.Errorf("reading SSH banner: %w", err)
+		return info, normalizeIOErr("reading SSH banner", err)
 	}
 	info.Banner = banner
 
-	if _, err := io.WriteString(conn, bannerStr+"\r\n"); err != nil {
-		return info, fmt.Errorf("sending SSH banner: %w", err)
+	if _, err := io.WriteString(bc, bannerStr+"\r\n"); err != nil {
+		return info, normalizeIOErr("sending SSH banner", err)
 	}
-	if err := writeClientKEXInit(conn); err != nil {
-		return info, fmt.Errorf("sending SSH_MSG_KEXINIT: %w", err)
+	if err := writeClientKEXInit(bc); err != nil {
+		return info, normalizeIOErr("sending SSH_MSG_KEXINIT", err)
 	}
 
 	var payload []byte
 	for range maxPreKexPackets + 1 {
 		payload, err = readUnencryptedPacket(r)
 		if err != nil {
-			return info, fmt.Errorf("reading server SSH_MSG_KEXINIT: %w", err)
+			return info, normalizeIOErr("reading server SSH_MSG_KEXINIT", err)
 		}
 		if payload[0] == msgIgnore || payload[0] == msgDebug {
 			continue

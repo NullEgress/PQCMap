@@ -2,16 +2,8 @@ package tlsprobe
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/mldsa"
-	"crypto/rsa"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/asn1"
-	"encoding/hex"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -19,17 +11,28 @@ import (
 	"strings"
 	"time"
 
-	"github.com/shade/pqcmap/internal/schema"
+	"github.com/NullEgress/PQCMap/internal/schema"
+	"github.com/NullEgress/PQCMap/internal/tlswire"
+	"github.com/NullEgress/PQCMap/internal/wireguard"
+	"github.com/NullEgress/PQCMap/internal/x509diag"
 )
+
+const defaultVerifyCooldown = time.Second
 
 // Options configures TLS Pass-1 classical and Pass-2 PQC active probes.
 type Options struct {
-	ProbePQC   bool
-	IncludePEM bool
-	RootCAs    *x509.CertPool
-	Timeout    time.Duration
-	Dialer     *net.Dialer
-	DialIP     string // Optional pre-resolved IP literal to dial without re-resolving host
+	ProbePQC          bool
+	IncludePEM        bool
+	RootCAs           *x509.CertPool
+	Timeout           time.Duration
+	Dialer            *net.Dialer
+	DialIP            string                                      // Optional pre-resolved IP literal to dial without re-resolving host
+	Budget            *wireguard.TargetBudget                     // Optional per-target wall-clock budget; falls back to Timeout when nil
+	ReverseOrderProbe bool                                        // Force reverse-order RFC 7685 verification on Pass-2 transport drops
+	VerifyCooldown    time.Duration                               // Cooldown before reverse-order verification (default 1s when <= 0)
+	DialFn            func(ctx context.Context) (net.Conn, error) // Optional pre-TLS connection dialer (e.g., STARTTLS upgrade)
+	NextProtos        []string                                    // nil => ["h2","http/1.1"]; non-nil empty []string{} => omit ALPN completely
+	ClassifyDialErr   func(error) (status string, skipPass2 bool) // Optional custom dial-error classifier (e.g., STARTTLS errors)
 }
 
 // Output combines Pass-1, optional Pass-2, parsed cert metadata, and resolved IP.
@@ -40,23 +43,33 @@ type Output struct {
 	ResolvedIP string
 }
 
-// countingConn records the maximum number of bytes actually written in any single
-// handshake Write call so HelloRetryRequest ClientHello #2 governs RFC 7685 padding.
-type countingConn struct {
-	net.Conn
-	maxWrite int
+func tlsSubContext(ctx context.Context, budget *wireguard.TargetBudget, perProbeMax time.Duration, maxFraction float64) (context.Context, context.CancelFunc) {
+	if budget != nil {
+		return budget.SubContext(perProbeMax, maxFraction)
+	}
+	return context.WithTimeout(ctx, perProbeMax)
 }
 
-func (c *countingConn) Write(p []byte) (int, error) {
-	n, err := c.Conn.Write(p)
-	if n > c.maxWrite {
-		c.maxWrite = n
+func classifyErrWithOpts(err error, parentCtx context.Context, opts Options) (string, bool) {
+	if err == nil {
+		return "ok", false
 	}
-	return n, err
+	if wireguard.IsWireLimitErr(err) {
+		return "wire_limit_exceeded", true
+	}
+	if opts.ClassifyDialErr != nil {
+		if status, skip := opts.ClassifyDialErr(err); status != "" {
+			return status, skip
+		}
+	}
+	if parentCtx.Err() != nil {
+		return "canceled", true
+	}
+	return classifyTLSErr(err), false
 }
 
 // Probe executes Pass 1 (classical TLS) and optionally Pass 2 (hybrid PQC + CNSA 2.0 check
-// + RFC 7685 padded classical control probe on middlebox timeout/reset/eof).
+// + RFC 7685 padded classical control probe and reverse-order verification on middlebox drops).
 func Probe(ctx context.Context, host string, port int, sni string, opts Options) Output {
 	dialer := opts.Dialer
 	if dialer == nil {
@@ -73,7 +86,7 @@ func Probe(ctx context.Context, host string, port int, sni string, opts Options)
 	addr := net.JoinHostPort(dialHost, strconv.Itoa(port))
 	// RFC 6066 §3: leave TLS ClientHello ServerName empty for raw IP literals.
 	serverName := sni
-	if serverName == "" && !isIPLiteral(host) {
+	if serverName == "" && !tlswire.IsIPLiteral(host) {
 		serverName = host
 	}
 	// Identity verification always checks explicit SNI or the target host/IP itself.
@@ -82,13 +95,22 @@ func Probe(ctx context.Context, host string, port int, sni string, opts Options)
 		verifyHost = strings.Trim(host, "[]")
 	}
 
+	nextProtos := effectiveTLSNextProtos(opts.NextProtos)
+	dialCfg := rawDialConfig{
+		dialer:          dialer,
+		addr:            addr,
+		dialFn:          opts.DialFn,
+		nextProtos:      opts.NextProtos,
+		classifyDialErr: opts.ClassifyDialErr,
+	}
+
 	out := Output{}
 
 	// --- Pass 1: Classical TLS ---
 	p1Start := time.Now()
 	p1Cfg := &tls.Config{
 		ServerName: serverName,
-		// Discovery probe must capture self-signed/expired certs; verified independently via verifyChain.
+		// Discovery probe must capture self-signed/expired certs; verified independently via x509diag.VerifyAndDiagnose.
 		InsecureSkipVerify: true,
 		MinVersion:         tls.VersionTLS10,
 		MaxVersion:         tls.VersionTLS13,
@@ -98,22 +120,29 @@ func Probe(ctx context.Context, host string, port int, sni string, opts Options)
 			tls.CurveP384,
 			tls.CurveP521,
 		},
-		NextProtos: []string{"h2", "http/1.1"},
+		NextProtos: nextProtos,
 	}
-	p1State, p1IP, _, p1Err := dialTLS(ctx, dialer, addr, p1Cfg, timeout)
+	p1Frac := 1.0
+	if opts.ProbePQC {
+		p1Frac = 0.34
+	}
+	p1Ctx, p1Cancel := tlsSubContext(ctx, opts.Budget, timeout, p1Frac)
+	p1State, p1IP, _, p1Err := dialTLSWithConfig(p1Ctx, ctx, dialCfg, p1Cfg)
+	p1Cancel()
 	out.Pass1.DurationMS = time.Since(p1Start).Milliseconds()
 	if p1IP != "" {
 		out.ResolvedIP = p1IP
 	}
 	if p1Err != nil {
-		out.Pass1.Status = classifyTLSErr(p1Err)
+		p1Status, skipPass2 := classifyErrWithOpts(p1Err, ctx, opts)
+		out.Pass1.Status = p1Status
 		out.Pass1.Error = p1Err.Error()
 		if !opts.ProbePQC {
 			return out
 		}
 		// A strict PQC-only TLS 1.3 server rejects classical-only Pass 1 with a TLS alert;
 		// probe all supported hybrid/PQC groups directly before declaring failure.
-		if out.Pass1.Status != "tls_alert" {
+		if skipPass2 || out.Pass1.Status != "tls_alert" {
 			out.Pass2 = &schema.Pass2Result{
 				Status:           "skipped_pass1_failed",
 				MiddleboxVerdict: "none",
@@ -139,6 +168,9 @@ func Probe(ctx context.Context, host string, port int, sni string, opts Options)
 			firstTransportErr error
 			firstTransportCls string
 			anyTransportFail  bool
+			wireLimitErr      error
+			customDialStatus  string
+			customDialErr     error
 		)
 		// Go 1.27 crypto/tls ranks X25519MLKEM768 ahead of SecP384r1MLKEM1024 internally,
 		// so offer one group per attempt in priority order for PQC-only servers.
@@ -147,16 +179,22 @@ func Probe(ctx context.Context, host string, port int, sni string, opts Options)
 				p2Err = ctx.Err()
 				break
 			}
+			if opts.Budget != nil && opts.Budget.Expired() {
+				p2Err = context.DeadlineExceeded
+				break
+			}
 			p2Cfg := &tls.Config{
 				ServerName: serverName,
-				// Discovery probe; chain verified independently via verifyChain.
+				// Discovery probe; chain verified independently via x509diag.VerifyAndDiagnose.
 				InsecureSkipVerify: true,
 				MinVersion:         tls.VersionTLS13,
 				MaxVersion:         tls.VersionTLS13,
 				CurvePreferences:   []tls.CurveID{grp},
-				NextProtos:         []string{"h2", "http/1.1"},
+				NextProtos:         nextProtos,
 			}
-			st, ip, hb, derr := dialTLS(ctx, dialer, addr, p2Cfg, timeout)
+			gCtx, gCancel := tlsSubContext(ctx, opts.Budget, timeout, 0.25)
+			st, ip, hb, derr := dialTLSWithConfig(gCtx, ctx, dialCfg, p2Cfg)
+			gCancel()
 			if hb > maxHelloBytes {
 				maxHelloBytes = hb
 			}
@@ -170,6 +208,17 @@ func Probe(ctx context.Context, host string, port int, sni string, opts Options)
 				break
 			}
 			p2Err = derr
+			if wireguard.IsWireLimitErr(derr) {
+				wireLimitErr = derr
+				break
+			}
+			if opts.ClassifyDialErr != nil {
+				if custom, _ := opts.ClassifyDialErr(derr); custom != "" {
+					customDialStatus = custom
+					customDialErr = derr
+					break
+				}
+			}
 			cls := classifyTLSErr(derr)
 			if ctx.Err() == nil && hb > 0 && (cls == "timeout" || cls == "reset" || cls == "eof") {
 				anyTransportFail = true
@@ -190,14 +239,26 @@ func Probe(ctx context.Context, host string, port int, sni string, opts Options)
 		if out.ResolvedIP == "" && p2IP != "" {
 			out.ResolvedIP = p2IP
 		}
+		if wireLimitErr != nil {
+			p2.Status = "wire_limit_exceeded"
+			p2.Error = wireLimitErr.Error()
+			p2.MiddleboxVerdict = "none"
+			return out
+		}
+		if customDialStatus != "" {
+			p2.Status = customDialStatus
+			p2.Error = customDialErr.Error()
+			p2.MiddleboxVerdict = "none"
+			return out
+		}
 		if p2Err == nil {
 			p2.Status = "ok"
-			p2.NegotiatedVersion = tlsVersionName(p2State.Version)
+			p2.NegotiatedVersion = tlswire.TLSVersionName(p2State.Version)
 			p2.NegotiatedCipherSuite = tls.CipherSuiteName(p2State.CipherSuite)
-			p2.NegotiatedCurveID = curveName(p2State.CurveID)
+			p2.NegotiatedCurveID = tlswire.CurveName(p2State.CurveID)
 			if p2State.CurveID == tls.SecP384r1MLKEM1024 || p2State.CurveID == tls.MLKEM1024 {
 				p2.CNSA2KEXSupported = true
-				p2.CNSA2KEXProbeCurveID = curveName(p2State.CurveID)
+				p2.CNSA2KEXProbeCurveID = tlswire.CurveName(p2State.CurveID)
 			} else {
 				p2.CNSA2KEXProbeCurveID = "unsupported"
 				if anyTransportFail && ctx.Err() == nil {
@@ -209,24 +270,33 @@ func Probe(ctx context.Context, host string, port int, sni string, opts Options)
 						if ctrlSize > p2.ClientHelloBytes {
 							p2.ClientHelloBytes = ctrlSize
 						}
-						runMiddleboxControl(ctx, dialer, addr, serverName, ctrlSize, timeout, p2)
+						runMiddleboxControl(ctx, dialCfg, serverName, ctrlSize, timeout, opts, p2)
 					}
 				}
 			}
-			populateAES256Support(ctx, dialer, addr, serverName, timeout, p2)
-			chainOK, verifyErr, activeChain := verifyChain(p2State.PeerCertificates, verifyHost, opts.RootCAs)
+			if p2.Status == "wire_limit_exceeded" {
+				clearPass2Negotiated(p2)
+				return out
+			}
+			populateAES256Support(ctx, dialCfg, serverName, timeout, opts, p2)
+			if p2.Status == "wire_limit_exceeded" {
+				clearPass2Negotiated(p2)
+				return out
+			}
+			chainOK, verifyErr, chainDiags, activeChain := x509diag.VerifyAndDiagnose(p2State.PeerCertificates, verifyHost, opts.RootCAs, time.Now().UTC())
 			out.Pass1.Status = "ok"
 			out.Pass1.Error = "classical-only pass 1 rejected; endpoint is PQC-only TLS 1.3"
 			out.Pass1.TLS = &schema.TLSInfo{
-				Version:       p2.NegotiatedVersion,
-				CipherSuite:   p2.NegotiatedCipherSuite,
-				CurveID:       p2.NegotiatedCurveID,
-				ALPN:          p2State.NegotiatedProtocol,
-				ChainVerified: chainOK,
-				VerifyError:   verifyErr,
-				PeerCertCount: len(p2State.PeerCertificates),
+				Version:          p2.NegotiatedVersion,
+				CipherSuite:      p2.NegotiatedCipherSuite,
+				CurveID:          p2.NegotiatedCurveID,
+				ALPN:             p2State.NegotiatedProtocol,
+				ChainVerified:    chainOK,
+				VerifyError:      verifyErr,
+				ChainDiagnostics: chainDiags,
+				PeerCertCount:    len(p2State.PeerCertificates),
 			}
-			out.Certs = extractCerts(activeChain, opts.IncludePEM)
+			out.Certs = x509diag.ExtractCerts(activeChain, opts.IncludePEM)
 		} else if ctx.Err() != nil {
 			p2.Status = "canceled"
 			p2.Error = p2Err.Error()
@@ -234,7 +304,7 @@ func Probe(ctx context.Context, host string, port int, sni string, opts Options)
 			p2.Status = firstTransportCls
 			p2.Error = firstTransportErr.Error()
 			if maxHelloBytes > 0 {
-				runMiddleboxControl(ctx, dialer, addr, serverName, maxHelloBytes, timeout, p2)
+				runMiddleboxControl(ctx, dialCfg, serverName, maxHelloBytes, timeout, opts, p2)
 			}
 		} else {
 			p2.Status = classifyTLSErr(p2Err)
@@ -247,18 +317,19 @@ func Probe(ctx context.Context, host string, port int, sni string, opts Options)
 	}
 
 	out.Pass1.Status = "ok"
-	chainOK, verifyErr, activeChain := verifyChain(p1State.PeerCertificates, verifyHost, opts.RootCAs)
-	activePeerTuple := certChainTuple(p1State.PeerCertificates)
+	chainOK, verifyErr, chainDiags, activeChain := x509diag.VerifyAndDiagnose(p1State.PeerCertificates, verifyHost, opts.RootCAs, time.Now().UTC())
+	activePeerTuple := x509diag.CertChainTuple(p1State.PeerCertificates)
 	out.Pass1.TLS = &schema.TLSInfo{
-		Version:       tlsVersionName(p1State.Version),
-		CipherSuite:   tls.CipherSuiteName(p1State.CipherSuite),
-		CurveID:       curveName(p1State.CurveID),
-		ALPN:          p1State.NegotiatedProtocol,
-		ChainVerified: chainOK,
-		VerifyError:   verifyErr,
-		PeerCertCount: len(p1State.PeerCertificates),
+		Version:          tlswire.TLSVersionName(p1State.Version),
+		CipherSuite:      tls.CipherSuiteName(p1State.CipherSuite),
+		CurveID:          tlswire.CurveName(p1State.CurveID),
+		ALPN:             p1State.NegotiatedProtocol,
+		ChainVerified:    chainOK,
+		VerifyError:      verifyErr,
+		ChainDiagnostics: chainDiags,
+		PeerCertCount:    len(p1State.PeerCertificates),
 	}
-	out.Certs = extractCerts(activeChain, opts.IncludePEM)
+	out.Certs = x509diag.ExtractCerts(activeChain, opts.IncludePEM)
 
 	if !opts.ProbePQC {
 		return out
@@ -277,10 +348,17 @@ func Probe(ctx context.Context, host string, port int, sni string, opts Options)
 	p2 := &schema.Pass2Result{MiddleboxVerdict: "none"}
 	out.Pass2 = p2
 
+	if opts.Budget != nil && opts.Budget.Expired() && ctx.Err() == nil {
+		p2.Status = "timeout"
+		p2.Error = context.DeadlineExceeded.Error()
+		p2.MiddleboxVerdict = "none"
+		return out
+	}
+
 	p2Start := time.Now()
 	p2Cfg := &tls.Config{
 		ServerName: serverName,
-		// Discovery probe must capture self-signed/expired certs; verified independently via verifyChain.
+		// Discovery probe must capture self-signed/expired certs; verified independently via x509diag.VerifyAndDiagnose.
 		InsecureSkipVerify: true,
 		MinVersion:         tls.VersionTLS12,
 		MaxVersion:         tls.VersionTLS13,
@@ -294,9 +372,11 @@ func Probe(ctx context.Context, host string, port int, sni string, opts Options)
 			tls.CurveP384,
 			tls.CurveP521,
 		},
-		NextProtos: []string{"h2", "http/1.1"},
+		NextProtos: nextProtos,
 	}
-	p2State, p2IP, helloBytes, p2Err := dialTLS(ctx, dialer, addr, p2Cfg, timeout)
+	p2Ctx, p2Cancel := tlsSubContext(ctx, opts.Budget, timeout, 0.34)
+	p2State, p2IP, helloBytes, p2Err := dialTLSWithConfig(p2Ctx, ctx, dialCfg, p2Cfg)
+	p2Cancel()
 	p2.DurationMS = time.Since(p2Start).Milliseconds()
 	p2.ClientHelloBytes = helloBytes
 	if out.ResolvedIP == "" && p2IP != "" {
@@ -304,6 +384,20 @@ func Probe(ctx context.Context, host string, port int, sni string, opts Options)
 	}
 
 	if p2Err != nil {
+		if wireguard.IsWireLimitErr(p2Err) {
+			p2.Status = "wire_limit_exceeded"
+			p2.Error = p2Err.Error()
+			p2.MiddleboxVerdict = "none"
+			return out
+		}
+		if opts.ClassifyDialErr != nil {
+			if custom, _ := opts.ClassifyDialErr(p2Err); custom != "" {
+				p2.Status = custom
+				p2.Error = p2Err.Error()
+				p2.MiddleboxVerdict = "none"
+				return out
+			}
+		}
 		if ctx.Err() != nil {
 			p2.Status = "canceled"
 		} else {
@@ -316,15 +410,19 @@ func Probe(ctx context.Context, host string, port int, sni string, opts Options)
 			return out
 		}
 		if ctx.Err() == nil && helloBytes > 0 && (p2.Status == "timeout" || p2.Status == "reset" || p2.Status == "eof") {
-			runMiddleboxControl(ctx, dialer, addr, serverName, helloBytes, timeout, p2)
+			runMiddleboxControl(ctx, dialCfg, serverName, helloBytes, timeout, opts, p2)
+		} else if ctx.Err() == nil && opts.ReverseOrderProbe &&
+			(p2.Status == "timeout" || p2.Status == "reset" || p2.Status == "eof" ||
+				p2.Status == "dial_timeout" || p2.Status == "dial_reset") {
+			runReverseOrderVerification(ctx, dialCfg, serverName, max(helloBytes, minControlHelloSize), timeout, opts, p2)
 		}
 		return out
 	}
 
 	p2.Status = "ok"
-	p2.NegotiatedVersion = tlsVersionName(p2State.Version)
+	p2.NegotiatedVersion = tlswire.TLSVersionName(p2State.Version)
 	p2.NegotiatedCipherSuite = tls.CipherSuiteName(p2State.CipherSuite)
-	p2.NegotiatedCurveID = curveName(p2State.CurveID)
+	p2.NegotiatedCurveID = tlswire.CurveName(p2State.CurveID)
 
 	if p1State.Version == tls.VersionTLS13 && p2State.Version < tls.VersionTLS13 {
 		p2.DowngradeDetected = true
@@ -332,14 +430,15 @@ func Probe(ctx context.Context, host string, port int, sni string, opts Options)
 	}
 
 	// Replace certs if Pass 2 presented any distinct certificate in the chain (leaf OR swapped
-	// intermediate), and synchronize ChainVerified + VerifyError with the active verified chain.
+	// intermediate), and synchronize ChainVerified, VerifyError, and ChainDiagnostics.
 	if len(p2State.PeerCertificates) > 0 {
-		p2Tuple := certChainTuple(p2State.PeerCertificates)
+		p2Tuple := x509diag.CertChainTuple(p2State.PeerCertificates)
 		if len(out.Certs) == 0 || p2Tuple != activePeerTuple {
-			p2OK, p2VErr, p2Chain := verifyChain(p2State.PeerCertificates, verifyHost, opts.RootCAs)
-			out.Certs = extractCerts(p2Chain, opts.IncludePEM)
+			p2OK, p2VErr, p2Diags, p2Chain := x509diag.VerifyAndDiagnose(p2State.PeerCertificates, verifyHost, opts.RootCAs, time.Now().UTC())
+			out.Certs = x509diag.ExtractCerts(p2Chain, opts.IncludePEM)
 			out.Pass1.TLS.ChainVerified = p2OK
 			out.Pass1.TLS.VerifyError = p2VErr
+			out.Pass1.TLS.ChainDiagnostics = p2Diags
 			out.Pass1.TLS.PeerCertCount = len(p2State.PeerCertificates)
 			activePeerTuple = p2Tuple
 		}
@@ -352,53 +451,77 @@ func Probe(ctx context.Context, host string, port int, sni string, opts Options)
 		switch p2State.CurveID {
 		case tls.SecP384r1MLKEM1024, tls.MLKEM1024:
 			p2.CNSA2KEXSupported = true
-			p2.CNSA2KEXProbeCurveID = curveName(p2State.CurveID)
+			p2.CNSA2KEXProbeCurveID = tlswire.CurveName(p2State.CurveID)
 		default:
 			var (
 				cnsaMaxHelloBytes int
 				cnsaTransportFail bool
+				cnsaWireLimitErr  error
 			)
 			for _, cnsaGrp := range []tls.CurveID{tls.SecP384r1MLKEM1024, tls.MLKEM1024} {
 				if ctx.Err() != nil {
 					break
 				}
+				if opts.Budget != nil && opts.Budget.Expired() {
+					break
+				}
 				cnsaCfg := &tls.Config{
 					ServerName: serverName,
-					// Capability probe against discovered endpoint; chain verified independently via verifyChain.
+					// Capability probe against discovered endpoint; chain verified independently via x509diag.VerifyAndDiagnose.
 					InsecureSkipVerify: true,
 					MinVersion:         tls.VersionTLS13,
 					MaxVersion:         tls.VersionTLS13,
 					CurvePreferences:   []tls.CurveID{cnsaGrp},
-					NextProtos:         []string{"h2", "http/1.1"},
+					NextProtos:         nextProtos,
 				}
-				cs, _, hb, cerr := dialTLS(ctx, dialer, addr, cnsaCfg, timeout)
+				cCtx, cCancel := tlsSubContext(ctx, opts.Budget, timeout, 0.30)
+				cs, _, hb, cerr := dialTLSWithConfig(cCtx, ctx, dialCfg, cnsaCfg)
+				cCancel()
 				if cerr == nil && (cs.CurveID == tls.SecP384r1MLKEM1024 || cs.CurveID == tls.MLKEM1024) {
-					p2.CNSA2KEXProbeCurveID = curveName(cs.CurveID)
+					p2.CNSA2KEXProbeCurveID = tlswire.CurveName(cs.CurveID)
 					p2.CNSA2KEXSupported = true
-					p2.NegotiatedCurveID = curveName(cs.CurveID)
+					p2.NegotiatedCurveID = tlswire.CurveName(cs.CurveID)
 					p2.NegotiatedCipherSuite = tls.CipherSuiteName(cs.CipherSuite)
 					if len(cs.PeerCertificates) > 0 {
-						cTuple := certChainTuple(cs.PeerCertificates)
+						cTuple := x509diag.CertChainTuple(cs.PeerCertificates)
 						if len(out.Certs) == 0 || cTuple != activePeerTuple {
-							cOK, cVErr, cChain := verifyChain(cs.PeerCertificates, verifyHost, opts.RootCAs)
-							out.Certs = extractCerts(cChain, opts.IncludePEM)
+							cOK, cVErr, cDiags, cChain := x509diag.VerifyAndDiagnose(cs.PeerCertificates, verifyHost, opts.RootCAs, time.Now().UTC())
+							out.Certs = x509diag.ExtractCerts(cChain, opts.IncludePEM)
 							out.Pass1.TLS.ChainVerified = cOK
 							out.Pass1.TLS.VerifyError = cVErr
+							out.Pass1.TLS.ChainDiagnostics = cDiags
 							out.Pass1.TLS.PeerCertCount = len(cs.PeerCertificates)
 							activePeerTuple = cTuple
 						}
 					}
 					break
 				}
-				if cerr != nil && ctx.Err() == nil && hb > 0 {
-					cls := classifyTLSErr(cerr)
-					if cls == "timeout" || cls == "reset" || cls == "eof" {
-						cnsaTransportFail = true
-						if hb > cnsaMaxHelloBytes {
-							cnsaMaxHelloBytes = hb
+				if cerr != nil {
+					if wireguard.IsWireLimitErr(cerr) {
+						cnsaWireLimitErr = cerr
+						break
+					}
+					if opts.ClassifyDialErr != nil {
+						if custom, _ := opts.ClassifyDialErr(cerr); custom != "" {
+							break
+						}
+					}
+					if ctx.Err() == nil && hb > 0 {
+						cls := classifyTLSErr(cerr)
+						if cls == "timeout" || cls == "reset" || cls == "eof" {
+							cnsaTransportFail = true
+							if hb > cnsaMaxHelloBytes {
+								cnsaMaxHelloBytes = hb
+							}
 						}
 					}
 				}
+			}
+			if cnsaWireLimitErr != nil {
+				clearPass2Negotiated(p2)
+				p2.Status = "wire_limit_exceeded"
+				p2.Error = cnsaWireLimitErr.Error()
+				return out
 			}
 			if !p2.CNSA2KEXSupported {
 				p2.CNSA2KEXProbeCurveID = "unsupported"
@@ -406,20 +529,20 @@ func Probe(ctx context.Context, host string, port int, sni string, opts Options)
 					if cnsaMaxHelloBytes > p2.ClientHelloBytes {
 						p2.ClientHelloBytes = cnsaMaxHelloBytes
 					}
-					runMiddleboxControl(ctx, dialer, addr, serverName, cnsaMaxHelloBytes, timeout, p2)
+					runMiddleboxControl(ctx, dialCfg, serverName, cnsaMaxHelloBytes, timeout, opts, p2)
 				}
 			}
 		}
-		populateAES256Support(ctx, dialer, addr, serverName, timeout, p2)
+		if p2.Status != "wire_limit_exceeded" {
+			populateAES256Support(ctx, dialCfg, serverName, timeout, opts, p2)
+		}
 	}
 
 	return out
 }
 
-func runMiddleboxControl(ctx context.Context, dialer *net.Dialer, addr, serverName string, helloBytes int, timeout time.Duration, p2 *schema.Pass2Result) {
-	ctrlTarget := max(helloBytes, minControlHelloSize)
-	ctrl := RunControlProbe(ctx, dialer, addr, serverName, ctrlTarget, timeout)
-	p2.ControlProbe = &schema.ControlProbeInfo{
+func toControlProbeInfo(ctrl ControlResult) *schema.ControlProbeInfo {
+	return &schema.ControlProbeInfo{
 		Executed:     ctrl.Executed,
 		PaddedBytes:  ctrl.PaddedBytes,
 		Status:       ctrl.Status,
@@ -427,17 +550,233 @@ func runMiddleboxControl(ctx context.Context, dialer *net.Dialer, addr, serverNa
 		Error:        ctrl.Error,
 		TLSAlertCode: ctrl.TLSAlertCode,
 	}
-	switch ctrl.Status {
-	case "timeout", "reset", "eof":
-		p2.MiddleboxVerdict = "middlebox_mtu_intolerance"
-	case "server_hello", "tls_alert", "handshake_other":
+}
+
+func isControlProbeTransportSuccess(status string) bool {
+	return status == "server_hello" || status == "tls_alert" || status == "handshake_other"
+}
+
+func isControlProbePostWriteDrop(status string) bool {
+	return status == "timeout" || status == "reset" || status == "eof"
+}
+
+func isControlProbeTransportFail(status string) bool {
+	return isControlProbePostWriteDrop(status) || status == "dial_timeout" || status == "dial_reset"
+}
+
+func clearPass2Negotiated(p2 *schema.Pass2Result) {
+	p2.NegotiatedVersion = ""
+	p2.NegotiatedCipherSuite = ""
+	p2.NegotiatedCurveID = ""
+	p2.CNSA2KEXProbeCurveID = ""
+	p2.CNSA2KEXSupported = false
+	p2.AES256GCMSupported = nil
+	p2.DowngradeDetected = false
+	p2.ReverseOrderVerified = false
+	p2.TLSAlertCode = nil
+	p2.MiddleboxVerdict = "none"
+}
+
+func runMiddleboxControl(ctx context.Context, dialCfg rawDialConfig, serverName string, helloBytes int, timeout time.Duration, opts Options, p2 *schema.Pass2Result) {
+	if ctx.Err() != nil {
+		p2.MiddleboxVerdict = "inconclusive"
+		return
+	}
+	if opts.Budget != nil && opts.Budget.Expired() {
+		p2.MiddleboxVerdict = "inconclusive"
+		return
+	}
+
+	ctrlTarget := max(helloBytes, minControlHelloSize)
+	ctrlCtx, ctrlCancel := tlsSubContext(ctx, opts.Budget, timeout, 0.45)
+	ctrl := runControlProbeWithConfig(ctrlCtx, ctx, dialCfg, serverName, ctrlTarget)
+	ctrlCancel()
+	p2.ControlProbe = toControlProbeInfo(ctrl)
+
+	if ctrl.Status == "wire_limit_exceeded" {
+		clearPass2Negotiated(p2)
+		p2.Status = "wire_limit_exceeded"
+		p2.Error = ctrl.Error
+		return
+	}
+	if ctx.Err() != nil || ctrl.Status == "canceled" {
+		p2.MiddleboxVerdict = "inconclusive"
+		return
+	}
+
+	if isControlProbeTransportSuccess(ctrl.Status) {
 		p2.MiddleboxVerdict = "pqc_codepoint_intolerance"
+		return
+	}
+	if opts.Budget != nil && opts.Budget.Expired() {
+		p2.MiddleboxVerdict = "inconclusive"
+		return
+	}
+
+	switch {
+	case isControlProbePostWriteDrop(ctrl.Status):
+		p2.MiddleboxVerdict = "middlebox_mtu_intolerance"
+		runReverseOrderVerification(ctx, dialCfg, serverName, ctrlTarget, timeout, opts, p2)
+		return
+	case ctrl.Status == "dial_timeout" || ctrl.Status == "dial_reset":
+		p2.MiddleboxVerdict = "inconclusive"
+		runReverseOrderVerification(ctx, dialCfg, serverName, ctrlTarget, timeout, opts, p2)
+		return
+	case ctrl.Status == "connect_error":
+		p2.MiddleboxVerdict = "inconclusive"
+		p2.ReverseOrderVerified = false
+		return
 	default:
 		p2.MiddleboxVerdict = "inconclusive"
+		if opts.ReverseOrderProbe && (opts.ClassifyDialErr == nil || ctrl.Status == "invalid_record" || ctrl.Status == "unexpected_record") {
+			runReverseOrderVerification(ctx, dialCfg, serverName, ctrlTarget, timeout, opts, p2)
+		}
+		return
 	}
 }
 
-func populateAES256Support(ctx context.Context, dialer *net.Dialer, addr, serverName string, timeout time.Duration, p2 *schema.Pass2Result) {
+func runReverseOrderVerification(ctx context.Context, dialCfg rawDialConfig, serverName string, ctrlTarget int, timeout time.Duration, opts Options, p2 *schema.Pass2Result) {
+	if ctx.Err() != nil {
+		p2.MiddleboxVerdict = "inconclusive"
+		p2.ReverseOrderVerified = false
+		return
+	}
+	if opts.Budget != nil && opts.Budget.Expired() {
+		p2.MiddleboxVerdict = "inconclusive"
+		p2.ReverseOrderVerified = false
+		return
+	}
+
+	cooldown := opts.VerifyCooldown
+	if cooldown <= 0 {
+		cooldown = defaultVerifyCooldown
+	}
+	sleepDur := cooldown
+	var budgetDone <-chan struct{}
+	if opts.Budget != nil {
+		rem := opts.Budget.Remaining()
+		if rem <= 0 {
+			p2.MiddleboxVerdict = "inconclusive"
+			p2.ReverseOrderVerified = false
+			return
+		}
+		if maxSleep := rem / 3; maxSleep < sleepDur {
+			sleepDur = maxSleep
+		}
+		budgetDone = opts.Budget.Context().Done()
+	} else if dl, ok := ctx.Deadline(); ok {
+		rem := time.Until(dl)
+		if rem <= 0 {
+			p2.MiddleboxVerdict = "inconclusive"
+			p2.ReverseOrderVerified = false
+			return
+		}
+		if maxSleep := rem / 3; maxSleep < sleepDur {
+			sleepDur = maxSleep
+		}
+	}
+
+	if sleepDur > 0 {
+		timer := time.NewTimer(sleepDur)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			p2.MiddleboxVerdict = "inconclusive"
+			p2.ReverseOrderVerified = false
+			return
+		case <-budgetDone:
+			timer.Stop()
+			p2.MiddleboxVerdict = "inconclusive"
+			p2.ReverseOrderVerified = false
+			return
+		case <-timer.C:
+		}
+	}
+
+	if ctx.Err() != nil || (opts.Budget != nil && opts.Budget.Expired()) {
+		p2.MiddleboxVerdict = "inconclusive"
+		p2.ReverseOrderVerified = false
+		return
+	}
+
+	// Step 2: Run padded-classical RFC 7685 ControlProbe FIRST.
+	paddedCtx, paddedCancel := tlsSubContext(ctx, opts.Budget, timeout, 0.50)
+	paddedRes := runControlProbeWithConfig(paddedCtx, ctx, dialCfg, serverName, ctrlTarget)
+	paddedCancel()
+
+	p2.ControlProbe = toControlProbeInfo(paddedRes)
+	p2.ControlProbeFirst = true
+
+	if paddedRes.Status == "wire_limit_exceeded" {
+		clearPass2Negotiated(p2)
+		p2.Status = "wire_limit_exceeded"
+		p2.Error = paddedRes.Error
+		return
+	}
+	if ctx.Err() != nil || paddedRes.Status == "canceled" {
+		p2.MiddleboxVerdict = "inconclusive"
+		p2.ReverseOrderVerified = false
+		return
+	}
+
+	if isControlProbeTransportSuccess(paddedRes.Status) {
+		p2.MiddleboxVerdict = "stateful_ips_rate_limit"
+		p2.ReverseOrderVerified = true
+		return
+	}
+	if !isControlProbeTransportFail(paddedRes.Status) {
+		p2.MiddleboxVerdict = "inconclusive"
+		p2.ReverseOrderVerified = false
+		return
+	}
+
+	// Step 3: Run fast unpadded classical sanity probe (~200 B).
+	if ctx.Err() != nil || (opts.Budget != nil && opts.Budget.Expired()) {
+		p2.MiddleboxVerdict = "inconclusive"
+		p2.ReverseOrderVerified = false
+		return
+	}
+	sanityCtx, sanityCancel := tlsSubContext(ctx, opts.Budget, timeout, 1.0)
+	sanityRes := runUnpaddedSanityProbe(sanityCtx, ctx, dialCfg, serverName)
+	sanityCancel()
+
+	if sanityRes.Status == "wire_limit_exceeded" {
+		clearPass2Negotiated(p2)
+		p2.Status = "wire_limit_exceeded"
+		p2.Error = sanityRes.Error
+		return
+	}
+	if ctx.Err() != nil || sanityRes.Status == "canceled" {
+		p2.MiddleboxVerdict = "inconclusive"
+		p2.ReverseOrderVerified = false
+		return
+	}
+
+	if isControlProbeTransportSuccess(sanityRes.Status) {
+		if isControlProbePostWriteDrop(paddedRes.Status) {
+			p2.MiddleboxVerdict = "middlebox_mtu_intolerance"
+			p2.ReverseOrderVerified = true
+			return
+		}
+		p2.MiddleboxVerdict = "inconclusive"
+		p2.ReverseOrderVerified = false
+		return
+	}
+	if opts.Budget != nil && opts.Budget.Expired() {
+		p2.MiddleboxVerdict = "inconclusive"
+		p2.ReverseOrderVerified = false
+		return
+	}
+	if isControlProbeTransportFail(sanityRes.Status) {
+		p2.MiddleboxVerdict = "stateful_ips_rate_limit"
+		p2.ReverseOrderVerified = true
+		return
+	}
+	p2.MiddleboxVerdict = "inconclusive"
+	p2.ReverseOrderVerified = false
+}
+
+func populateAES256Support(ctx context.Context, dialCfg rawDialConfig, serverName string, timeout time.Duration, opts Options, p2 *schema.Pass2Result) {
 	if p2 == nil || p2.NegotiatedVersion != "TLS 1.3" {
 		return
 	}
@@ -446,327 +785,64 @@ func populateAES256Support(ctx context.Context, dialer *net.Dialer, addr, server
 		p2.AES256GCMSupported = &supported
 		return
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || (opts.Budget != nil && opts.Budget.Expired()) {
 		return
 	}
-	if supported, err := ProbeAES256Capability(ctx, dialer, addr, serverName, timeout); err == nil {
+	aCtx, aCancel := tlsSubContext(ctx, opts.Budget, timeout, 1.0)
+	supported, err := probeAES256CapabilityWithConfig(aCtx, ctx, dialCfg, serverName)
+	aCancel()
+	if err == nil {
 		p2.AES256GCMSupported = &supported
+		return
+	}
+	if wireguard.IsWireLimitErr(err) {
+		clearPass2Negotiated(p2)
+		p2.Status = "wire_limit_exceeded"
+		p2.Error = err.Error()
 	}
 }
 
 func dialTLS(ctx context.Context, dialer *net.Dialer, addr string, cfg *tls.Config, timeout time.Duration) (tls.ConnectionState, string, int, error) {
 	dctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	return dialTLSWithConfig(dctx, ctx, rawDialConfig{dialer: dialer, addr: addr}, cfg)
+}
 
-	rawConn, err := dialer.DialContext(dctx, "tcp", addr)
+func dialTLSWithConfig(dctx, parentCtx context.Context, dialCfg rawDialConfig, cfg *tls.Config) (tls.ConnectionState, string, int, error) {
+	bc, ip, err := dialRawConn(dctx, dialCfg)
 	if err != nil {
-		return tls.ConnectionState{}, "", 0, &dialError{err: err}
+		return tls.ConnectionState{}, "", 0, err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
+	stop := context.AfterFunc(dctx, func() { _ = bc.Close() })
 	defer stop()
 
-	ip := ""
-	if ra := rawConn.RemoteAddr(); ra != nil {
-		if h, _, serr := net.SplitHostPort(ra.String()); serr == nil {
-			ip = h
-		}
-	}
-	cc := &countingConn{Conn: rawConn}
 	if dl, ok := dctx.Deadline(); ok {
-		_ = cc.SetDeadline(dl)
+		_ = bc.SetDeadline(dl)
 	}
-	tlsConn := tls.Client(cc, cfg)
+	tlsConn := tls.Client(bc, cfg)
 	defer tlsConn.Close()
 
 	if err := tlsConn.HandshakeContext(dctx); err != nil {
-		if ctx.Err() == nil && errors.Is(dctx.Err(), context.DeadlineExceeded) && !isDialErr(err) {
+		err = normalizeTLSWireLimitErr(err, bc)
+		if wireguard.IsWireLimitErr(err) {
+			return tls.ConnectionState{}, ip, bc.MaxWriteSize(), err
+		}
+		if parentCtx.Err() == nil && errors.Is(dctx.Err(), context.DeadlineExceeded) && !isDialErr(err) {
 			if _, isAlert := extractTLSAlert(err); !isAlert {
-				return tls.ConnectionState{}, ip, cc.maxWrite, fmt.Errorf("%w: %v", context.DeadlineExceeded, err)
+				return tls.ConnectionState{}, ip, bc.MaxWriteSize(), fmt.Errorf("%w: %v", context.DeadlineExceeded, err)
 			}
 		}
-		return tls.ConnectionState{}, ip, cc.maxWrite, err
+		return tls.ConnectionState{}, ip, bc.MaxWriteSize(), err
 	}
-	return tlsConn.ConnectionState(), ip, cc.maxWrite, nil
-}
-
-func verifyChain(certs []*x509.Certificate, verifyHost string, roots *x509.CertPool) (bool, string, []*x509.Certificate) {
-	if len(certs) == 0 {
-		return false, "no peer certificates presented", nil
-	}
-	intermediates := x509.NewCertPool()
-	for _, c := range certs[1:] {
-		intermediates.AddCert(c)
-	}
-	opts := x509.VerifyOptions{
-		Roots:         roots,
-		Intermediates: intermediates,
-		DNSName:       strings.Trim(verifyHost, "[]"),
-		CurrentTime:   time.Now().UTC(),
-	}
-	chains, err := certs[0].Verify(opts)
-	if err != nil || len(chains) == 0 {
-		if err == nil {
-			return false, "no verified certificate chains returned", certs
-		}
-		return false, err.Error(), certs
-	}
-	return true, "", selectVerifiedChain(chains)
-}
-
-func selectVerifiedChain(chains [][]*x509.Certificate) []*x509.Certificate {
-	if len(chains) == 1 {
-		return chains[0]
-	}
-	best := chains[0]
-	bestRank := chainStrengthRank(best)
-	bestTuple := certChainTuple(best)
-	for _, ch := range chains[1:] {
-		rank := chainStrengthRank(ch)
-		tuple := certChainTuple(ch)
-		if rank < bestRank || (rank == bestRank && tuple < bestTuple) {
-			best = ch
-			bestRank = rank
-			bestTuple = tuple
-		}
-	}
-	return best
-}
-
-func chainStrengthRank(chain []*x509.Certificate) int {
-	weakest := 4
-	for _, c := range chain {
-		r := certStrengthRank(c)
-		if r < weakest {
-			weakest = r
-		}
-	}
-	return weakest
-}
-
-func certStrengthRank(c *x509.Certificate) int {
-	pkAlgo, pkBits, pkParam, _ := inspectPublicKey(c)
-	sigAlgo, _ := inspectSignatureAlgo(c)
-	pkRank := 0
-	switch strings.ToUpper(pkAlgo) {
-	case "ML-DSA-87":
-		pkRank = 4
-	case "ML-DSA-65", "ML-DSA-44":
-		pkRank = 3
-	case "RSA":
-		if pkBits <= 0 {
-			pkRank = 0
-		} else if pkBits < 2048 {
-			pkRank = 1
-		} else {
-			pkRank = 2
-		}
-	case "ECDSA":
-		if pkBits <= 0 {
-			pkRank = 0
-		} else if pkBits < 256 {
-			pkRank = 1
-		} else {
-			pkRank = 2
-		}
-	case "ED25519":
-		pkRank = 2
-	case "DSA":
-		pkRank = 1
-	case "", "UNKNOWN", "UNKNOWNPUBLICKEYALGORITHM", "ML-DSA":
-		switch strings.ToUpper(pkParam) {
-		case "ML-DSA-87":
-			pkRank = 4
-		case "ML-DSA-65", "ML-DSA-44":
-			pkRank = 3
-		}
-	default:
-		pkRank = 0
-	}
-	sigRank := 0
-	switch strings.ToUpper(sigAlgo) {
-	case "ML-DSA-87", "MLDSA87":
-		sigRank = 4
-	case "ML-DSA-65", "MLDSA65", "ML-DSA-44", "MLDSA44":
-		sigRank = 3
-	case "SHA256WITHRSA", "SHA384WITHRSA", "SHA512WITHRSA",
-		"SHA256-RSA", "SHA384-RSA", "SHA512-RSA",
-		"SHA256WITHRSAPSS", "SHA384WITHRSAPSS", "SHA512WITHRSAPSS",
-		"SHA256-RSAPSS", "SHA384-RSAPSS", "SHA512-RSAPSS",
-		"ECDSAWITHSHA256", "ECDSAWITHSHA384", "ECDSAWITHSHA512",
-		"ECDSA-SHA256", "ECDSA-SHA384", "ECDSA-SHA512",
-		"PUREED25519", "ED25519":
-		sigRank = 2
-	default:
-		su := strings.ToUpper(sigAlgo)
-		if strings.Contains(su, "MD2") || strings.Contains(su, "MD5") ||
-			strings.Contains(su, "SHA1") || strings.Contains(su, "SHA-1") ||
-			strings.HasPrefix(su, "DSA") {
-			sigRank = 1
-		}
-	}
-	return min(pkRank, sigRank)
-}
-
-func certChainTuple(certs []*x509.Certificate) string {
-	if len(certs) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	for i, c := range certs {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		sum := sha256.Sum256(c.Raw)
-		b.WriteString("sha256:")
-		b.WriteString(hex.EncodeToString(sum[:]))
-	}
-	return b.String()
-}
-
-func extractCerts(chain []*x509.Certificate, includePEM bool) []schema.CertRecord {
-	out := make([]schema.CertRecord, 0, len(chain))
-	for i, c := range chain {
-		rawSum := sha256.Sum256(c.Raw)
-		spkiSum := sha256.Sum256(c.RawSubjectPublicKeyInfo)
-		pkAlgo, pkBits, pkParam, pkOID := inspectPublicKey(c)
-		sigAlgo, sigOID := inspectSignatureAlgo(c)
-
-		sans := make([]string, 0, len(c.DNSNames)+len(c.IPAddresses)+len(c.URIs))
-		sans = append(sans, c.DNSNames...)
-		for _, ip := range c.IPAddresses {
-			sans = append(sans, ip.String())
-		}
-		for _, u := range c.URIs {
-			sans = append(sans, u.String())
-		}
-
-		rec := schema.CertRecord{
-			Position:           i,
-			DERBytes:           len(c.Raw),
-			SHA256:             "sha256:" + hex.EncodeToString(rawSum[:]),
-			SPKISHA256:         "sha256:" + hex.EncodeToString(spkiSum[:]),
-			Subject:            c.Subject.String(),
-			Issuer:             c.Issuer.String(),
-			SANs:               sans,
-			SerialHex:          strings.ToLower(c.SerialNumber.Text(16)),
-			NotBefore:          c.NotBefore.UTC().Format(time.RFC3339),
-			NotAfter:           c.NotAfter.UTC().Format(time.RFC3339),
-			PublicKeyAlgorithm: pkAlgo,
-			PublicKeyBits:      pkBits,
-			PublicKeyParam:     pkParam,
-			PublicKeyOID:       pkOID,
-			SignatureAlgorithm: sigAlgo,
-			SignatureOID:       sigOID,
-			IsCA:               c.IsCA,
-			IsSelfSigned:       c.CheckSignatureFrom(c) == nil,
-		}
-		if includePEM {
-			rec.PEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw}))
-		}
-		out = append(out, rec)
-	}
-	return out
-}
-
-type algorithmIdentifierASN1 struct {
-	Algorithm  asn1.ObjectIdentifier
-	Parameters asn1.RawValue `asn1:"optional"`
-}
-
-type spkiASN1 struct {
-	Algorithm algorithmIdentifierASN1
-	BitString asn1.BitString
-}
-
-type tbsCertPrefixASN1 struct {
-	Version      int `asn1:"optional,explicit,default:0,tag:0"`
-	SerialNumber asn1.RawValue
-	Signature    algorithmIdentifierASN1
-}
-
-var oidNameMap = map[string]string{
-	"2.16.840.1.101.3.4.3.17": "ML-DSA-44",
-	"2.16.840.1.101.3.4.3.18": "ML-DSA-65",
-	"2.16.840.1.101.3.4.3.19": "ML-DSA-87",
-	"2.16.840.1.101.3.4.4.1":  "ML-KEM-512",
-	"2.16.840.1.101.3.4.4.2":  "ML-KEM-768",
-	"2.16.840.1.101.3.4.4.3":  "ML-KEM-1024",
-	"1.2.840.113549.1.1.1":    "RSA",
-	"1.2.840.10045.2.1":       "ECDSA",
-	"1.3.101.112":             "Ed25519",
-	"1.3.101.113":             "Ed448",
-}
-
-func inspectPublicKey(c *x509.Certificate) (algo string, bits int, param string, oid string) {
-	var parsed spkiASN1
-	if _, err := asn1.Unmarshal(c.RawSubjectPublicKeyInfo, &parsed); err == nil {
-		oid = parsed.Algorithm.Algorithm.String()
-	}
-	switch pub := c.PublicKey.(type) {
-	case *rsa.PublicKey:
-		return "RSA", pub.N.BitLen(), "", oid
-	case *ecdsa.PublicKey:
-		return "ECDSA", pub.Curve.Params().BitSize, pub.Curve.Params().Name, oid
-	case ed25519.PublicKey:
-		return "Ed25519", 255, "Curve25519", oid
-	case *mldsa.PublicKey:
-		p := pub.Parameters()
-		return p.String(), p.PublicKeySize() * 8, p.String(), oid
-	default:
-		if mapped, ok := oidNameMap[oid]; ok {
-			return mapped, 0, mapped, oid
-		}
-		return c.PublicKeyAlgorithm.String(), 0, "", oid
-	}
-}
-
-func inspectSignatureAlgo(c *x509.Certificate) (algo string, oid string) {
-	var tbs tbsCertPrefixASN1
-	if _, err := asn1.Unmarshal(c.RawTBSCertificate, &tbs); err == nil {
-		oid = tbs.Signature.Algorithm.String()
-	}
-	switch c.SignatureAlgorithm {
-	case x509.MLDSA44:
-		return "ML-DSA-44", oid
-	case x509.MLDSA65:
-		return "ML-DSA-65", oid
-	case x509.MLDSA87:
-		return "ML-DSA-87", oid
-	case x509.UnknownSignatureAlgorithm:
-		if mapped, ok := oidNameMap[oid]; ok {
-			return mapped, oid
-		}
-		return "UNKNOWN", oid
-	default:
-		return c.SignatureAlgorithm.String(), oid
-	}
-}
-
-func tlsVersionName(v uint16) string {
-	switch v {
-	case tls.VersionTLS10:
-		return "TLS 1.0"
-	case tls.VersionTLS11:
-		return "TLS 1.1"
-	case tls.VersionTLS12:
-		return "TLS 1.2"
-	case tls.VersionTLS13:
-		return "TLS 1.3"
-	default:
-		return fmt.Sprintf("0x%04x", v)
-	}
-}
-
-func curveName(id tls.CurveID) string {
-	if id == 0 {
-		return "NONE"
-	}
-	return id.String()
+	return tlsConn.ConnectionState(), ip, bc.MaxWriteSize(), nil
 }
 
 func classifyTLSErr(err error) string {
 	if err == nil {
 		return "ok"
+	}
+	if wireguard.IsWireLimitErr(err) {
+		return "wire_limit_exceeded"
 	}
 	if _, ok := extractTLSAlert(err); ok {
 		return "tls_alert"

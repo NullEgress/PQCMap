@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pqcmap-cbom"
-version = "0.1.0"
+version = "0.2.0"
 description = "Offline DuckDB CBOM correlation, HNDL risk tiering, CycloneDX 1.6/1.7 export, and AST call-graph analyzer for PQCMap."
 requires-python = ">=3.12"
 license = "Apache-2.0"
@@ -31,6 +31,10 @@ dev = [
     "ruff>=0.7.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/NullEgress/PQCMap"
+Repository = "https://github.com/NullEgress/PQCMap"
+
 [project.scripts]
 pqcmap-cbom = "pqcmap_cbom.cli:main"
 
@@ -53,6 +57,9 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "S", "SIM"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["pqcmap_cbom"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101"]

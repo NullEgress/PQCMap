@@ -8,6 +8,7 @@ import sys
 
 from pqcmap_cbom.ast_plugin.scanner import scan_repository
 from pqcmap_cbom.correlate import correlate_scan
+from pqcmap_cbom.crypto_norm import BLOCKING_MIDDLEBOX_VERDICTS
 from pqcmap_cbom.db import connect, resolve_scan_id
 from pqcmap_cbom.diff import diff_scans
 from pqcmap_cbom.export_cbom import export_cyclonedx
@@ -15,7 +16,7 @@ from pqcmap_cbom.fs import write_atomic_text
 from pqcmap_cbom.ingest_cbom import ingest_cbom_file
 from pqcmap_cbom.ingest_wire import ingest_wire_file
 from pqcmap_cbom.inventory import load_inventory_file
-from pqcmap_cbom.redact import Redactor
+from pqcmap_cbom.redact import Redactor, resolve_redact_key
 from pqcmap_cbom.report import build_report_payload, render_html, render_markdown
 from pqcmap_cbom.risk import assess_risks
 
@@ -65,6 +66,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=2030,
         help="Mosca CRQC horizon year (default: 2030)",
     )
+    p_cor.add_argument(
+        "--min-dormant-scans",
+        type=int,
+        default=2,
+        help="Consecutive scans without wire observation before dormant_disk_crypto (default: 2)",
+    )
 
     p_ast = sub.add_parser(
         "ast-scan", help="Scan a source repo for hardcoded/weak crypto calls and call chains"
@@ -77,6 +84,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff = sub.add_parser("diff", help="Compare two DuckDB scan snapshots for regressions/drift")
     p_diff.add_argument("--base", required=True, help="Baseline scan_id")
     p_diff.add_argument("--new", required=True, help="New scan_id")
+    p_diff.add_argument("--redact", action="store_true", help="Pseudonymize hosts, IPs, and IDs")
+    p_diff.add_argument("--redact-key", default=None, help="Optional HMAC key for --redact")
+    p_diff.add_argument(
+        "--redact-key-file", default=None, help="Optional file containing HMAC key for --redact"
+    )
     p_diff.add_argument("--output", "-o", default=None, help="Output JSON path (default: stdout)")
 
     p_exp = sub.add_parser("export", help="Export schema-validated unified CycloneDX 1.7/1.6 CBOM")
@@ -86,6 +98,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_exp.add_argument("--redact", action="store_true", help="Pseudonymize hosts, IPs, and paths")
     p_exp.add_argument("--redact-key", default=None, help="Optional HMAC key for --redact")
+    p_exp.add_argument(
+        "--redact-key-file", default=None, help="Optional file containing HMAC key for --redact"
+    )
     p_exp.add_argument("--output", "-o", default=None, help="Output JSON path (default: stdout)")
 
     p_rep = sub.add_parser("report", help="Generate Markdown or interactive HTML executive report")
@@ -94,6 +109,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--format", choices=["md", "html", "json"], default="md", help="Format")
     p_rep.add_argument("--redact", action="store_true", help="Pseudonymize hosts, IPs, and paths")
     p_rep.add_argument("--redact-key", default=None, help="Optional HMAC key for --redact")
+    p_rep.add_argument(
+        "--redact-key-file", default=None, help="Optional file containing HMAC key for --redact"
+    )
     p_rep.add_argument("--output", "-o", default=None, help="Output file path (default: stdout)")
 
     p_gate = sub.add_parser("gate", help="CI policy gate exiting 2 on violation, 0 on pass")
@@ -119,8 +137,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if code == 0 else 1
 
     try:
-        if args.command in {"export", "report"} and args.redact_key is not None and not args.redact:
-            raise ValueError("--redact-key requires --redact")
+        redactor: Redactor | None = None
+        if args.command in {"diff", "export", "report"}:
+            resolved_key = resolve_redact_key(
+                args.redact, args.redact_key, args.redact_key_file
+            )
+            redactor = Redactor(resolved_key) if args.redact else None
         con = connect(args.db)
         try:
             if args.command == "ingest-wire":
@@ -139,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             if args.command == "correlate":
                 sid = resolve_scan_id(con, args.scan_id)
-                corr = correlate_scan(con, sid)
+                corr = correlate_scan(con, sid, min_dormant_scans=args.min_dormant_scans)
                 risk = assess_risks(con, sid, crqc_horizon_year=args.crqc_horizon_year)
                 print(json.dumps({"scan_id": sid, "correlation": corr, "risk": risk}))
                 return 0
@@ -150,12 +172,11 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "diff":
                 base_sid = resolve_scan_id(con, args.base)
                 new_sid = resolve_scan_id(con, args.new)
-                d = diff_scans(con, base_sid, new_sid)
+                d = diff_scans(con, base_sid, new_sid, redactor=redactor)
                 _write_output(args.output, json.dumps(d, indent=2) + "\n")
                 return 0
             if args.command == "export":
                 sid = resolve_scan_id(con, args.scan_id)
-                redactor = Redactor(args.redact_key) if args.redact else None
                 doc = export_cyclonedx(con, sid, spec_version=args.spec_version, redactor=redactor)
                 _write_output(args.output, json.dumps(doc, indent=2) + "\n")
                 return 0
@@ -166,7 +187,6 @@ def main(argv: list[str] | None = None) -> int:
                     if args.base_scan_id is not None
                     else None
                 )
-                redactor = Redactor(args.redact_key) if args.redact else None
                 payload = build_report_payload(con, sid, base_scan_id=base_sid, redactor=redactor)
                 if args.format == "md":
                     _write_output(args.output, render_markdown(payload))
@@ -235,15 +255,10 @@ def main(argv: list[str] | None = None) -> int:
                           AND (
                               pqc_readiness = 'BLOCKED_MIDDLEBOX'
                               OR downgrade_detected = TRUE
-                              OR middlebox_verdict IN (
-                                  'middlebox_mtu_intolerance',
-                                  'pqc_codepoint_intolerance',
-                                  'downgrade_detected',
-                                  'pqc_rejected_tls_alert'
-                              )
+                              OR middlebox_verdict IN (SELECT UNNEST(?))
                           )
                         """,
-                        [sid],
+                        [sid, sorted(BLOCKING_MIDDLEBOX_VERDICTS)],
                     ).fetchone()[0]
                     violated = cnt > 0
                 elif args.fail_on == "SHADOW_CRYPTO":

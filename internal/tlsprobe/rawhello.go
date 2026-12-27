@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/netip"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/NullEgress/PQCMap/internal/tlswire"
+	"github.com/NullEgress/PQCMap/internal/wireguard"
 )
 
 // ControlResult captures the outcome of an RFC 7685 padded classical TLS 1.3 ClientHello probe.
@@ -30,7 +32,99 @@ const (
 	maxControlHelloSize = 8192
 	// RFC 8446 §5.1 TLSPlaintext record fragment maximum is 2^14 bytes.
 	maxTLSRecordBody = 16384
+	tlsMaxReadBytes  = 1024 * 1024
+	tlsMaxWriteBytes = 128 * 1024
 )
+
+type rawDialConfig struct {
+	dialer          *net.Dialer
+	addr            string
+	dialFn          func(ctx context.Context) (net.Conn, error)
+	nextProtos      []string
+	classifyDialErr func(error) (status string, skipPass2 bool)
+}
+
+func effectiveTLSNextProtos(nextProtos []string) []string {
+	if nextProtos == nil {
+		return []string{"h2", "http/1.1"}
+	}
+	if len(nextProtos) == 0 {
+		return nil
+	}
+	out := make([]string, len(nextProtos))
+	copy(out, nextProtos)
+	return out
+}
+
+func dialRawConn(dctx context.Context, cfg rawDialConfig) (*wireguard.BoundedConn, string, error) {
+	var (
+		rawConn net.Conn
+		err     error
+	)
+	if cfg.dialFn != nil {
+		rawConn, err = cfg.dialFn(dctx)
+	} else {
+		d := cfg.dialer
+		if d == nil {
+			d = &net.Dialer{}
+		}
+		rawConn, err = d.DialContext(dctx, "tcp", cfg.addr)
+	}
+	if err != nil {
+		if wireguard.IsWireLimitErr(err) {
+			return nil, "", err
+		}
+		return nil, "", &dialError{err: err}
+	}
+	if rawConn == nil {
+		return nil, "", &dialError{err: errors.New("dial function returned nil connection")}
+	}
+	ip := ""
+	if ra := rawConn.RemoteAddr(); ra != nil {
+		if h, _, serr := net.SplitHostPort(ra.String()); serr == nil {
+			ip = h
+		}
+	}
+	return wireguard.NewBoundedConn(rawConn, tlsMaxReadBytes, tlsMaxWriteBytes), ip, nil
+}
+
+func normalizeTLSWireLimitErr(err error, bc *wireguard.BoundedConn) error {
+	if err == nil {
+		return nil
+	}
+	if wireguard.IsWireLimitErr(err) {
+		return err
+	}
+	if bc != nil && bc.BytesRead() > tlsMaxReadBytes {
+		return wireguard.ErrReadLimitExceeded
+	}
+	if bc != nil && bc.BytesWritten() > tlsMaxWriteBytes {
+		return wireguard.ErrWriteLimitExceeded
+	}
+	return err
+}
+
+func appendALPNExt(exts []byte, nextProtos []string) ([]byte, error) {
+	protos := effectiveTLSNextProtos(nextProtos)
+	if len(protos) == 0 {
+		return exts, nil
+	}
+	var list []byte
+	for _, p := range protos {
+		if len(p) == 0 || len(p) > 255 {
+			return nil, fmt.Errorf("invalid ALPN protocol length (%d)", len(p))
+		}
+		list = append(list, byte(len(p)))
+		list = append(list, p...)
+	}
+	if len(list) > 65535 {
+		return nil, errors.New("ALPN extension exceeds 65535 bytes")
+	}
+	payload := make([]byte, 2+len(list))
+	binary.BigEndian.PutUint16(payload[0:2], uint16(len(list)))
+	copy(payload[2:], list)
+	return appendExt(exts, 0x0010, payload), nil
+}
 
 // BuildPaddedClientHello builds a valid RFC 8446 TLS 1.3 ClientHello using a real ephemeral
 // X25519 key share and RFC 7685 padding (ext 0x0015) matching Pass-2 ALPN/TLS 1.2 suites
@@ -39,8 +133,17 @@ func BuildPaddedClientHello(sni string, targetSize int) ([]byte, error) {
 	if targetSize < minControlHelloSize {
 		targetSize = minControlHelloSize
 	}
-	if targetSize > maxControlHelloSize {
-		targetSize = maxControlHelloSize
+	return buildClassicalClientHello(sni, targetSize, nil)
+}
+
+func buildClassicalClientHello(sni string, targetSize int, nextProtos []string) ([]byte, error) {
+	if targetSize > 0 {
+		if targetSize < minControlHelloSize {
+			targetSize = minControlHelloSize
+		}
+		if targetSize > maxControlHelloSize {
+			targetSize = maxControlHelloSize
+		}
 	}
 
 	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
@@ -76,13 +179,11 @@ func BuildPaddedClientHello(sni string, targetSize int) ([]byte, error) {
 	// ec_point_formats (0x000b): uncompressed.
 	exts = appendExt(exts, 0x000b, []byte{0x01, 0x00})
 
-	// application_layer_protocol_negotiation (0x0010): mirror Pass-2 h2/http/1.1.
-	// Protocol list bytes: 1+2 ("h2") + 1+8 ("http/1.1") = 12 (0x000c).
-	exts = appendExt(exts, 0x0010, []byte{
-		0x00, 0x0c,
-		0x02, 'h', '2',
-		0x08, 'h', 't', 't', 'p', '/', '1', '.', '1',
-	})
+	// application_layer_protocol_negotiation (0x0010): mirror Pass-2 ALPN or omit when empty.
+	exts, err = appendALPNExt(exts, nextProtos)
+	if err != nil {
+		return nil, err
+	}
 
 	// signature_algorithms (0x000d): classical only.
 	exts = appendExt(exts, 0x000d, []byte{
@@ -124,7 +225,7 @@ func BuildPaddedClientHello(sni string, targetSize int) ([]byte, error) {
 	}
 	baseBodyLen := 2 + len(randomBytes) + 1 + len(sessionID) + len(cipherSuites) + 2 + 2 + len(exts)
 	baseWireLen := 5 + 4 + baseBodyLen
-	if baseWireLen+4 < targetSize {
+	if targetSize > 0 && baseWireLen+4 < targetSize {
 		padLen := targetSize - baseWireLen - 4
 		exts = appendExt(exts, 0x0015, make([]byte, padLen))
 	}
@@ -167,6 +268,10 @@ func BuildPaddedClientHello(sni string, targetSize int) ([]byte, error) {
 // and an ephemeral X25519 key share to probe server AES-256-GCM support without altering
 // Pass-2 server-preference enforcement semantics.
 func BuildAES256ClientHello(sni string) ([]byte, error) {
+	return buildAES256ClientHelloWithALPN(sni, nil)
+}
+
+func buildAES256ClientHelloWithALPN(sni string, nextProtos []string) ([]byte, error) {
 	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("generating ephemeral X25519 key: %w", err)
@@ -202,12 +307,11 @@ func BuildAES256ClientHello(sni string) ([]byte, error) {
 		0x00, 0x19, // secp521r1
 	})
 
-	// application_layer_protocol_negotiation (0x0010): mirror Pass-2 h2/http/1.1.
-	exts = appendExt(exts, 0x0010, []byte{
-		0x00, 0x0c,
-		0x02, 'h', '2',
-		0x08, 'h', 't', 't', 'p', '/', '1', '.', '1',
-	})
+	// application_layer_protocol_negotiation (0x0010): mirror Pass-2 ALPN or omit when empty.
+	exts, err = appendALPNExt(exts, nextProtos)
+	if err != nil {
+		return nil, err
+	}
 
 	// signature_algorithms (0x000d): include ML-DSA-87/65/44 and standard classical schemes
 	// so servers with ML-DSA or classical certificates accept the ClientHello.
@@ -280,43 +384,54 @@ func ProbeAES256Capability(ctx context.Context, dialer *net.Dialer, addr, sni st
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	if dialer == nil {
-		dialer = &net.Dialer{}
-	}
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
-	hello, err := BuildAES256ClientHello(sni)
+	dctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return probeAES256CapabilityWithConfig(dctx, ctx, rawDialConfig{dialer: dialer, addr: addr}, sni)
+}
+
+func probeAES256CapabilityWithConfig(dctx, parentCtx context.Context, dialCfg rawDialConfig, sni string) (bool, error) {
+	if err := parentCtx.Err(); err != nil {
+		return false, err
+	}
+	hello, err := buildAES256ClientHelloWithALPN(sni, dialCfg.nextProtos)
 	if err != nil {
 		return false, err
 	}
 
-	dctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	conn, err := dialer.DialContext(dctx, "tcp", addr)
+	bc, _, err := dialRawConn(dctx, dialCfg)
 	if err != nil {
-		return false, &dialError{err: err}
+		return false, err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	stop := context.AfterFunc(dctx, func() { _ = bc.Close() })
 	defer func() {
 		stop()
-		_ = conn.Close()
+		_ = bc.Close()
 	}()
 
 	if dl, ok := dctx.Deadline(); ok {
-		_ = conn.SetDeadline(dl)
+		_ = bc.SetDeadline(dl)
 	}
-	if _, err := conn.Write(hello); err != nil {
-		if ctx.Err() == nil && errors.Is(dctx.Err(), context.DeadlineExceeded) {
+	if _, err := bc.Write(hello); err != nil {
+		err = normalizeTLSWireLimitErr(err, bc)
+		if wireguard.IsWireLimitErr(err) {
+			return false, err
+		}
+		if parentCtx.Err() == nil && errors.Is(dctx.Err(), context.DeadlineExceeded) {
 			return false, context.DeadlineExceeded
 		}
 		return false, err
 	}
 
 	var hdr [5]byte
-	if _, err := io.ReadFull(conn, hdr[:]); err != nil {
-		if ctx.Err() == nil && errors.Is(dctx.Err(), context.DeadlineExceeded) {
+	if _, err := io.ReadFull(bc, hdr[:]); err != nil {
+		err = normalizeTLSWireLimitErr(err, bc)
+		if wireguard.IsWireLimitErr(err) {
+			return false, err
+		}
+		if parentCtx.Err() == nil && errors.Is(dctx.Err(), context.DeadlineExceeded) {
 			return false, context.DeadlineExceeded
 		}
 		return false, err
@@ -329,8 +444,12 @@ func ProbeAES256Capability(ctx context.Context, dialer *net.Dialer, addr, sni st
 		return false, fmt.Errorf("invalid TLS record length %d", recLen)
 	}
 	payload := make([]byte, recLen)
-	if _, err := io.ReadFull(conn, payload); err != nil {
-		if ctx.Err() == nil && errors.Is(dctx.Err(), context.DeadlineExceeded) {
+	if _, err := io.ReadFull(bc, payload); err != nil {
+		err = normalizeTLSWireLimitErr(err, bc)
+		if wireguard.IsWireLimitErr(err) {
+			return false, err
+		}
+		if parentCtx.Err() == nil && errors.Is(dctx.Err(), context.DeadlineExceeded) {
 			return false, context.DeadlineExceeded
 		}
 		return false, err
@@ -343,9 +462,12 @@ func ProbeAES256Capability(ctx context.Context, dialer *net.Dialer, addr, sni st
 		}
 		return false, nil
 	case 0x16: // Handshake (ServerHello or HelloRetryRequest; both have HandshakeType 0x02)
-		cipherSuite, tls13, perr := parseServerHelloCipher(payload)
+		cipherSuite, tls13, complete, perr := tlswire.ParseServerHelloCipher(payload)
 		if perr != nil {
 			return false, perr
+		}
+		if !complete {
+			return false, fmt.Errorf("truncated TLS ServerHello record (%d bytes)", len(payload))
 		}
 		return tls13 && cipherSuite == 0x1302, nil
 	default:
@@ -353,104 +475,88 @@ func ProbeAES256Capability(ctx context.Context, dialer *net.Dialer, addr, sni st
 	}
 }
 
-func parseServerHelloCipher(payload []byte) (uint16, bool, error) {
-	if len(payload) < 4 {
-		return 0, false, fmt.Errorf("truncated TLS handshake record (%d bytes)", len(payload))
-	}
-	if payload[0] != 0x02 {
-		return 0, false, fmt.Errorf("unexpected handshake message type 0x%02x", payload[0])
-	}
-	hsLen := int(payload[1])<<16 | int(payload[2])<<8 | int(payload[3])
-	if hsLen < 38 || 4+hsLen > len(payload) {
-		return 0, false, fmt.Errorf("invalid ServerHello length %d (record=%d)", hsLen, len(payload))
-	}
-	msg := payload[4 : 4+hsLen]
-	// legacy_version (2) + random (32) + session_id_len (1)
-	sidLen := int(msg[34])
-	if sidLen > 32 || 35+sidLen+3 > len(msg) {
-		return 0, false, fmt.Errorf("invalid ServerHello session_id length %d", sidLen)
-	}
-	cipherSuite := binary.BigEndian.Uint16(msg[35+sidLen : 37+sidLen])
-	// Check supported_versions (0x002b) extension for TLS 1.3 (0x0304).
-	extOff := 38 + sidLen
-	if extOff == len(msg) {
-		// No extensions => TLS 1.2 ServerHello.
-		return cipherSuite, false, nil
-	}
-	if extOff+2 > len(msg) {
-		return 0, false, errors.New("truncated ServerHello extensions length")
-	}
-	extTotal := int(binary.BigEndian.Uint16(msg[extOff : extOff+2]))
-	extOff += 2
-	if extOff+extTotal > len(msg) {
-		return 0, false, errors.New("ServerHello extensions overflow message")
-	}
-	end := extOff + extTotal
-	for extOff+4 <= end {
-		extType := binary.BigEndian.Uint16(msg[extOff : extOff+2])
-		extLen := int(binary.BigEndian.Uint16(msg[extOff+2 : extOff+4]))
-		extOff += 4
-		if extOff+extLen > end {
-			return 0, false, errors.New("truncated ServerHello extension")
-		}
-		if extType == 0x002b && extLen == 2 {
-			ver := binary.BigEndian.Uint16(msg[extOff : extOff+2])
-			return cipherSuite, ver == 0x0304, nil
-		}
-		extOff += extLen
-	}
-	return cipherSuite, false, nil
-}
-
 // RunControlProbe sends the RFC 7685 padded classical ClientHello and classifies the response.
 func RunControlProbe(ctx context.Context, dialer *net.Dialer, addr, sni string, targetSize int, timeout time.Duration) ControlResult {
-	res := ControlResult{Executed: true}
 	if err := ctx.Err(); err != nil {
+		return ControlResult{Executed: true, Status: "canceled", Error: err.Error()}
+	}
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	dctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return runControlProbeWithConfig(dctx, ctx, rawDialConfig{dialer: dialer, addr: addr}, sni, targetSize)
+}
+
+func runControlProbeWithConfig(dctx, parentCtx context.Context, dialCfg rawDialConfig, sni string, targetSize int) ControlResult {
+	if targetSize < minControlHelloSize {
+		targetSize = minControlHelloSize
+	}
+	hello, err := buildClassicalClientHello(sni, targetSize, dialCfg.nextProtos)
+	if err != nil {
+		return ControlResult{Executed: true, Status: "error", Error: err.Error()}
+	}
+	return runRawClientHelloProbe(dctx, parentCtx, dialCfg, hello)
+}
+
+func runUnpaddedSanityProbe(dctx, parentCtx context.Context, dialCfg rawDialConfig, sni string) ControlResult {
+	hello, err := buildClassicalClientHello(sni, 0, dialCfg.nextProtos)
+	if err != nil {
+		return ControlResult{Executed: true, Status: "error", Error: err.Error()}
+	}
+	return runRawClientHelloProbe(dctx, parentCtx, dialCfg, hello)
+}
+
+func runRawClientHelloProbe(dctx, parentCtx context.Context, dialCfg rawDialConfig, hello []byte) ControlResult {
+	res := ControlResult{Executed: true, PaddedBytes: len(hello)}
+	if err := parentCtx.Err(); err != nil {
 		res.Status = "canceled"
 		res.Error = err.Error()
 		return res
 	}
-	hello, err := BuildPaddedClientHello(sni, targetSize)
-	if err != nil {
-		res.Status = "error"
-		res.Error = err.Error()
-		return res
-	}
-	res.PaddedBytes = len(hello)
 
 	start := time.Now()
-	dctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	conn, err := dialer.DialContext(dctx, "tcp", addr)
+	bc, _, err := dialRawConn(dctx, dialCfg)
 	if err != nil {
 		res.DurationMS = time.Since(start).Milliseconds()
-		if ctx.Err() != nil {
-			res.Status = "canceled"
-		} else {
-			res.Status = classifyDialErr(err)
+		if wireguard.IsWireLimitErr(err) {
+			res.Status = "wire_limit_exceeded"
+		} else if dialCfg.classifyDialErr != nil {
+			if custom, _ := dialCfg.classifyDialErr(err); custom != "" {
+				res.Status = custom
+			}
+		}
+		if res.Status == "" {
+			if parentCtx.Err() != nil {
+				res.Status = "canceled"
+			} else {
+				res.Status = classifyDialErr(err)
+			}
 		}
 		res.Error = err.Error()
 		return res
 	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	stop := context.AfterFunc(dctx, func() { _ = bc.Close() })
 	defer func() {
 		stop()
-		_ = conn.Close()
+		_ = bc.Close()
 	}()
 
 	if dl, ok := dctx.Deadline(); ok {
-		_ = conn.SetDeadline(dl)
+		_ = bc.SetDeadline(dl)
 	}
-	nWritten, err := conn.Write(hello)
+	nWritten, err := bc.Write(hello)
 	if err != nil {
+		err = normalizeTLSWireLimitErr(err, bc)
 		res.DurationMS = time.Since(start).Milliseconds()
-		if ctx.Err() != nil {
+		if wireguard.IsWireLimitErr(err) {
+			res.Status = "wire_limit_exceeded"
+		} else if parentCtx.Err() != nil {
 			res.Status = "canceled"
-		} else if nWritten == 0 {
-			res.Status = classifyDialErr(err)
 		} else if errors.Is(dctx.Err(), context.DeadlineExceeded) {
 			res.Status = "timeout"
+		} else if nWritten == 0 {
+			res.Status = classifyDialErr(err)
 		} else {
 			res.Status = classifyNetErr(err)
 		}
@@ -459,9 +565,12 @@ func RunControlProbe(ctx context.Context, dialer *net.Dialer, addr, sni string, 
 	}
 
 	var hdr [5]byte
-	if _, err := io.ReadFull(conn, hdr[:]); err != nil {
+	if _, err := io.ReadFull(bc, hdr[:]); err != nil {
+		err = normalizeTLSWireLimitErr(err, bc)
 		res.DurationMS = time.Since(start).Milliseconds()
-		if ctx.Err() != nil {
+		if wireguard.IsWireLimitErr(err) {
+			res.Status = "wire_limit_exceeded"
+		} else if parentCtx.Err() != nil {
 			res.Status = "canceled"
 		} else if errors.Is(dctx.Err(), context.DeadlineExceeded) {
 			res.Status = "timeout"
@@ -485,9 +594,12 @@ func RunControlProbe(ctx context.Context, dialer *net.Dialer, addr, sni string, 
 		return res
 	}
 	payload := make([]byte, recLen)
-	if _, err := io.ReadFull(conn, payload); err != nil {
+	if _, err := io.ReadFull(bc, payload); err != nil {
+		err = normalizeTLSWireLimitErr(err, bc)
 		res.DurationMS = time.Since(start).Milliseconds()
-		if ctx.Err() != nil {
+		if wireguard.IsWireLimitErr(err) {
+			res.Status = "wire_limit_exceeded"
+		} else if parentCtx.Err() != nil {
 			res.Status = "canceled"
 		} else if errors.Is(dctx.Err(), context.DeadlineExceeded) {
 			res.Status = "timeout"
@@ -533,7 +645,7 @@ func RunControlProbe(ctx context.Context, dialer *net.Dialer, addr, sni string, 
 func appendSNIExt(exts []byte, sni string) ([]byte, error) {
 	cleanSNI := strings.TrimSuffix(strings.TrimSpace(sni), ".")
 	// RFC 6066 §3: omit SNI for IP literals and forbid control chars / trailing dot.
-	if cleanSNI == "" || isIPLiteral(cleanSNI) {
+	if cleanSNI == "" || tlswire.IsIPLiteral(cleanSNI) {
 		return exts, nil
 	}
 	for i := 0; i < len(cleanSNI); i++ {
@@ -563,12 +675,6 @@ func appendExt(dst []byte, extType uint16, payload []byte) []byte {
 	binary.BigEndian.PutUint16(hdr[2:4], uint16(len(payload)))
 	dst = append(dst, hdr[:]...)
 	return append(dst, payload...)
-}
-
-func isIPLiteral(host string) bool {
-	h := strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
-	_, err := netip.ParseAddr(h)
-	return err == nil
 }
 
 type dialError struct {

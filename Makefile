@@ -1,8 +1,9 @@
-VERSION ?= 0.1.0
+VERSION ?= 0.2.0
 GO ?= go
 GOTOOLCHAIN ?= auto
 LDFLAGS := -s -w -X "main.version=$(VERSION)"
 DIST_DIR := dist
+PYTHON ?= .venv/bin/python
 PYTEST := .venv/bin/pytest
 RUFF := .venv/bin/ruff
 
@@ -36,7 +37,7 @@ vet:
 lint: vet
 	$(RUFF) check analyzer scripts/check_release_drift.py
 	shellcheck -s bash scripts/run-pqcmap-lab.sh lab/configs/mldsa-ca/init-mldsa-ca.sh lab/configs/reverse-proxy/pmtu-check.sh docs/demo/demo-env.sh
-	python3 scripts/check_release_drift.py
+	$(PYTHON) scripts/check_release_drift.py
 
 lab-telemetry:
 	./scripts/run-pqcmap-lab.sh telemetry

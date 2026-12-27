@@ -11,13 +11,16 @@ on:
       - main
     paths:
       - ".github/workflows/**"
+      - "packaging/**"
       - "scripts/check_release_drift.py"
       - "Makefile"
       - "go.mod"
       - "go.sum"
       - "analyzer/pyproject.toml"
+      - "analyzer/src/pqcmap_cbom/**"
       - "CHANGELOG.md"
-      - "cmd/pqcmap/main.go"
+      - "cmd/**"
+      - "internal/**"
 
 permissions: {}
 
@@ -49,21 +52,26 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: packaging/requirements-*.txt
 
       - name: Run zero-drift gate, vet & linters
         id: ver
         shell: bash
         run: |
           set -euo pipefail
-          python3 scripts/check_release_drift.py
+          python3 -m venv .venv-lint
+          .venv-lint/bin/pip install --no-cache-dir --require-hashes --only-binary=:all: \
+            -r packaging/requirements-runtime.txt \
+            -r packaging/requirements-ci.txt
+          .venv-lint/bin/pip check
+          .venv-lint/bin/python scripts/check_release_drift.py
           go vet ./...
           GOOS=windows GOARCH=amd64 go vet ./...
           GOOS=darwin GOARCH=arm64 go vet ./...
           go mod tidy -diff
-          python3 -m venv .venv-lint
-          .venv-lint/bin/pip install --no-cache-dir ruff
-          .venv-lint/bin/ruff check analyzer
-          shellcheck -s bash scripts/run-pqcmap-lab.sh lab/configs/mldsa-ca/init-mldsa-ca.sh lab/configs/reverse-proxy/pmtu-check.sh
+          .venv-lint/bin/ruff check analyzer scripts/check_release_drift.py
+          shellcheck -s bash scripts/run-pqcmap-lab.sh lab/configs/mldsa-ca/init-mldsa-ca.sh lab/configs/reverse-proxy/pmtu-check.sh docs/demo/demo-env.sh
           VERSION="$(awk -F'[?= ]+' '/^VERSION/{print $2; exit}' Makefile)"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
@@ -122,14 +130,19 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
-          cache-dependency-path: analyzer/pyproject.toml
+          cache-dependency-path: packaging/requirements-*.txt
 
       - name: Run pytest suite
         shell: bash
         run: |
           set -euo pipefail
           python -m venv .venv
-          .venv/bin/pip install --no-cache-dir -e './analyzer[ast,dev]'
+          .venv/bin/pip install --no-cache-dir --require-hashes --only-binary=:all: \
+            -r packaging/requirements-build.txt \
+            -r packaging/requirements-runtime.txt \
+            -r packaging/requirements-ast.txt \
+            -r packaging/requirements-ci.txt
+          .venv/bin/pip install --no-cache-dir --no-deps --no-build-isolation -e ./analyzer
           .venv/bin/pip check
           .venv/bin/pytest -v -W error::DeprecationWarning analyzer/tests
 
@@ -155,6 +168,8 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: packaging/requirements-*.txt
 
       - name: Build static Go archives & Python wheel/sdist
         shell: bash
@@ -180,8 +195,10 @@ jobs:
           rm -rf "$stage"
 
           python3 -m venv .venv-build
-          .venv-build/bin/pip install --no-cache-dir build
-          .venv-build/bin/python -m build --outdir release-bundle analyzer
+          .venv-build/bin/pip install --no-cache-dir --require-hashes --only-binary=:all: \
+            -r packaging/requirements-build.txt
+          .venv-build/bin/pip check
+          .venv-build/bin/python -m build --no-isolation --outdir release-bundle analyzer
 
       - name: Generate CycloneDX SBOM
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
@@ -206,18 +223,35 @@ jobs:
           (cd release-bundle && LC_ALL=C sha256sum pqcmap-* pqcmap_cbom-* > SHA256SUMS)
           (cd release-bundle && sha256sum -c SHA256SUMS)
 
-          GNUPGHOME="$(mktemp -d)"
-          chmod 0700 "$GNUPGHOME"
+          GPG_WORK="$(mktemp -d)"
+          chmod 0700 "$GPG_WORK"
+          trap 'rm -rf "$GPG_WORK"' EXIT
+          GNUPGHOME_GEN="$GPG_WORK/gnupg-gen"
+          GNUPGHOME="$GPG_WORK/gnupg-use"
+          mkdir -p "$GNUPGHOME_GEN" "$GNUPGHOME"
+          chmod 0700 "$GNUPGHOME_GEN" "$GNUPGHOME"
           export GNUPGHOME
-          trap 'rm -rf "$GNUPGHOME"' EXIT
-          gpg --batch --passphrase '' --quick-generate-key "PQCMap Rehearsal Signer <rehearsal@example.invalid>" ed25519 sign 1d
-          gpg --batch --yes --armor --detach-sign --output release-bundle/SHA256SUMS.asc release-bundle/SHA256SUMS
+          printf 'allow-loopback-pinentry\n' > "$GNUPGHOME_GEN/gpg-agent.conf"
+          printf 'allow-loopback-pinentry\n' > "$GNUPGHOME/gpg-agent.conf"
+          chmod 0600 "$GNUPGHOME_GEN/gpg-agent.conf" "$GNUPGHOME/gpg-agent.conf"
+
+          EPHEM_PASS="ephem-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          printf '%s\n' "$EPHEM_PASS" | GNUPGHOME="$GNUPGHOME_GEN" gpg --batch \
+            --pinentry-mode loopback --passphrase-fd 0 \
+            --quick-generate-key "PQCMap Rehearsal Signer <rehearsal@example.invalid>" ed25519 sign 1d
+          EXPORTED_KEY="$(printf '%s\n' "$EPHEM_PASS" | GNUPGHOME="$GNUPGHOME_GEN" gpg --batch \
+            --pinentry-mode loopback --passphrase-fd 0 \
+            --armor --export-secret-keys "rehearsal@example.invalid")"
+          printf '%s\n' "$EPHEM_PASS" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 \
+            --import <(printf '%s' "$EXPORTED_KEY")
+          printf '%s\n' "$EPHEM_PASS" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
+            --armor --detach-sign --output release-bundle/SHA256SUMS.asc release-bundle/SHA256SUMS
           gpg --verify release-bundle/SHA256SUMS.asc release-bundle/SHA256SUMS
 
           # Verify tamper detection fails closed
-          cp release-bundle/SHA256SUMS "$GNUPGHOME/tampered"
-          echo "0000000000000000000000000000000000000000000000000000000000000000  fake" >> "$GNUPGHOME/tampered"
-          if gpg --verify release-bundle/SHA256SUMS.asc "$GNUPGHOME/tampered" 2>/dev/null; then
+          cp release-bundle/SHA256SUMS "$GPG_WORK/tampered"
+          echo "0000000000000000000000000000000000000000000000000000000000000000  fake" >> "$GPG_WORK/tampered"
+          if gpg --verify release-bundle/SHA256SUMS.asc "$GPG_WORK/tampered" 2>/dev/null; then
             echo "ERROR: tampered SHA256SUMS unexpectedly verified" >&2
             exit 1
           fi
@@ -250,6 +284,12 @@ jobs:
             archive_suffix: windows-amd64.zip
             bin_name: pqcmap.exe
     steps:
+      - name: Checkout packaging lockfiles
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: packaging
+
       - name: Download rehearsal bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -257,47 +297,79 @@ jobs:
           path: bundle
 
       - name: Setup Python 3.12
+        id: setup-python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: packaging/requirements-*.txt
 
       - name: Verify checksum, native binary & wheel install
         shell: bash
         env:
+          PY_BIN: ${{ steps.setup-python.outputs.python-path }}
           VERSION: ${{ needs.validation-gate.outputs.version }}
           ARCHIVE_SUFFIX: ${{ matrix.archive_suffix }}
           BIN_NAME: ${{ matrix.bin_name }}
         run: |
           set -euo pipefail
           ARCHIVE="pqcmap-${VERSION}-${ARCHIVE_SUFFIX}"
-          python3 - <<'PY'
+          "$PY_BIN" - <<'PY'
           import hashlib, os, pathlib
+
           bundle = pathlib.Path("bundle")
-          target = f"pqcmap-{os.environ['VERSION']}-{os.environ['ARCHIVE_SUFFIX']}"
+          version = os.environ["VERSION"]
+          base_version = version.split("-", 1)[0]
+          target = f"pqcmap-{version}-{os.environ['ARCHIVE_SUFFIX']}"
+          whl_name = f"pqcmap_cbom-{base_version}-py3-none-any.whl"
           expected = {}
           for line in (bundle / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+              if not line.strip():
+                  continue
               digest, name = line.split(None, 1)
-              expected[name.strip()] = digest.strip()
-          actual = hashlib.sha256((bundle / target).read_bytes()).hexdigest()
-          if expected.get(target) != actual:
-              raise SystemExit(f"checksum mismatch for {target}: expected {expected.get(target)}, got {actual}")
-          print(f"CHECKSUM_VERIFIED: {target} ({actual[:16]}...)")
+              expected[name.strip().lstrip("*")] = digest.strip()
+
+          for artifact in (target, whl_name):
+              artifact_path = bundle / artifact
+              if not artifact_path.is_file():
+                  raise SystemExit(
+                      f"missing expected artifact {artifact}"
+                  )
+              actual = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
+              if expected.get(artifact) != actual:
+                  raise SystemExit(
+                      f"checksum mismatch for {artifact}: expected {expected.get(artifact)}, got {actual}"
+                  )
+              print(f"CHECKSUM_VERIFIED: {artifact} ({actual[:16]}...)")
+
+          whl_sha = expected[whl_name]
+          pathlib.Path("wheel.req").write_text(
+              f"pqcmap-cbom=={base_version} --hash=sha256:{whl_sha}\n",
+              encoding="utf-8",
+          )
           PY
 
           mkdir -p extracted
           if [[ "$ARCHIVE" == *.tar.gz ]]; then
             tar -xzf "bundle/$ARCHIVE" -C extracted
           else
-            python3 -m zipfile -e "bundle/$ARCHIVE" extracted
+            "$PY_BIN" -m zipfile -e "bundle/$ARCHIVE" extracted
           fi
           "./extracted/$BIN_NAME" version | grep -q "pqcmap $VERSION"
-          "./extracted/$BIN_NAME" scan --help >/dev/null 2>&1 || true
+          "./extracted/$BIN_NAME" help >/dev/null
 
-          python3 -m venv .venv-smoke
+          "$PY_BIN" -m venv .venv-smoke
           if [ -x .venv-smoke/bin/pip ]; then
-            .venv-smoke/bin/pip install --no-cache-dir bundle/pqcmap_cbom-*.whl
-            .venv-smoke/bin/pqcmap-cbom --help >/dev/null
+            VENV_PIP=".venv-smoke/bin/pip"
+            VENV_CBOM=".venv-smoke/bin/pqcmap-cbom"
           else
-            .venv-smoke/Scripts/pip install --no-cache-dir bundle/pqcmap_cbom-*.whl
-            .venv-smoke/Scripts/pqcmap-cbom --help >/dev/null
+            VENV_PIP=".venv-smoke/Scripts/pip"
+            VENV_CBOM=".venv-smoke/Scripts/pqcmap-cbom"
           fi
+          "$VENV_PIP" install --no-cache-dir --require-hashes --only-binary=:all: \
+            -r packaging/requirements-runtime.txt
+          "$VENV_PIP" install --no-cache-dir --no-index --find-links bundle --no-deps --require-hashes \
+            -r wheel.req
+          "$VENV_PIP" check
+          "$VENV_CBOM" --help >/dev/null
+          rm -f wheel.req

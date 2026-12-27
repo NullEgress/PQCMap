@@ -4,8 +4,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/shade/pqcmap/internal/detect"
-	"github.com/shade/pqcmap/internal/schema"
+	"github.com/NullEgress/PQCMap/internal/schema"
+	"github.com/NullEgress/PQCMap/internal/x509diag"
 )
 
 // KEX grade constants.
@@ -41,20 +41,20 @@ const (
 // Evaluate computes independent KEX, leaf-auth, chain-auth, overall readiness, and CNSA 2.0 gaps.
 // Invariant: g.CNSA2Compliant == (g.PQCReadiness == ReadinessCNSA20).
 func Evaluate(rec *schema.ScanRecord) schema.GradingResult {
-	switch rec.Target.Protocol {
-	case detect.ProtocolTLS:
+	proto := strings.ToLower(strings.TrimSpace(rec.Target.Protocol))
+	if schema.IsTLSBearingProtocol(proto) {
 		return evaluateTLS(rec)
-	case detect.ProtocolSSH:
+	}
+	if proto == schema.ProtocolSSH {
 		return evaluateSSH(rec)
-	default:
-		return schema.GradingResult{
-			KEXGrade:        KEXUnknown,
-			AuthGrade:       AuthUnknown,
-			ChainAuthGrade:  AuthUnknown,
-			PQCReadiness:    ReadinessError,
-			MiddleboxStatus: "none",
-			Notes:           []string{"unsupported protocol for grading"},
-		}
+	}
+	return schema.GradingResult{
+		KEXGrade:        KEXUnknown,
+		AuthGrade:       AuthUnknown,
+		ChainAuthGrade:  AuthUnknown,
+		PQCReadiness:    ReadinessError,
+		MiddleboxStatus: "none",
+		Notes:           []string{"unsupported protocol for grading"},
 	}
 }
 
@@ -68,10 +68,23 @@ func evaluateTLS(rec *schema.ScanRecord) schema.GradingResult {
 	}
 
 	if rec.Pass1Classical.Status != "ok" || rec.Pass1Classical.TLS == nil {
-		if rec.Pass2PQC != nil && isMiddleboxBlocked(rec.Pass2PQC.MiddleboxVerdict, rec.Pass2PQC) {
+		switch rec.Pass1Classical.Status {
+		case "wire_limit_exceeded":
+			g.Notes = append(g.Notes, "pass 1 TLS probe aborted: peer exceeded defensive wire byte limit (wire_limit_exceeded)")
+			return g
+		case "starttls_unsupported":
+			g.Notes = append(g.Notes, "endpoint does not advertise STARTTLS support (starttls_unsupported)")
+			return g
+		case "starttls_protocol_error":
+			g.Notes = append(g.Notes, "STARTTLS pre-upgrade negotiation failed (starttls_protocol_error)")
+			return g
+		}
+		if rec.Pass2PQC != nil && rec.Pass2PQC.Status != "wire_limit_exceeded" {
 			g.MiddleboxStatus = resolveMiddleboxStatus(rec.Pass2PQC)
-			g.PQCReadiness = ReadinessBlockedMB
-			g.CNSA2Gaps = append(g.CNSA2Gaps, "middlebox interference detected ("+g.MiddleboxStatus+")")
+			if isMiddleboxBlocked(g.MiddleboxStatus, rec.Pass2PQC) {
+				g.PQCReadiness = ReadinessBlockedMB
+				g.CNSA2Gaps = append(g.CNSA2Gaps, "middlebox interference detected ("+g.MiddleboxStatus+")")
+			}
 		}
 		g.Notes = append(g.Notes, "pass 1 classical TLS probe did not succeed")
 		return g
@@ -83,7 +96,11 @@ func evaluateTLS(rec *schema.ScanRecord) schema.GradingResult {
 	pass2OK := rec.Pass2PQC != nil && rec.Pass2PQC.Status == "ok" && !rec.Pass2PQC.DowngradeDetected
 
 	if rec.Pass2PQC != nil {
-		g.MiddleboxStatus = resolveMiddleboxStatus(rec.Pass2PQC)
+		if rec.Pass2PQC.Status == "wire_limit_exceeded" {
+			g.MiddleboxStatus = "none"
+		} else {
+			g.MiddleboxStatus = resolveMiddleboxStatus(rec.Pass2PQC)
+		}
 		if rec.Pass2PQC.Status == "ok" {
 			if rec.Pass2PQC.NegotiatedVersion != "" {
 				activeVersion = rec.Pass2PQC.NegotiatedVersion
@@ -111,7 +128,10 @@ func evaluateTLS(rec *schema.ScanRecord) schema.GradingResult {
 		}
 	}
 
-	mbBlocked := isMiddleboxBlocked(g.MiddleboxStatus, rec.Pass2PQC)
+	mbBlocked := false
+	if rec.Pass2PQC == nil || rec.Pass2PQC.Status != "wire_limit_exceeded" {
+		mbBlocked = isMiddleboxBlocked(g.MiddleboxStatus, rec.Pass2PQC)
+	}
 	var gaps []string
 	if activeVersion != "TLS 1.3" {
 		gaps = append(gaps, "requires TLS 1.3 (negotiated "+activeVersion+")")
@@ -141,6 +161,9 @@ func evaluateTLS(rec *schema.ScanRecord) schema.GradingResult {
 	} else if rec.Pass2PQC.Status != "ok" {
 		gaps = append(gaps, "pass 2 PQC probe did not complete cleanly ("+rec.Pass2PQC.Status+")")
 	}
+	if g.MiddleboxStatus == "stateful_ips_rate_limit" {
+		gaps = append(gaps, "pass 2 PQC probe rate-limited by stateful IPS (stateful_ips_rate_limit); CNSA 2.0 readiness cannot be verified")
+	}
 	if rec.Pass2PQC != nil && rec.Pass2PQC.DowngradeDetected {
 		gaps = append(gaps, "TLS version downgraded during PQC probe")
 	}
@@ -159,6 +182,8 @@ func evaluateTLS(rec *schema.ScanRecord) schema.GradingResult {
 		g.Notes = append(g.Notes, "pass 2 PQC probe not executed (--probe-pqc disabled)")
 	} else if rec.Pass2PQC.DowngradeDetected {
 		g.Notes = append(g.Notes, "TLS version downgraded during PQC probe")
+	} else if g.MiddleboxStatus == "stateful_ips_rate_limit" {
+		g.Notes = append(g.Notes, "pass 2 PQC probe rate-limited by stateful IPS; Pass-1 classical readiness preserved")
 	}
 	return g
 }
@@ -173,10 +198,16 @@ func evaluateSSH(rec *schema.ScanRecord) schema.GradingResult {
 	}
 
 	if rec.Pass1Classical.Status != "ok" || rec.Pass1Classical.SSH == nil {
-		if rec.Pass2PQC != nil && isMiddleboxBlocked(rec.Pass2PQC.MiddleboxVerdict, rec.Pass2PQC) {
+		if rec.Pass1Classical.Status == "wire_limit_exceeded" {
+			g.Notes = append(g.Notes, "pass 1 SSH probe aborted: peer exceeded defensive wire byte limit (wire_limit_exceeded)")
+			return g
+		}
+		if rec.Pass2PQC != nil && rec.Pass2PQC.Status != "wire_limit_exceeded" {
 			g.MiddleboxStatus = resolveMiddleboxStatus(rec.Pass2PQC)
-			g.PQCReadiness = ReadinessBlockedMB
-			g.CNSA2Gaps = append(g.CNSA2Gaps, "SSH middlebox interference detected ("+g.MiddleboxStatus+")")
+			if isMiddleboxBlocked(g.MiddleboxStatus, rec.Pass2PQC) {
+				g.PQCReadiness = ReadinessBlockedMB
+				g.CNSA2Gaps = append(g.CNSA2Gaps, "SSH middlebox interference detected ("+g.MiddleboxStatus+")")
+			}
 		}
 		g.Notes = append(g.Notes, "pass 1 SSH discovery did not succeed")
 		return g
@@ -185,7 +216,11 @@ func evaluateSSH(rec *schema.ScanRecord) schema.GradingResult {
 
 	activeKEX := info.NegotiatedKEX
 	if rec.Pass2PQC != nil {
-		g.MiddleboxStatus = resolveMiddleboxStatus(rec.Pass2PQC)
+		if rec.Pass2PQC.Status == "wire_limit_exceeded" {
+			g.MiddleboxStatus = "none"
+		} else {
+			g.MiddleboxStatus = resolveMiddleboxStatus(rec.Pass2PQC)
+		}
 		if rec.Pass2PQC.Status == "ok" && !rec.Pass2PQC.DowngradeDetected && rec.Pass2PQC.NegotiatedSSHKEX != "" {
 			activeKEX = rec.Pass2PQC.NegotiatedSSHKEX
 		}
@@ -201,7 +236,10 @@ func evaluateSSH(rec *schema.ScanRecord) schema.GradingResult {
 		g.ChainAuthGrade = weakerAuth(g.AuthGrade, AuthUnknown)
 	}
 
-	mbBlocked := isMiddleboxBlocked(g.MiddleboxStatus, rec.Pass2PQC)
+	mbBlocked := false
+	if rec.Pass2PQC == nil || rec.Pass2PQC.Status != "wire_limit_exceeded" {
+		mbBlocked = isMiddleboxBlocked(g.MiddleboxStatus, rec.Pass2PQC)
+	}
 	var gaps []string
 	if g.KEXGrade != KEXCNSA20 {
 		gaps = append(gaps, "SSH lacks CNSA 2.0 ML-KEM-1024 KEX (observed "+firstNonEmpty(activeKEX, "none")+")")
@@ -225,6 +263,9 @@ func evaluateSSH(rec *schema.ScanRecord) schema.GradingResult {
 		gaps = append(gaps, "pass 2 PQC probe not executed (--probe-pqc required)")
 	} else if rec.Pass2PQC.Status != "ok" {
 		gaps = append(gaps, "pass 2 SSH PQC probe did not complete cleanly ("+rec.Pass2PQC.Status+")")
+	}
+	if g.MiddleboxStatus == "stateful_ips_rate_limit" {
+		gaps = append(gaps, "pass 2 SSH PQC probe rate-limited by stateful IPS (stateful_ips_rate_limit); CNSA 2.0 readiness cannot be verified")
 	}
 	if rec.Pass2PQC != nil && rec.Pass2PQC.DowngradeDetected {
 		gaps = append(gaps, "SSH downgrade detected during PQC probe")
@@ -260,18 +301,25 @@ func resolveMiddleboxStatus(p2 *schema.Pass2Result) string {
 	return status
 }
 
+func isBlockingMiddleboxVerdict(verdict string) bool {
+	switch verdict {
+	case "middlebox_mtu_intolerance",
+		"pqc_codepoint_intolerance",
+		"downgrade_detected",
+		"pqc_rejected_tls_alert",
+		"quic_udp_fragmentation_drop",
+		"quic_anti_amplification_stall":
+		return true
+	default:
+		return false
+	}
+}
+
 func isMiddleboxBlocked(mbStatus string, p2 *schema.Pass2Result) bool {
-	if mbStatus == "middlebox_mtu_intolerance" ||
-		mbStatus == "pqc_codepoint_intolerance" ||
-		mbStatus == "downgrade_detected" ||
-		mbStatus == "pqc_rejected_tls_alert" {
+	if isBlockingMiddleboxVerdict(mbStatus) {
 		return true
 	}
-	if p2 != nil && (p2.DowngradeDetected ||
-		p2.MiddleboxVerdict == "middlebox_mtu_intolerance" ||
-		p2.MiddleboxVerdict == "pqc_codepoint_intolerance" ||
-		p2.MiddleboxVerdict == "downgrade_detected" ||
-		p2.MiddleboxVerdict == "pqc_rejected_tls_alert") {
+	if p2 != nil && (p2.DowngradeDetected || isBlockingMiddleboxVerdict(strings.TrimSpace(p2.MiddleboxVerdict))) {
 		return true
 	}
 	return false
@@ -342,76 +390,16 @@ func isStrongTLSAEADCipher(cipher string) bool {
 }
 
 func gradeCert(c schema.CertRecord) string {
-	pk := strings.ToUpper(strings.TrimSpace(c.PublicKeyAlgorithm))
-	param := strings.ToUpper(strings.TrimSpace(c.PublicKeyParam))
-	sigGrade := gradeSigOnly(strings.ToUpper(strings.TrimSpace(c.SignatureAlgorithm)))
-
-	var pkGrade string
-	switch pk {
-	case "ML-DSA-87":
-		pkGrade = AuthCNSA20
-	case "ML-DSA-65", "ML-DSA-44":
-		pkGrade = AuthPQCNIST
-	case "RSA":
-		if c.PublicKeyBits <= 0 {
-			pkGrade = AuthUnknown
-		} else if c.PublicKeyBits < 2048 {
-			pkGrade = AuthClassicalWeak
-		} else {
-			pkGrade = AuthClassicalStr
-		}
-	case "ECDSA":
-		if c.PublicKeyBits <= 0 {
-			pkGrade = AuthUnknown
-		} else if c.PublicKeyBits < 256 {
-			pkGrade = AuthClassicalWeak
-		} else {
-			pkGrade = AuthClassicalStr
-		}
-	case "ED25519":
-		pkGrade = AuthClassicalStr
-	case "DSA":
-		pkGrade = AuthClassicalWeak
-	case "", "UNKNOWN", "UNKNOWNPUBLICKEYALGORITHM", "ML-DSA":
-		switch param {
-		case "ML-DSA-87":
-			pkGrade = AuthCNSA20
-		case "ML-DSA-65", "ML-DSA-44":
-			pkGrade = AuthPQCNIST
-		default:
-			pkGrade = AuthUnknown
-		}
-	default:
-		pkGrade = AuthUnknown
-	}
-	return weakerAuth(pkGrade, sigGrade)
-}
-
-func gradeSigOnly(sigUpper string) string {
-	// Closed positive allowlist over X.509 signature algorithms.
-	switch sigUpper {
-	case "ML-DSA-87", "MLDSA87":
+	switch x509diag.CertRecordStrengthRank(c) {
+	case x509diag.StrengthCNSA20:
 		return AuthCNSA20
-	case "ML-DSA-65", "MLDSA65", "ML-DSA-44", "MLDSA44":
+	case x509diag.StrengthPQCNIST:
 		return AuthPQCNIST
-	case "SHA256WITHRSA", "SHA384WITHRSA", "SHA512WITHRSA",
-		"SHA256-RSA", "SHA384-RSA", "SHA512-RSA",
-		"SHA256WITHRSAPSS", "SHA384WITHRSAPSS", "SHA512WITHRSAPSS",
-		"SHA256-RSAPSS", "SHA384-RSAPSS", "SHA512-RSAPSS",
-		"ECDSAWITHSHA256", "ECDSAWITHSHA384", "ECDSAWITHSHA512",
-		"ECDSA-SHA256", "ECDSA-SHA384", "ECDSA-SHA512",
-		"PUREED25519", "ED25519":
+	case x509diag.StrengthClassicalStrong:
 		return AuthClassicalStr
-	case "MD2WITHRSA", "MD5WITHRSA", "MD2-RSA", "MD5-RSA",
-		"SHA1WITHRSA", "SHA1-RSA", "SHA-1WITHRSA",
-		"DSAWITHSHA1", "DSA-SHA1", "DSAWITHSHA256", "DSA-SHA256",
-		"ECDSAWITHSHA1", "ECDSA-SHA1", "ECDSA-SHA-1":
+	case x509diag.StrengthClassicalWeak:
 		return AuthClassicalWeak
 	default:
-		if strings.Contains(sigUpper, "MD2") || strings.Contains(sigUpper, "MD5") ||
-			strings.Contains(sigUpper, "SHA1") || strings.Contains(sigUpper, "SHA-1") {
-			return AuthClassicalWeak
-		}
 		return AuthUnknown
 	}
 }

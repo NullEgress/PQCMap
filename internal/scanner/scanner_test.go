@@ -29,10 +29,10 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/shade/pqcmap/internal/grade"
-	"github.com/shade/pqcmap/internal/ratelimit"
-	"github.com/shade/pqcmap/internal/schema"
-	"github.com/shade/pqcmap/internal/target"
+	"github.com/NullEgress/PQCMap/internal/grade"
+	"github.com/NullEgress/PQCMap/internal/ratelimit"
+	"github.com/NullEgress/PQCMap/internal/schema"
+	"github.com/NullEgress/PQCMap/internal/target"
 )
 
 func startCNSA2Server(t *testing.T) (int, *x509.CertPool, func()) {

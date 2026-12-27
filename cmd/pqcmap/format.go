@@ -8,8 +8,10 @@ import (
 	"os"
 	"strings"
 	"text/tabwriter"
+	"unicode"
+	"unicode/utf8"
 
-	"github.com/shade/pqcmap/internal/schema"
+	"github.com/NullEgress/PQCMap/internal/schema"
 )
 
 const (
@@ -183,13 +185,28 @@ func buildTableRow(rec *schema.ScanRecord) tableRow {
 		latency = fmt.Sprintf("%dms -> %dms", rec.Pass1Classical.DurationMS, rec.Pass2PQC.DurationMS)
 	}
 
-	note := ""
-	switch {
-	case rec.Pass1Classical.Status != "ok" && rec.Pass1Classical.Error != "":
-		note = rec.Pass1Classical.Error
-	case len(rec.Grading.CNSA2Gaps) > 0:
-		note = strings.Join(rec.Grading.CNSA2Gaps, "; ")
+	var noteParts []string
+	if rec.Pass1Classical.Status != "ok" && rec.Pass1Classical.Error != "" {
+		noteParts = append(noteParts, rec.Pass1Classical.Error)
+		if rec.Target.Protocol == schema.ProtocolQUIC {
+			if q := formatQUICInitialSummary(rec.Pass2PQC); q != "" {
+				noteParts = append(noteParts, "quic_initial="+q)
+			}
+		}
+	} else {
+		if rec.Pass1Classical.TLS != nil && len(rec.Pass1Classical.TLS.ChainDiagnostics) > 0 {
+			noteParts = append(noteParts, "chain_diagnostics=["+strings.Join(rec.Pass1Classical.TLS.ChainDiagnostics, ", ")+"]")
+		}
+		if rec.Target.Protocol == schema.ProtocolQUIC {
+			if q := formatQUICInitialSummary(rec.Pass2PQC); q != "" {
+				noteParts = append(noteParts, "quic_initial="+q)
+			}
+		}
+		if len(rec.Grading.CNSA2Gaps) > 0 {
+			noteParts = append(noteParts, strings.Join(rec.Grading.CNSA2Gaps, "; "))
+		}
 	}
+	note := strings.Join(noteParts, "; ")
 
 	return tableRow{
 		endpoint:  sanitizeTerminalCell(rec.EndpointKey),
@@ -206,7 +223,7 @@ func formatKEXCell(rec *schema.ScanRecord) string {
 	if rec.Pass1Classical.Status != "ok" {
 		return rec.Pass1Classical.Status
 	}
-	if rec.Target.Protocol == "ssh" {
+	if rec.Target.Protocol == schema.ProtocolSSH {
 		kex := ""
 		if rec.Pass2PQC != nil && rec.Pass2PQC.Status == "ok" && rec.Pass2PQC.NegotiatedSSHKEX != "" {
 			kex = rec.Pass2PQC.NegotiatedSSHKEX
@@ -218,6 +235,9 @@ func formatKEXCell(rec *schema.ScanRecord) string {
 			return "unknown"
 		}
 		return kex
+	}
+	if !schema.IsTLSBearingProtocol(rec.Target.Protocol) {
+		return "unknown"
 	}
 
 	ver, curve := "", ""
@@ -236,17 +256,44 @@ func formatKEXCell(rec *schema.ScanRecord) string {
 	if curve == "" {
 		curve = "unknown"
 	}
+	if rec.Target.Protocol == schema.ProtocolQUIC {
+		if quicInfo := formatQUICInitialSummary(rec.Pass2PQC); quicInfo != "" {
+			if ver != "" {
+				return fmt.Sprintf("%s (%s, quic:%s)", curve, ver, quicInfo)
+			}
+			return fmt.Sprintf("%s (quic:%s)", curve, quicInfo)
+		}
+	}
 	if ver != "" {
 		return fmt.Sprintf("%s (%s)", curve, ver)
 	}
 	return curve
 }
 
+func formatQUICInitialSummary(p2 *schema.Pass2Result) string {
+	if p2 == nil || (p2.QUICInitialDatagrams <= 0 && p2.QUICInitialBytes <= 0 && p2.QUICRetryCount <= 0) {
+		return ""
+	}
+	var parts []string
+	switch {
+	case p2.QUICInitialDatagrams > 0 && p2.QUICInitialBytes > 0:
+		parts = append(parts, fmt.Sprintf("%ddgram/%dB", p2.QUICInitialDatagrams, p2.QUICInitialBytes))
+	case p2.QUICInitialDatagrams > 0:
+		parts = append(parts, fmt.Sprintf("%ddgram", p2.QUICInitialDatagrams))
+	case p2.QUICInitialBytes > 0:
+		parts = append(parts, fmt.Sprintf("%dB", p2.QUICInitialBytes))
+	}
+	if p2.QUICRetryCount > 0 {
+		parts = append(parts, fmt.Sprintf("retry=%d", p2.QUICRetryCount))
+	}
+	return strings.Join(parts, ",")
+}
+
 func formatAuthCell(rec *schema.ScanRecord) string {
 	if rec.Pass1Classical.Status != "ok" {
 		return "-"
 	}
-	if rec.Target.Protocol == "ssh" {
+	if rec.Target.Protocol == schema.ProtocolSSH {
 		if rec.Pass1Classical.SSH == nil || rec.Pass1Classical.SSH.NegotiatedHostKeyAlgo == "" {
 			return "unknown"
 		}
@@ -255,6 +302,9 @@ func formatAuthCell(rec *schema.ScanRecord) string {
 			return fmt.Sprintf("%s (%db)", algo, rec.Pass1Classical.SSH.HostKeyBits)
 		}
 		return algo
+	}
+	if !schema.IsTLSBearingProtocol(rec.Target.Protocol) {
+		return "-"
 	}
 
 	if len(rec.Certificates) == 0 {
@@ -272,21 +322,40 @@ func formatAuthCell(rec *schema.ScanRecord) string {
 	if rec.Pass1Classical.TLS != nil && rec.Pass1Classical.TLS.ChainVerified {
 		verified = "verified"
 	}
-	if len(rec.Certificates) > 1 {
-		return fmt.Sprintf("%s (%d certs, %s)", label, len(rec.Certificates), verified)
+	diagSuffix := ""
+	if rec.Pass1Classical.TLS != nil && len(rec.Pass1Classical.TLS.ChainDiagnostics) > 0 {
+		diagSuffix = ": " + strings.Join(rec.Pass1Classical.TLS.ChainDiagnostics, ",")
 	}
-	return fmt.Sprintf("%s (%s)", label, verified)
+	if len(rec.Certificates) > 1 {
+		return fmt.Sprintf("%s (%d certs, %s%s)", label, len(rec.Certificates), verified, diagSuffix)
+	}
+	return fmt.Sprintf("%s (%s%s)", label, verified, diagSuffix)
 }
 
-// sanitizeTerminalCell strips ASCII control chars, C1 controls, ANSI escape bytes,
-// and invalid UTF-8 bytes from untrusted server/certificate fields before printing
-// to interactive terminals.
+// sanitizeTerminalCell strips ASCII C0/C1 control characters, Unicode format characters (Cf:
+// BiDi overrides RLO/LRO/PDF/LRI/RLI/FSI/PDI, BOM U+FEFF, zero-width joiners), Unicode
+// line/paragraph separators (U+2028, U+2029), and invalid UTF-8 bytes from untrusted
+// server/certificate/CLI fields before printing to interactive terminals.
 func sanitizeTerminalCell(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
-	for _, r := range s {
-		if r == '\ufffd' || r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		if r == utf8.RuneError {
+			continue
+		}
+		if unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		if r == '\u2028' || r == '\u2029' {
 			b.WriteByte(' ')
+			continue
+		}
+		if unicode.IsControl(r) {
+			if r == '\n' || r == '\r' || r == '\t' {
+				b.WriteByte(' ')
+			}
 			continue
 		}
 		b.WriteRune(r)

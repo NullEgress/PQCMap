@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -16,11 +18,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/shade/pqcmap/internal/scanner"
-	"github.com/shade/pqcmap/internal/target"
+	"github.com/NullEgress/PQCMap/internal/redact"
+	"github.com/NullEgress/PQCMap/internal/scanner"
+	"github.com/NullEgress/PQCMap/internal/target"
+	"github.com/NullEgress/PQCMap/internal/x509diag"
 )
 
-var version = "0.1.0"
+var version = "0.2.0"
 
 type stringSlice []string
 
@@ -32,6 +36,11 @@ func (s *stringSlice) Set(v string) error {
 
 func main() {
 	os.Exit(runCLI(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func printStderrError(stderr io.Writer, format string, args ...any) {
+	msg := sanitizeTerminalCell(fmt.Sprintf(format, args...))
+	fmt.Fprintf(stderr, "error: %s\n", msg)
 }
 
 func runCLI(args []string, stdout, stderr io.Writer) int {
@@ -49,7 +58,7 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 	case "scan":
 		return runScan(args[1:], stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "error: unknown subcommand %q\n", args[0])
+		printStderrError(stderr, "unknown subcommand %q", args[0])
 		printUsage(stderr)
 		return 1
 	}
@@ -57,26 +66,34 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 
 func runScan(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	var flagBuf bytes.Buffer
+	fs.SetOutput(&flagBuf)
 
 	var (
-		probePQC    bool
-		includePEM  bool
-		quiet       bool
-		rate        float64
-		concurrency int
-		perHost     int
-		timeout     time.Duration
-		timeoutMin  time.Duration
-		portsSpec   string
-		targetsFile string
-		maxTargets  int
-		caBundle    string
-		scanID      string
-		outputPath  string
-		formatSpec  string
-		failOn      string
-		excludes    stringSlice
+		probePQC          bool
+		includePEM        bool
+		quiet             bool
+		rate              float64
+		concurrency       int
+		perHost           int
+		timeout           time.Duration
+		timeoutMin        time.Duration
+		targetTimeout     time.Duration
+		redactFlag        bool
+		redactKey         string
+		redactKeyFile     string
+		reverseOrderProbe bool
+		verifyCooldown    time.Duration
+		portsSpec         string
+		targetsFile        string
+		maxTargets         int
+		caBundles          stringSlice
+		includeSystemRoots bool
+		scanID             string
+		outputPath         string
+		formatSpec         string
+		failOn             string
+		excludes           stringSlice
 	)
 
 	fs.BoolVar(&probePQC, "probe-pqc", false, "Run Pass-2 hybrid PQC probe and RFC 7685 middlebox disambiguation")
@@ -87,12 +104,19 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	fs.IntVar(&perHost, "per-host-concurrency", 1, "Maximum concurrent probes per target host")
 	fs.DurationVar(&timeout, "timeout", 6*time.Second, "Maximum adaptive timeout per probe")
 	fs.DurationVar(&timeoutMin, "timeout-min", 2*time.Second, "Minimum adaptive timeout per probe")
+	fs.DurationVar(&targetTimeout, "target-timeout", 0, "Hard per-target wall-clock timeout across all passes (default 0: auto 3x --timeout with --probe-pqc, 2x without)")
+	fs.BoolVar(&redactFlag, "redact", false, "Deterministically pseudonymize identifying fields via keyed HMAC-SHA256 and strip PEM")
+	fs.StringVar(&redactKey, "redact-key", "", "Explicit HMAC-SHA256 redaction key (requires --redact)")
+	fs.StringVar(&redactKeyFile, "redact-key-file", "", "Regular file containing HMAC-SHA256 redaction key (requires --redact)")
+	fs.BoolVar(&reverseOrderProbe, "reverse-order-probe", false, "Run reverse-order RFC 7685 verification on Pass-2 transport drops")
+	fs.DurationVar(&verifyCooldown, "verify-cooldown", time.Second, "Cooldown before reverse-order RFC 7685 middlebox verification")
 	fs.StringVar(&portsSpec, "ports", "443,22", "Comma-separated default ports for bare hosts/CIDRs")
 	fs.StringVar(&targetsFile, "targets-file", "", "File containing targets (one per line, '-' for stdin)")
 	fs.StringVar(&targetsFile, "f", "", "Shorthand for --targets-file")
 	fs.Var(&excludes, "exclude", "Repeatable IP, CIDR, or host to exclude before expansion")
 	fs.IntVar(&maxTargets, "max-targets", target.DefaultMaxTargets, "Maximum expanded target count before failing closed")
-	fs.StringVar(&caBundle, "ca-bundle", "", "Custom PEM CA bundle for certificate chain verification")
+	fs.Var(&caBundles, "ca-bundle", "Repeatable custom PEM CA bundle file or directory for certificate chain verification (replaces system roots unless --system-roots is set)")
+	fs.BoolVar(&includeSystemRoots, "system-roots", false, "Merge OS system trust roots with --ca-bundle (default false: --ca-bundle strictly replaces system roots)")
 	fs.StringVar(&scanID, "scan-id", "", "Explicit scan identifier (default: timestamp + random hex)")
 	fs.StringVar(&outputPath, "output", "", "Write scan output atomically to file instead of stdout (default NDJSON)")
 	fs.StringVar(&outputPath, "o", "", "Shorthand for --output")
@@ -100,31 +124,76 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&failOn, "fail-on", "OFF", "Policy gate exit 2 trigger: OFF|NONE|BLOCKED_MIDDLEBOX|PARTIAL|NON_CNSA2")
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			for _, line := range strings.Split(strings.TrimRight(flagBuf.String(), "\n"), "\n") {
+				fmt.Fprintln(stderr, sanitizeTerminalCell(line))
+			}
+			return 1
+		}
+		printStderrError(stderr, "%s", err.Error())
 		return 1
 	}
+	var redactKeySet, redactKeyFileSet bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "redact-key":
+			redactKeySet = true
+		case "redact-key-file":
+			redactKeyFileSet = true
+		}
+	})
 	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 0 || (rate > 0 && rate < 1e-3) {
-		fmt.Fprintln(stderr, "error: --rate must be 0 (disabled) or finite >= 0.001")
+		printStderrError(stderr, "--rate must be 0 (disabled) or finite >= 0.001")
 		return 1
 	}
 	if concurrency < 1 {
-		fmt.Fprintln(stderr, "error: --concurrency must be >= 1")
+		printStderrError(stderr, "--concurrency must be >= 1")
 		return 1
 	}
 	if perHost < 1 {
-		fmt.Fprintln(stderr, "error: --per-host-concurrency must be >= 1")
+		printStderrError(stderr, "--per-host-concurrency must be >= 1")
 		return 1
 	}
 	if maxTargets < 1 {
-		fmt.Fprintln(stderr, "error: --max-targets must be >= 1")
+		printStderrError(stderr, "--max-targets must be >= 1")
 		return 1
 	}
 	if timeout <= 0 || timeoutMin <= 0 || timeoutMin > timeout {
-		fmt.Fprintln(stderr, "error: require 0 < --timeout-min <= --timeout")
+		printStderrError(stderr, "require 0 < --timeout-min <= --timeout")
 		return 1
+	}
+	if targetTimeout < 0 {
+		printStderrError(stderr, "--target-timeout must be >= 0")
+		return 1
+	}
+	if verifyCooldown < 0 {
+		printStderrError(stderr, "--verify-cooldown must be >= 0")
+		return 1
+	}
+	if redactFlag && includePEM {
+		printStderrError(stderr, "--redact and --include-pem are mutually exclusive")
+		return 1
+	}
+	if !redactFlag && (redactKeySet || redactKeyFileSet || redactKey != "" || redactKeyFile != "") {
+		printStderrError(stderr, "--redact-key / --redact-key-file require --redact")
+		return 1
+	}
+	resolvedKey, err := redact.ResolveKeyWithPresence(redactFlag, redactKey, redactKeySet, redactKeyFile, redactKeyFileSet, os.Getenv("PQCMAP_REDACT_KEY"))
+	if err != nil {
+		printStderrError(stderr, "%s", err.Error())
+		return 1
+	}
+	var redactor *redact.Redactor
+	if redactFlag {
+		redactor, err = redact.New(resolvedKey)
+		if err != nil {
+			printStderrError(stderr, "%s", err.Error())
+			return 1
+		}
 	}
 	requestedFormat, err := parseFormat(formatSpec)
 	if err != nil {
-		fmt.Fprintf(stderr, "error: %v\n", err)
+		printStderrError(stderr, "%s", err.Error())
 		return 1
 	}
 	effectiveFormat := resolveFormat(requestedFormat, outputPath, stdout)
@@ -133,18 +202,18 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	switch failMode {
 	case "OFF", "NONE", "BLOCKED_MIDDLEBOX", "PARTIAL", "NON_CNSA2":
 	default:
-		fmt.Fprintf(stderr, "error: invalid --fail-on value %q (allowed: OFF|NONE|BLOCKED_MIDDLEBOX|PARTIAL|NON_CNSA2)\n", failOn)
+		printStderrError(stderr, "invalid --fail-on value %q (allowed: OFF|NONE|BLOCKED_MIDDLEBOX|PARTIAL|NON_CNSA2)", failOn)
 		return 1
 	}
 	// Active policy gates require Pass-2 PQC probing to avoid fail-open exits.
 	if failMode != "OFF" && !probePQC {
-		fmt.Fprintf(stderr, "error: --fail-on %s requires --probe-pqc\n", failMode)
+		printStderrError(stderr, "--fail-on %s requires --probe-pqc", failMode)
 		return 1
 	}
 
 	ports, err := target.ParsePorts(portsSpec)
 	if err != nil {
-		fmt.Fprintf(stderr, "error: %v\n", err)
+		printStderrError(stderr, "%v", err)
 		return 1
 	}
 
@@ -152,19 +221,19 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	if targetsFile != "" {
 		lines, ferr := target.ReadFile(targetsFile)
 		if ferr != nil {
-			fmt.Fprintf(stderr, "error: %v\n", ferr)
+			printStderrError(stderr, "%v", ferr)
 			return 1
 		}
 		rawTargets = append(rawTargets, lines...)
 	}
 	if len(rawTargets) == 0 {
-		fmt.Fprintln(stderr, "error: no targets supplied (pass positional targets or --targets-file)")
+		printStderrError(stderr, "no targets supplied (pass positional targets or --targets-file)")
 		return 1
 	}
 
 	excl, err := target.CompileExclusions(excludes)
 	if err != nil {
-		fmt.Fprintf(stderr, "error: %v\n", err)
+		printStderrError(stderr, "%v", err)
 		return 1
 	}
 
@@ -174,19 +243,19 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		MaxTargets: maxTargets,
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "error: %v\n", err)
+		printStderrError(stderr, "%v", err)
 		return 1
 	}
 	if len(specs) == 0 {
-		fmt.Fprintln(stderr, "error: all targets excluded or empty after parsing")
+		printStderrError(stderr, "all targets excluded or empty after parsing")
 		return 1
 	}
 
 	var roots *x509.CertPool
-	if caBundle != "" {
-		roots, err = scanner.LoadCABundle(caBundle)
+	if len(caBundles) > 0 || includeSystemRoots {
+		roots, err = x509diag.LoadCABundles(caBundles, includeSystemRoots)
 		if err != nil {
-			fmt.Fprintf(stderr, "error: loading --ca-bundle %q: %v\n", caBundle, err)
+			printStderrError(stderr, "loading --ca-bundle: %s", err.Error())
 			return 1
 		}
 	}
@@ -208,6 +277,12 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		PerHostConcurrency: perHost,
 		TimeoutMin:         timeoutMin,
 		TimeoutMax:         timeout,
+		TargetTimeout:      targetTimeout,
+		ReverseOrderProbe:  reverseOrderProbe,
+		VerifyCooldown:     verifyCooldown,
+		Redactor:           redactor,
+		CABundles:          append([]string(nil), caBundles...),
+		IncludeSystemRoots: includeSystemRoots,
 		RootCAs:            roots,
 		Exclusions:         excl,
 	}
@@ -241,20 +316,24 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 			return runFormatted(w, false)
 		})
 		if err != nil {
-			fmt.Fprintf(stderr, "error: scan output failed: %v\n", err)
+			printStderrError(stderr, "scan output failed: %s", err.Error())
 			return 1
 		}
 	} else {
 		showHint := requestedFormat == formatAuto && effectiveFormat == formatTable && !quiet
 		if err := runFormatted(stdout, showHint); err != nil {
-			fmt.Fprintf(stderr, "error: scan interrupted: %v\n", err)
+			printStderrError(stderr, "scan interrupted: %s", err.Error())
 			return 1
 		}
 	}
 
 	if !quiet {
+		displayScanID := scanID
+		if redactor != nil {
+			displayScanID = redactor.Token(scanID)
+		}
 		fmt.Fprintf(stderr, "pqcmap scan_id=%s total=%d cnsa2_ready=%d hybrid_full=%d partial_kex=%d partial_auth=%d none=%d blocked_mb=%d errors=%d\n",
-			scanID, summary.Total, summary.CNSA2Ready, summary.HybridNISTFull,
+			sanitizeTerminalCell(displayScanID), summary.Total, summary.CNSA2Ready, summary.HybridNISTFull,
 			summary.PartialKEXOnly, summary.PartialAuthOnly, summary.None, summary.BlockedMiddlebox, summary.Errors)
 	}
 

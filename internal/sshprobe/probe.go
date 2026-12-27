@@ -21,8 +21,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/shade/pqcmap/internal/detect"
-	"github.com/shade/pqcmap/internal/schema"
+	"github.com/NullEgress/PQCMap/internal/detect"
+	"github.com/NullEgress/PQCMap/internal/schema"
+	"github.com/NullEgress/PQCMap/internal/wireguard"
 )
 
 var errHostKeyCaptured = errors.New("host key captured; stopping before authentication")
@@ -46,8 +47,16 @@ type Options struct {
 	ProbePQC  bool
 	Timeout   time.Duration
 	Dialer    *net.Dialer
-	DialIP    string // Optional pre-resolved IP literal to dial without re-resolving host
-	UserAgent string // Custom client identifier formatted as "pqcmap-<version>" (sent in SSH-2.0-<ua>)
+	DialIP    string                  // Optional pre-resolved IP literal to dial without re-resolving host
+	UserAgent string                  // Custom client identifier formatted as "pqcmap-<version>" (sent in SSH-2.0-<ua>)
+	Budget    *wireguard.TargetBudget // Optional per-target wall-clock budget; falls back to Timeout when nil
+}
+
+func sshSubContext(ctx context.Context, budget *wireguard.TargetBudget, perProbeMax time.Duration, maxFraction float64) (context.Context, context.CancelFunc) {
+	if budget != nil {
+		return budget.SubContext(perProbeMax, maxFraction)
+	}
+	return context.WithTimeout(ctx, perProbeMax)
 }
 
 // Output combines Pass-1 classical, optional Pass-2 PQC results, and resolved IP.
@@ -78,13 +87,25 @@ func Probe(ctx context.Context, host string, port int, opts Options) Output {
 	clientVer := ClientVersion(opts.UserAgent)
 
 	p1Start := time.Now()
-	kexInfo, kerr := captureKEXInitWithBanner(ctx, dialer, addr, timeout, clientVer)
+	kexFrac := 0.50
+	if opts.ProbePQC {
+		kexFrac = 0.34
+	}
+	kexCtx, kexCancel := sshSubContext(ctx, opts.Budget, timeout, kexFrac)
+	kexInfo, kerr := captureKEXInit(kexCtx, ctx, dialer, addr, clientVer)
+	kexCancel()
 	if kexInfo.ResolvedIP != "" {
 		out.ResolvedIP = kexInfo.ResolvedIP
 	}
 	if kerr != nil {
 		out.Pass1.DurationMS = time.Since(p1Start).Milliseconds()
-		out.Pass1.Status = classifySSHErr(kerr)
+		if wireguard.IsWireLimitErr(kerr) {
+			out.Pass1.Status = "wire_limit_exceeded"
+		} else if ctx.Err() != nil {
+			out.Pass1.Status = "canceled"
+		} else {
+			out.Pass1.Status = classifySSHErr(kerr)
+		}
 		out.Pass1.Error = kerr.Error()
 		if opts.ProbePQC {
 			out.Pass2 = &schema.Pass2Result{Status: "skipped_pass1_failed", MiddleboxVerdict: "none"}
@@ -101,7 +122,24 @@ func Probe(ctx context.Context, host string, port int, opts Options) Output {
 	}
 
 	// Pass 1 KEX negotiation using classical algorithms only.
-	negKEX, hk, negHKAlgo, ip, _, perr := negotiateSSH(ctx, dialer, addr, classicalKEXList, kexInfo.KEX, timeout, clientVer)
+	var (
+		negKEX    string
+		hk        ssh.PublicKey
+		negHKAlgo string
+		ip        string
+		perr      error
+	)
+	if opts.Budget != nil && opts.Budget.Expired() && ctx.Err() == nil {
+		perr = context.DeadlineExceeded
+	} else {
+		p1Frac := 1.0
+		if opts.ProbePQC {
+			p1Frac = 0.50
+		}
+		p1Ctx, p1Cancel := sshSubContext(ctx, opts.Budget, timeout, p1Frac)
+		negKEX, hk, negHKAlgo, ip, _, perr = negotiateSSH(p1Ctx, ctx, dialer, addr, classicalKEXList, kexInfo.KEX, clientVer)
+		p1Cancel()
+	}
 	out.Pass1.DurationMS = time.Since(p1Start).Milliseconds()
 	if out.ResolvedIP == "" && ip != "" {
 		out.ResolvedIP = ip
@@ -112,6 +150,9 @@ func Probe(ctx context.Context, host string, port int, opts Options) Output {
 	if perr == nil {
 		sshInfo.NegotiatedKEX = negKEX
 		out.Pass1.Status = "ok"
+	} else if wireguard.IsWireLimitErr(perr) {
+		out.Pass1.Status = "wire_limit_exceeded"
+		out.Pass1.Error = perr.Error()
 	} else if errors.Is(perr, errNoCommonKEX) {
 		// Server may enforce PQC-only KEX; keep advertised algorithms and record truthfully.
 		out.Pass1.Status = "ok"
@@ -149,11 +190,20 @@ func Probe(ctx context.Context, host string, port int, opts Options) Output {
 	// by an advertised sntrup761 fallback.
 	if hasMLKEM {
 		p2Start := time.Now()
+		if opts.Budget != nil && opts.Budget.Expired() && ctx.Err() == nil {
+			p2.DurationMS = time.Since(p2Start).Milliseconds()
+			p2.Status = "timeout"
+			p2.Error = context.DeadlineExceeded.Error()
+			p2.MiddleboxVerdict = "none"
+			return out
+		}
+		p2Ctx, p2Cancel := sshSubContext(ctx, opts.Budget, timeout, 1.0)
 		p2KEX, p2HK, p2HKAlgo, _, p2HybridInitSent, p2Err := negotiateSSH(
-			ctx, dialer, addr,
+			p2Ctx, ctx, dialer, addr,
 			[]string{ssh.KeyExchangeMLKEM768X25519},
-			kexInfo.KEX, timeout, clientVer,
+			kexInfo.KEX, clientVer,
 		)
+		p2Cancel()
 		p2.DurationMS = time.Since(p2Start).Milliseconds()
 		if p2HK != nil && sshInfo.HostKeyFingerprintSHA256 == "" {
 			populateSSHHostKey(sshInfo, p2HK, p2HKAlgo, host)
@@ -166,6 +216,12 @@ func Probe(ctx context.Context, host string, port int, opts Options) Output {
 		if p2Err == nil {
 			p2.Status = "error"
 			p2.Error = "unexpected SSH KEX negotiated during ML-KEM probe: " + p2KEX
+			return out
+		}
+		if wireguard.IsWireLimitErr(p2Err) {
+			p2.Status = "wire_limit_exceeded"
+			p2.Error = p2Err.Error()
+			p2.MiddleboxVerdict = "none"
 			return out
 		}
 		if ctx.Err() != nil {
@@ -266,13 +322,19 @@ type sshTrackConn struct {
 	curMsgType     byte
 	kexInitSent    bool
 	hybridInitSent bool
+	wireLimitErr   error
 }
 
 func (c *sshTrackConn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
-	if n > 0 {
+	if n > 0 || wireguard.IsWireLimitErr(err) {
 		c.mu.Lock()
-		c.parseOutgoingLocked(p[:n])
+		if n > 0 {
+			c.parseOutgoingLocked(p[:n])
+		}
+		if wireguard.IsWireLimitErr(err) && c.wireLimitErr == nil {
+			c.wireLimitErr = err
+		}
 		c.mu.Unlock()
 	}
 	return n, err
@@ -356,11 +418,14 @@ func (c *sshTrackConn) parseOutgoingLocked(p []byte) {
 
 func (c *sshTrackConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
-	if n > 0 {
+	if n > 0 || wireguard.IsWireLimitErr(err) {
 		c.mu.Lock()
-		if len(c.readBuf) < maxSniffBytes {
+		if n > 0 && len(c.readBuf) < maxSniffBytes {
 			take := min(n, maxSniffBytes-len(c.readBuf))
 			c.readBuf = append(c.readBuf, p[:take]...)
+		}
+		if wireguard.IsWireLimitErr(err) && c.wireLimitErr == nil {
+			c.wireLimitErr = err
 		}
 		c.mu.Unlock()
 	}
@@ -375,12 +440,18 @@ func (c *sshTrackConn) snapshot() (bool, []byte) {
 	return hybridInitSent, sniffed
 }
 
+func (c *sshTrackConn) wireLimitError() error {
+	c.mu.Lock()
+	err := c.wireLimitErr
+	c.mu.Unlock()
+	return err
+}
+
 func negotiateSSH(
-	ctx context.Context,
+	dctx, parentCtx context.Context,
 	dialer *net.Dialer,
 	addr string,
 	clientKEX, serverKEX []string,
-	timeout time.Duration,
 	clientVer string,
 ) (string, ssh.PublicKey, string, string, bool, error) {
 	chosen := selectFirstCommon(clientKEX, serverKEX)
@@ -388,29 +459,37 @@ func negotiateSSH(
 		return "", nil, "", "", false, errNoCommonKEX
 	}
 
-	dctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	conn, err := dialer.DialContext(dctx, "tcp", addr)
+	rawConn, err := dialer.DialContext(dctx, "tcp", addr)
 	if err != nil {
+		if wireguard.IsWireLimitErr(err) {
+			return "", nil, "", "", false, err
+		}
 		return "", nil, "", "", false, &sshDialError{err: err}
 	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	bc := wireguard.NewBoundedConn(rawConn, sshMaxReadBytes, sshMaxWriteBytes)
+	stop := context.AfterFunc(dctx, func() { _ = bc.Close() })
 	defer func() {
 		stop()
-		_ = conn.Close()
+		_ = bc.Close()
 	}()
+	var cfgTimeout time.Duration
 	if dl, ok := dctx.Deadline(); ok {
-		_ = conn.SetDeadline(dl)
+		_ = bc.SetDeadline(dl)
+		if rem := time.Until(dl); rem > 0 {
+			cfgTimeout = rem
+		} else {
+			cfgTimeout = time.Millisecond
+		}
 	}
 
 	ip := ""
-	if ra := conn.RemoteAddr(); ra != nil {
+	if ra := bc.RemoteAddr(); ra != nil {
 		if h, _, serr := net.SplitHostPort(ra.String()); serr == nil {
 			ip = h
 		}
 	}
 
-	tc := &sshTrackConn{Conn: conn}
+	tc := &sshTrackConn{Conn: bc}
 	var (
 		hkMu        sync.Mutex
 		capturedKey ssh.PublicKey
@@ -428,15 +507,25 @@ func negotiateSSH(
 			hkMu.Unlock()
 			return errHostKeyCaptured
 		},
-		Timeout: timeout,
+		Timeout: cfgTimeout,
 	}
 
 	c, _, _, err := ssh.NewClientConn(tc, addr, cfg)
 	hybridInitSent, sniffed := tc.snapshot()
+	wlErr := tc.wireLimitError()
 	hkMu.Lock()
 	hk := capturedKey
 	hkMu.Unlock()
 
+	if wlErr != nil {
+		return "", hk, "", ip, hybridInitSent, wlErr
+	}
+	if wireguard.IsWireLimitErr(err) {
+		return "", hk, "", ip, hybridInitSent, err
+	}
+	if bc.BytesRead() > sshMaxReadBytes {
+		return "", hk, "", ip, hybridInitSent, wireguard.ErrReadLimitExceeded
+	}
 	if errors.Is(err, errHostKeyCaptured) {
 		actualKEX := chosen
 		var conn2HostKeys []string
@@ -453,6 +542,9 @@ func negotiateSSH(
 		// Fail closed: zero-auth invariant requires HostKeyCallback termination.
 		_ = c.Close()
 		return "", hk, "", ip, hybridInitSent, errors.New("zero-auth invariant violated: SSH handshake did not abort in HostKeyCallback")
+	}
+	if parentCtx.Err() == nil && errors.Is(dctx.Err(), context.DeadlineExceeded) && !isSSHDialErr(err) {
+		return "", hk, "", ip, hybridInitSent, errors.Join(context.DeadlineExceeded, err)
 	}
 	return "", hk, "", ip, hybridInitSent, err
 }
@@ -525,9 +617,11 @@ func populateSSHHostKey(sshInfo *schema.SSHInfo, hk ssh.PublicKey, negHKAlgo, ta
 		if verifySSHHostCert(cert, targetHost, time.Now().UTC()) {
 			sshInfo.HostKeyCAAlgo = resolveSSHCAAlgo(cert)
 			sshInfo.HostKeyCABits = sshKeyBits(cert.SignatureKey)
+			sshInfo.HostKeyCAFingerprintSHA256 = ssh.FingerprintSHA256(cert.SignatureKey)
 		} else {
 			sshInfo.HostKeyCAAlgo = ""
 			sshInfo.HostKeyCABits = 0
+			sshInfo.HostKeyCAFingerprintSHA256 = ""
 		}
 	}
 }
@@ -728,6 +822,9 @@ func isSSHDialErr(err error) bool {
 func classifySSHErr(err error) string {
 	if err == nil {
 		return "ok"
+	}
+	if wireguard.IsWireLimitErr(err) {
+		return "wire_limit_exceeded"
 	}
 	dial := isSSHDialErr(err)
 	cls := classifySSHNetErr(err)

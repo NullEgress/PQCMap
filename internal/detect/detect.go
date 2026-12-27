@@ -8,27 +8,57 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/NullEgress/PQCMap/internal/schema"
+	"github.com/NullEgress/PQCMap/internal/wireguard"
 )
 
 const (
-	ProtocolTLS = "tls"
-	ProtocolSSH = "ssh"
+	ProtocolTLS      = schema.ProtocolTLS
+	ProtocolSSH      = schema.ProtocolSSH
+	ProtocolQUIC     = schema.ProtocolQUIC
+	ProtocolSMTP     = schema.ProtocolSMTP
+	ProtocolIMAP     = schema.ProtocolIMAP
+	ProtocolLDAP     = schema.ProtocolLDAP
+	ProtocolPostgres = schema.ProtocolPostgres
 
 	MaxBannerLines   = 32
 	MaxBannerLineLen = 255
 	MaxPreBannerSize = 8192
+
+	peekBannerMaxRead  = 4096
+	peekBannerMaxWrite = 1024
 )
 
-// Result holds the detected protocol and detection basis.
+// Result holds the detected protocol, detection basis, and any terminal wire-limit error.
 type Result struct {
 	Protocol   string
 	DetectedBy string
 	ResolvedIP string
+	Err        error
 }
 
 // IsDefaultSSHPort identifies common SSH ports where banner peeking happens first.
 func IsDefaultSSHPort(port int) bool {
 	return port == 22 || port == 2222
+}
+
+// InferProtocolByPort maps well-known default ports to their canonical protocol identifier.
+func InferProtocolByPort(port int) string {
+	switch port {
+	case 25, 587:
+		return ProtocolSMTP
+	case 143:
+		return ProtocolIMAP
+	case 389:
+		return ProtocolLDAP
+	case 5432:
+		return ProtocolPostgres
+	case 22:
+		return ProtocolSSH
+	default:
+		return ProtocolTLS
+	}
 }
 
 // ReadSSHBanner reads up to MaxBannerLines RFC 4253 pre-banner lines until an "SSH-" banner appears.
@@ -82,8 +112,13 @@ func readBoundedLine(r *bufio.Reader, maxBytes int) (string, error) {
 // dialHost may be a pinned IP literal (preferred to avoid redundant DNS resolution) or a hostname.
 func Detect(ctx context.Context, dialer *net.Dialer, dialHost string, port int, explicitScheme string, timeout time.Duration) Result {
 	scheme := strings.ToLower(strings.TrimSpace(explicitScheme))
-	if scheme == ProtocolTLS || scheme == ProtocolSSH {
+	switch scheme {
+	case ProtocolTLS, ProtocolSSH, ProtocolQUIC, ProtocolSMTP, ProtocolIMAP, ProtocolLDAP, ProtocolPostgres:
 		return Result{Protocol: scheme, DetectedBy: "explicit_scheme"}
+	case "h3":
+		return Result{Protocol: ProtocolQUIC, DetectedBy: "explicit_scheme"}
+	case "postgresql":
+		return Result{Protocol: ProtocolPostgres, DetectedBy: "explicit_scheme"}
 	}
 	if dialer == nil {
 		dialer = &net.Dialer{}
@@ -91,44 +126,65 @@ func Detect(ctx context.Context, dialer *net.Dialer, dialHost string, port int, 
 	addr := net.JoinHostPort(dialHost, strconv.Itoa(port))
 
 	if IsDefaultSSHPort(port) {
-		if ok, ip := PeekSSHBanner(ctx, dialer, addr, timeout); ok {
+		ok, ip, err := PeekSSHBanner(ctx, dialer, addr, timeout)
+		if wireguard.IsWireLimitErr(err) {
+			return Result{
+				Protocol:   ProtocolSSH,
+				DetectedBy: "ssh_banner_wire_limit",
+				ResolvedIP: ip,
+				Err:        err,
+			}
+		}
+		if ok {
 			return Result{Protocol: ProtocolSSH, DetectedBy: "ssh_banner", ResolvedIP: ip}
 		}
-		return Result{Protocol: ProtocolTLS, DetectedBy: "default_tls_after_ssh_miss"}
+		return Result{Protocol: ProtocolTLS, DetectedBy: "default_tls_after_ssh_miss", ResolvedIP: ip}
+	}
+
+	if inferred := InferProtocolByPort(port); inferred != ProtocolTLS && inferred != ProtocolSSH {
+		return Result{Protocol: inferred, DetectedBy: "default_port"}
 	}
 
 	return Result{Protocol: ProtocolTLS, DetectedBy: "default_tls"}
 }
 
 // PeekSSHBanner checks whether the endpoint emits an RFC 4253 "SSH-" identification string
-// (allowing legal/MOTD pre-banner lines).
-func PeekSSHBanner(ctx context.Context, dialer *net.Dialer, addr string, timeout time.Duration) (bool, string) {
+// (allowing legal/MOTD pre-banner lines) over a 4 KiB-bounded connection. Any wireguard
+// byte-limit error is propagated to callers without being swallowed.
+func PeekSSHBanner(ctx context.Context, dialer *net.Dialer, addr string, timeout time.Duration) (bool, string, error) {
 	if dialer == nil {
 		dialer = &net.Dialer{}
 	}
 	pctx, cancel := context.WithTimeout(ctx, minDuration(timeout, 2*time.Second))
 	defer cancel()
 
-	conn, err := dialer.DialContext(pctx, "tcp", addr)
+	rawConn, err := dialer.DialContext(pctx, "tcp", addr)
 	if err != nil {
-		return false, ""
+		return false, "", err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	bc := wireguard.NewBoundedConn(rawConn, peekBannerMaxRead, peekBannerMaxWrite)
+	stop := context.AfterFunc(pctx, func() { _ = bc.Close() })
 	defer func() {
 		stop()
-		_ = conn.Close()
+		_ = bc.Close()
 	}()
 
-	ip := remoteIP(conn)
+	ip := remoteIP(bc)
 	if dl, ok := pctx.Deadline(); ok {
-		_ = conn.SetReadDeadline(dl)
+		_ = bc.SetReadDeadline(dl)
 	}
-	r := bufio.NewReaderSize(conn, 512)
+	r := bufio.NewReaderSize(bc, 512)
 	banner, berr := ReadSSHBanner(r)
-	if strings.HasPrefix(banner, "SSH-") && berr == nil {
-		return true, ip
+	if wireguard.IsWireLimitErr(berr) {
+		return false, ip, berr
 	}
-	return false, ip
+	if bc.BytesRead() > peekBannerMaxRead {
+		return false, ip, wireguard.ErrReadLimitExceeded
+	}
+	if strings.HasPrefix(banner, "SSH-") && berr == nil {
+		return true, ip, nil
+	}
+	return false, ip, berr
 }
 
 func remoteIP(conn net.Conn) string {

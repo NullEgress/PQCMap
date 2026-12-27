@@ -29,14 +29,15 @@ _TMP_DIR_OPEN_FLAGS: int = (
     | getattr(os, "O_NONBLOCK", 0)
 )
 
-SCHEMA_SQL = """
+TABLES_SQL = """
 CREATE TABLE IF NOT EXISTS scans (
     scan_id TEXT PRIMARY KEY,
     scanned_at TEXT NOT NULL,
     scanner_version TEXT NOT NULL,
     source_file TEXT NOT NULL,
     ingested_at TEXT NOT NULL,
-    metadata_json TEXT NOT NULL
+    metadata_json TEXT NOT NULL,
+    redacted BOOLEAN DEFAULT FALSE
 );
 
 CREATE TABLE IF NOT EXISTS wire_observations (
@@ -72,6 +73,8 @@ CREATE TABLE IF NOT EXISTS wire_observations (
     cnsa2_gaps_json TEXT NOT NULL,
     raw_record_json TEXT NOT NULL,
     chain_verified BOOLEAN,
+    chain_diagnostics_json VARCHAR,
+    quic_info_json VARCHAR,
     PRIMARY KEY (scan_id, endpoint_key)
 );
 
@@ -96,6 +99,8 @@ CREATE TABLE IF NOT EXISTS cert_chain_entries (
     sig_oid TEXT,
     is_ca BOOLEAN NOT NULL,
     is_self_signed BOOLEAN NOT NULL,
+    key_usage_json VARCHAR,
+    eku_json VARCHAR,
     PRIMARY KEY (scan_id, endpoint_key, position)
 );
 
@@ -127,6 +132,9 @@ CREATE TABLE IF NOT EXISTS cbom_assets (
     protocol_version TEXT,
     locations_json TEXT NOT NULL,
     raw_component_json TEXT NOT NULL,
+    is_ca BOOLEAN DEFAULT FALSE,
+    key_usage_json VARCHAR,
+    eku_json VARCHAR,
     PRIMARY KEY (import_id, bom_ref)
 );
 
@@ -194,7 +202,9 @@ CREATE TABLE IF NOT EXISTS risk_assessments (
     assessed_at TEXT NOT NULL,
     PRIMARY KEY (run_id, scan_id, endpoint_key)
 );
+"""
 
+VIEWS_SQL = """
 CREATE OR REPLACE VIEW v_latest_wire AS
 SELECT w.*
 FROM wire_observations w
@@ -219,6 +229,8 @@ JOIN wire_observations w
   ON r.scan_id = w.scan_id AND r.endpoint_key = w.endpoint_key
 ORDER BY r.hndl_score DESC, r.endpoint_key ASC;
 """
+
+SCHEMA_SQL = f"{TABLES_SQL}\n{VIEWS_SQL}"
 
 
 @contextmanager
@@ -318,7 +330,7 @@ def connect(db_path: str | Path = ":memory:") -> duckdb.DuckDBPyConnection:
         target = os.path.abspath(expanded)
     con = duckdb.connect(target, config=_DUCKDB_CONNECT_CONFIG)
     try:
-        con.execute(SCHEMA_SQL)
+        con.execute(TABLES_SQL)
         con.execute(
             "ALTER TABLE service_inventory "
             "ADD COLUMN IF NOT EXISTS priority_order INTEGER DEFAULT 0"
@@ -331,6 +343,38 @@ def connect(db_path: str | Path = ":memory:") -> duckdb.DuckDBPyConnection:
             "ALTER TABLE cbom_imports "
             "ADD COLUMN IF NOT EXISTS dependencies_json TEXT"
         )
+        con.execute(
+            "ALTER TABLE scans ADD COLUMN IF NOT EXISTS redacted BOOLEAN DEFAULT FALSE"
+        )
+        con.execute(
+            "ALTER TABLE wire_observations "
+            "ADD COLUMN IF NOT EXISTS chain_diagnostics_json VARCHAR"
+        )
+        con.execute(
+            "ALTER TABLE wire_observations "
+            "ADD COLUMN IF NOT EXISTS quic_info_json VARCHAR"
+        )
+        con.execute(
+            "ALTER TABLE cert_chain_entries "
+            "ADD COLUMN IF NOT EXISTS key_usage_json VARCHAR"
+        )
+        con.execute(
+            "ALTER TABLE cert_chain_entries "
+            "ADD COLUMN IF NOT EXISTS eku_json VARCHAR"
+        )
+        con.execute(
+            "ALTER TABLE cbom_assets "
+            "ADD COLUMN IF NOT EXISTS is_ca BOOLEAN DEFAULT FALSE"
+        )
+        con.execute(
+            "ALTER TABLE cbom_assets "
+            "ADD COLUMN IF NOT EXISTS key_usage_json VARCHAR"
+        )
+        con.execute(
+            "ALTER TABLE cbom_assets "
+            "ADD COLUMN IF NOT EXISTS eku_json VARCHAR"
+        )
+        con.execute(VIEWS_SQL)
     except BaseException:
         con.close()
         raise

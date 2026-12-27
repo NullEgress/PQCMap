@@ -119,3 +119,50 @@ func TestPlatformNeutralOpenAndWriteRegularFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestPlatformNeutralReadRegularDirFiles(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"z.PEM":     "Z-CERT",
+		"a.crt":     "A-CERT",
+		"m.cer":     "M-CERT",
+		"notes.txt": "IGNORE-ME",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	files, err := ReadRegularDirFiles(dir, []string{".pem", ".crt", ".cer"}, 10, 1024)
+	if err != nil {
+		t.Fatalf("ReadRegularDirFiles unexpected error: %v", err)
+	}
+	if len(files) != 3 {
+		t.Fatalf("expected 3 matched files, got %d", len(files))
+	}
+	if files[0].Name != "a.crt" || files[1].Name != "m.cer" || files[2].Name != "z.PEM" {
+		t.Fatalf("expected deterministic sorted order [a.crt, m.cer, z.PEM], got %v", []string{files[0].Name, files[1].Name, files[2].Name})
+	}
+	if string(files[0].Data) != "A-CERT" || string(files[1].Data) != "M-CERT" || string(files[2].Data) != "Z-CERT" {
+		t.Fatalf("unexpected file contents: %+v", files)
+	}
+
+	// Enforce maxFiles fail-closed.
+	if _, err := ReadRegularDirFiles(dir, []string{".pem", ".crt", ".cer"}, 2, 1024); err == nil {
+		t.Fatal("expected error when matched files exceed maxFiles")
+	}
+	// Enforce cumulative maxTotalBytes fail-closed (total is 18 bytes).
+	if _, err := ReadRegularDirFiles(dir, []string{".pem", ".crt", ".cer"}, 10, 17); err == nil {
+		t.Fatal("expected error when cumulative bytes exceed maxTotalBytes")
+	}
+	if _, err := ReadRegularDirFiles(dir, []string{".pem", ".crt", ".cer"}, 10, 18); err != nil {
+		t.Fatalf("expected exact cumulative byte boundary (18) accepted, got %v", err)
+	}
+	// Invalid limits fail closed.
+	if _, err := ReadRegularDirFiles(dir, nil, 0, 1024); err == nil {
+		t.Fatal("expected maxFiles=0 rejected")
+	}
+	if _, err := ReadRegularDirFiles(dir, nil, 10, 0); err == nil {
+		t.Fatal("expected maxTotalBytes=0 rejected")
+	}
+}

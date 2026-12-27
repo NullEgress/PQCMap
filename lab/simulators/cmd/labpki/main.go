@@ -16,7 +16,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/shade/pqcmap/internal/safefile"
+	"github.com/NullEgress/PQCMap/internal/safefile"
 )
 
 func main() {

@@ -23,9 +23,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/shade/pqcmap/internal/detect"
-	"github.com/shade/pqcmap/internal/grade"
-	"github.com/shade/pqcmap/internal/schema"
+	"github.com/NullEgress/PQCMap/internal/detect"
+	"github.com/NullEgress/PQCMap/internal/grade"
+	"github.com/NullEgress/PQCMap/internal/schema"
 )
 
 func buildRawKEXInitPacket(kex, hostKeys string) []byte {

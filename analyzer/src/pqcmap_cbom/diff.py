@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import duckdb
 
+from pqcmap_cbom.crypto_norm import ALLOWED_MIDDLEBOX_VERDICTS
 from pqcmap_cbom.db import resolve_scan_id
+from pqcmap_cbom.redact import Redactor
 
 KEX_RANK = {
     "CNSA_2_0": 4,
@@ -34,12 +36,69 @@ READINESS_RANK = {
 }
 
 
-def diff_scans(con: duckdb.DuckDBPyConnection, base_scan_id: str, new_scan_id: str) -> dict:
+def _redact_enum(
+    value: str | None,
+    allowed: set[str] | frozenset[str] | dict[str, int],
+    redactor: Redactor | None,
+) -> str | None:
+    if redactor is None or value is None or not value:
+        return value
+    if value in allowed:
+        return value
+    return redactor.token(value)
+
+
+def _redact_cert_digest(value: str, redactor: Redactor | None) -> str:
+    if redactor is None or not value:
+        return value
+    if value.startswith("sha256:"):
+        return redactor.sha256_digest(value)
+    if len(value) == 64 and all(c in "0123456789abcdefABCDEF" for c in value):
+        return redactor.hex_digest(value)
+    return redactor.sha256_digest(value)
+
+
+def _redact_ssh_fp(value: str, redactor: Redactor | None) -> str:
+    if redactor is None or not value:
+        return value
+    if value.startswith("SHA256:"):
+        return redactor.ssh_fingerprint(value)
+    if value.startswith("sha256:"):
+        return redactor.sha256_digest(value)
+    if len(value) == 64 and all(c in "0123456789abcdefABCDEF" for c in value):
+        return redactor.hex_digest(value)
+    return redactor.ssh_fingerprint(value)
+
+
+def diff_scans(
+    con: duckdb.DuckDBPyConnection,
+    base_scan_id: str,
+    new_scan_id: str,
+    redactor: Redactor | None = None,
+) -> dict:
     """Compare two immutable DuckDB scan snapshots for regressions, upgrades, and drift."""
     if not isinstance(base_scan_id, str) or not isinstance(new_scan_id, str):
         raise ValueError("base_scan_id and new_scan_id must be non-None strings")
     base_sid = resolve_scan_id(con, base_scan_id)
     new_sid = resolve_scan_id(con, new_scan_id)
+
+    scan_cols = {row[1] for row in con.execute("PRAGMA table_info('scans')").fetchall()}
+    base_already_redacted = False
+    new_already_redacted = False
+    if "redacted" in scan_cols:
+        brow = con.execute(
+            "SELECT COALESCE(redacted, FALSE) FROM scans WHERE scan_id = ?", [base_sid]
+        ).fetchone()
+        if brow is not None:
+            base_already_redacted = bool(brow[0])
+        nrow = con.execute(
+            "SELECT COALESCE(redacted, FALSE) FROM scans WHERE scan_id = ?", [new_sid]
+        ).fetchone()
+        if nrow is not None:
+            new_already_redacted = bool(nrow[0])
+    if base_already_redacted != new_already_redacted:
+        raise ValueError("cannot diff redacted scan against unredacted scan")
+    both_already_redacted = base_already_redacted and new_already_redacted
 
     def load_map(sid: str) -> dict[str, dict]:
         rows = con.execute(
@@ -77,11 +136,28 @@ def diff_scans(con: duckdb.DuckDBPyConnection, base_scan_id: str, new_scan_id: s
     base_keys = set(base)
     curr_keys = set(curr)
 
+    new_eps = (
+        sorted(
+            redactor.endpoint_for_scan(ep, scan_already_redacted=new_already_redacted)
+            for ep in (curr_keys - base_keys)
+        )
+        if redactor is not None
+        else sorted(curr_keys - base_keys)
+    )
+    removed_eps = (
+        sorted(
+            redactor.endpoint_for_scan(ep, scan_already_redacted=base_already_redacted)
+            for ep in (base_keys - curr_keys)
+        )
+        if redactor is not None
+        else sorted(base_keys - curr_keys)
+    )
+
     result: dict = {
-        "base_scan_id": base_sid,
-        "new_scan_id": new_sid,
-        "new_endpoints": sorted(curr_keys - base_keys),
-        "removed_endpoints": sorted(base_keys - curr_keys),
+        "base_scan_id": redactor.token(base_sid) if redactor is not None else base_sid,
+        "new_scan_id": redactor.token(new_sid) if redactor is not None else new_sid,
+        "new_endpoints": new_eps,
+        "removed_endpoints": removed_eps,
         "kex_regressions": [],
         "kex_upgrades": [],
         "auth_regressions": [],
@@ -94,18 +170,37 @@ def diff_scans(con: duckdb.DuckDBPyConnection, base_scan_id: str, new_scan_id: s
         "probe_recoveries": [],
     }
 
-    for ep in sorted(base_keys & curr_keys):
+    common_pairs = (
+        sorted(
+            (
+                redactor.endpoint_for_scan(ep, scan_already_redacted=both_already_redacted),
+                ep,
+            )
+            for ep in (base_keys & curr_keys)
+        )
+        if redactor is not None
+        else [(ep, ep) for ep in sorted(base_keys & curr_keys)]
+    )
+
+    for out_ep, ep in common_pairs:
         b, c = base[ep], curr[ep]
+        b_kex = _redact_enum(b["kex_grade"], KEX_RANK, redactor)
+        c_kex = _redact_enum(c["kex_grade"], KEX_RANK, redactor)
+        b_auth = _redact_enum(b["auth_grade"], AUTH_RANK, redactor)
+        c_auth = _redact_enum(c["auth_grade"], AUTH_RANK, redactor)
+        b_chain = _redact_enum(b["chain_auth_grade"], AUTH_RANK, redactor)
+        c_chain = _redact_enum(c["chain_auth_grade"], AUTH_RANK, redactor)
+        b_ready = _redact_enum(b["pqc_readiness"], READINESS_RANK, redactor)
+        c_ready = _redact_enum(c["pqc_readiness"], READINESS_RANK, redactor)
+        b_mb = _redact_enum(b["middlebox_verdict"], ALLOWED_MIDDLEBOX_VERDICTS, redactor)
+        c_mb = _redact_enum(c["middlebox_verdict"], ALLOWED_MIDDLEBOX_VERDICTS, redactor)
+
         br_k, cr_k = KEX_RANK.get(b["kex_grade"], -1), KEX_RANK.get(c["kex_grade"], -1)
         kex_recovered = br_k == -1 and cr_k >= 0
         if cr_k < br_k:
-            result["kex_regressions"].append(
-                {"endpoint_key": ep, "from": b["kex_grade"], "to": c["kex_grade"]}
-            )
+            result["kex_regressions"].append({"endpoint_key": out_ep, "from": b_kex, "to": c_kex})
         elif br_k >= 0 and cr_k > br_k:
-            result["kex_upgrades"].append(
-                {"endpoint_key": ep, "from": b["kex_grade"], "to": c["kex_grade"]}
-            )
+            result["kex_upgrades"].append({"endpoint_key": out_ep, "from": b_kex, "to": c_kex})
 
         br_ca, cr_ca = (
             AUTH_RANK.get(b["chain_auth_grade"], -1),
@@ -116,17 +211,17 @@ def diff_scans(con: duckdb.DuckDBPyConnection, base_scan_id: str, new_scan_id: s
         if cr_ca < br_ca or cr_la < br_la:
             result["auth_regressions"].append(
                 {
-                    "endpoint_key": ep,
-                    "from": f"{b['auth_grade']}/{b['chain_auth_grade']}",
-                    "to": f"{c['auth_grade']}/{c['chain_auth_grade']}",
+                    "endpoint_key": out_ep,
+                    "from": f"{b_auth}/{b_chain}",
+                    "to": f"{c_auth}/{c_chain}",
                 }
             )
         elif (br_ca >= 0 and cr_ca > br_ca) or (br_la >= 0 and cr_la > br_la):
             result["auth_upgrades"].append(
                 {
-                    "endpoint_key": ep,
-                    "from": f"{b['auth_grade']}/{b['chain_auth_grade']}",
-                    "to": f"{c['auth_grade']}/{c['chain_auth_grade']}",
+                    "endpoint_key": out_ep,
+                    "from": f"{b_auth}/{b_chain}",
+                    "to": f"{c_auth}/{c_chain}",
                 }
             )
 
@@ -137,28 +232,32 @@ def diff_scans(con: duckdb.DuckDBPyConnection, base_scan_id: str, new_scan_id: s
         readiness_recovered = br_r == -1 and cr_r >= 0
         if cr_r < br_r:
             result["readiness_regressions"].append(
-                {"endpoint_key": ep, "from": b["pqc_readiness"], "to": c["pqc_readiness"]}
+                {"endpoint_key": out_ep, "from": b_ready, "to": c_ready}
             )
 
         if kex_recovered or auth_recovered or readiness_recovered:
             result["probe_recoveries"].append(
                 {
-                    "endpoint_key": ep,
-                    "from_kex": b["kex_grade"],
-                    "to_kex": c["kex_grade"],
-                    "from_auth": f"{b['auth_grade']}/{b['chain_auth_grade']}",
-                    "to_auth": f"{c['auth_grade']}/{c['chain_auth_grade']}",
-                    "from_readiness": b["pqc_readiness"],
-                    "to_readiness": c["pqc_readiness"],
+                    "endpoint_key": out_ep,
+                    "from_kex": b_kex,
+                    "to_kex": c_kex,
+                    "from_auth": f"{b_auth}/{b_chain}",
+                    "to_auth": f"{c_auth}/{c_chain}",
+                    "from_readiness": b_ready,
+                    "to_readiness": c_ready,
                 }
             )
 
         if b["cnsa2_compliant"] and not c["cnsa2_compliant"]:
-            result["cnsa2_regressions"].append({"endpoint_key": ep, "from": True, "to": False})
+            result["cnsa2_regressions"].append({"endpoint_key": out_ep, "from": True, "to": False})
 
         if b["leaf_sha256"] and c["leaf_sha256"] and b["leaf_sha256"] != c["leaf_sha256"]:
             result["cert_rotations"].append(
-                {"endpoint_key": ep, "from": b["leaf_sha256"], "to": c["leaf_sha256"]}
+                {
+                    "endpoint_key": out_ep,
+                    "from": _redact_cert_digest(b["leaf_sha256"], redactor),
+                    "to": _redact_cert_digest(c["leaf_sha256"], redactor),
+                }
             )
 
         if (
@@ -168,15 +267,15 @@ def diff_scans(con: duckdb.DuckDBPyConnection, base_scan_id: str, new_scan_id: s
         ):
             result["ssh_host_key_rotations"].append(
                 {
-                    "endpoint_key": ep,
-                    "from": b["ssh_host_key_sha256"],
-                    "to": c["ssh_host_key_sha256"],
+                    "endpoint_key": out_ep,
+                    "from": _redact_ssh_fp(b["ssh_host_key_sha256"], redactor),
+                    "to": _redact_ssh_fp(c["ssh_host_key_sha256"], redactor),
                 }
             )
 
         if b["middlebox_verdict"] != c["middlebox_verdict"]:
             result["middlebox_changes"].append(
-                {"endpoint_key": ep, "from": b["middlebox_verdict"], "to": c["middlebox_verdict"]}
+                {"endpoint_key": out_ep, "from": b_mb, "to": c_mb}
             )
 
     result["summary_counts"] = {

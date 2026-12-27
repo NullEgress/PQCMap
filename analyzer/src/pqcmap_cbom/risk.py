@@ -7,16 +7,11 @@ from datetime import UTC, datetime
 
 import duckdb
 
+from pqcmap_cbom.crypto_norm import BLOCKING_MIDDLEBOX_VERDICTS, TLS_BEARING_PROTOCOLS
 from pqcmap_cbom.db import transaction
 from pqcmap_cbom.inventory import match_service
 
 TIER_RANK = {"LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-MB_VERDICTS = {
-    "middlebox_mtu_intolerance",
-    "pqc_codepoint_intolerance",
-    "downgrade_detected",
-    "pqc_rejected_tls_alert",
-}
 _AUTH_SAFE_READINESS = frozenset({"CNSA_2_0_READY", "HYBRID_NIST_FULL", "PARTIAL_AUTH_ONLY"})
 
 
@@ -26,7 +21,7 @@ def _resolve_chain_verified(
     raw_record_json: str | None,
 ) -> bool | None:
     """Resolve TLS peer chain verification, falling back to raw_record_json for legacy rows."""
-    if protocol != "tls":
+    if protocol not in TLS_BEARING_PROTOCOLS:
         return None
     if isinstance(chain_verified, bool):
         return chain_verified
@@ -131,7 +126,9 @@ def assess_risks(
     ) in wire_rows:
         proto_norm = (proto or "").strip().lower()
         tls_chain_verified = _resolve_chain_verified(proto_norm, chain_verified_col, raw_rec_json)
-        tls_chain_unverified = proto_norm == "tls" and tls_chain_verified is not True
+        tls_chain_unverified = (
+            proto_norm in TLS_BEARING_PROTOCOLS and tls_chain_verified is not True
+        )
         svc = _match_service(ep_key, host, services, sni=sni)
         svc_name = svc["service_name"] if svc else None
         exposure = svc["exposure"] if svc else "internal"
@@ -155,11 +152,11 @@ def assess_risks(
         )
         auth_quantum_safe = (
             auth_grades_quantum_safe
-            and (proto_norm != "tls" or tls_chain_verified is True)
+            and (proto_norm not in TLS_BEARING_PROTOCOLS or tls_chain_verified is True)
             and (readiness in _AUTH_SAFE_READINESS)
         )
         auth_weak = bool({"CLASSICAL_WEAK", "UNKNOWN"} & {auth_g, chain_g})
-        mb_blocked = readiness == "BLOCKED_MIDDLEBOX" or (mb in MB_VERDICTS)
+        mb_blocked = readiness == "BLOCKED_MIDDLEBOX" or (mb in BLOCKING_MIDDLEBOX_VERDICTS)
 
         # Evaluate underlying cryptographic HNDL risk FIRST; middleboxes may only escalate.
         if readiness == "ERROR":

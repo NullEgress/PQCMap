@@ -664,3 +664,96 @@ func TestComponentWiseDirTraversalAndMkdirAllNoFollow(t *testing.T) {
 		}
 	}
 }
+
+func TestReadRegularDirFilesHardeningUnix(t *testing.T) {
+	base := t.TempDir()
+	realDir := filepath.Join(base, "certs")
+	if err := os.Mkdir(realDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(base, "secret.pem")
+	if err := os.WriteFile(outsideFile, []byte("SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realDir, "01.pem"), []byte("ONE"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Unrelated non-matching subdir/symlink is ignored when exts filter excludes it.
+	if err := os.Mkdir(filepath.Join(realDir, "ignored_subdir"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(realDir, "ignored.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	files, err := ReadRegularDirFiles(realDir, []string{".pem", ".crt"}, 10, 1024)
+	if err != nil {
+		t.Fatalf("expected valid dir read to succeed, got %v", err)
+	}
+	if len(files) != 1 || files[0].Name != "01.pem" || string(files[0].Data) != "ONE" {
+		t.Fatalf("unexpected files: %+v", files)
+	}
+
+	// Empty exts filter includes every entry, so symlink/subdir fails closed.
+	if _, err := ReadRegularDirFiles(realDir, nil, 10, 1024); err == nil {
+		t.Fatal("expected non-regular entries rejected when exts is empty")
+	}
+
+	// Symlinked directory itself must fail closed.
+	linkDir := filepath.Join(base, "certs-link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadRegularDirFiles(linkDir, []string{".pem"}, 10, 1024); err == nil {
+		t.Fatal("expected symlinked directory rejected")
+	}
+	if _, err := ReadRegularDirFiles(linkDir+"/", []string{".pem"}, 10, 1024); err == nil {
+		t.Fatal("expected symlinked directory with trailing slash rejected")
+	}
+
+	// Matching symlink entry inside real directory must fail closed (never silently skipped).
+	symDir := filepath.Join(base, "with-sym")
+	if err := os.Mkdir(symDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(symDir, "a.pem"), []byte("A"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(symDir, "b.pem")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadRegularDirFiles(symDir, []string{".pem"}, 10, 1024); err == nil {
+		t.Fatal("expected matching symlink entry inside dir to fail closed")
+	}
+
+	// Matching subdirectory named evil.pem must fail closed.
+	subMatchDir := filepath.Join(base, "with-subdir-pem")
+	if err := os.MkdirAll(filepath.Join(subMatchDir, "evil.pem"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadRegularDirFiles(subMatchDir, []string{".pem"}, 10, 1024); err == nil {
+		t.Fatal("expected matching subdirectory evil.pem to fail closed")
+	}
+
+	// Matching FIFO inside dir must fail closed immediately (<500ms) without blocking.
+	fifoDir := filepath.Join(base, "with-fifo")
+	if err := os.Mkdir(fifoDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(fifoDir, "trap.crt"), 0o600); err != nil {
+		t.Fatalf("syscall.Mkfifo: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, ferr := ReadRegularDirFiles(fifoDir, []string{".pem", ".crt"}, 10, 1024)
+		done <- ferr
+	}()
+	select {
+	case ferr := <-done:
+		if ferr == nil {
+			t.Fatal("expected FIFO matching .crt to fail closed")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("ReadRegularDirFiles blocked on FIFO (>=500ms)")
+	}
+}

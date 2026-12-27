@@ -16,18 +16,23 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/shade/pqcmap/internal/detect"
-	"github.com/shade/pqcmap/internal/grade"
-	"github.com/shade/pqcmap/internal/ratelimit"
-	"github.com/shade/pqcmap/internal/safefile"
-	"github.com/shade/pqcmap/internal/schema"
-	"github.com/shade/pqcmap/internal/sshprobe"
-	"github.com/shade/pqcmap/internal/target"
-	"github.com/shade/pqcmap/internal/tlsprobe"
+	"github.com/NullEgress/PQCMap/internal/detect"
+	"github.com/NullEgress/PQCMap/internal/grade"
+	"github.com/NullEgress/PQCMap/internal/quicprobe"
+	"github.com/NullEgress/PQCMap/internal/ratelimit"
+	"github.com/NullEgress/PQCMap/internal/redact"
+	"github.com/NullEgress/PQCMap/internal/safefile"
+	"github.com/NullEgress/PQCMap/internal/schema"
+	"github.com/NullEgress/PQCMap/internal/sshprobe"
+	"github.com/NullEgress/PQCMap/internal/starttls"
+	"github.com/NullEgress/PQCMap/internal/target"
+	"github.com/NullEgress/PQCMap/internal/tlsprobe"
+	"github.com/NullEgress/PQCMap/internal/wireguard"
+	"github.com/NullEgress/PQCMap/internal/x509diag"
 )
 
 // MaxCABundleBytes caps PEM root CA bundle reads.
-const MaxCABundleBytes = 16 * 1024 * 1024
+const MaxCABundleBytes = x509diag.MaxCABundleBytes
 
 // Config controls concurrent execution, rate limits, probing depth, and output format.
 type Config struct {
@@ -41,6 +46,12 @@ type Config struct {
 	PerHostConcurrency int
 	TimeoutMin         time.Duration
 	TimeoutMax         time.Duration
+	TargetTimeout      time.Duration
+	ReverseOrderProbe  bool
+	VerifyCooldown     time.Duration
+	Redactor           *redact.Redactor
+	CABundles          []string
+	IncludeSystemRoots bool
 	RootCAs            *x509.CertPool
 	Exclusions         target.Exclusions
 }
@@ -68,25 +79,10 @@ type Summary struct {
 	None             int
 }
 
-// LoadCABundle parses a size-bounded regular PEM root CA bundle file, refusing symlinks and FIFOs.
+// LoadCABundle parses a size-bounded regular PEM root CA bundle file (or directory),
+// refusing symlinks and FIFOs, by delegating to internal/x509diag.
 func LoadCABundle(path string) (*x509.CertPool, error) {
-	f, err := safefile.OpenRegularReadOnly(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, MaxCABundleBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > MaxCABundleBytes {
-		return nil, fmt.Errorf("CA bundle %q exceeds %d-byte limit", path, MaxCABundleBytes)
-	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(data) {
-		return nil, errors.New("no valid PEM certificates found in CA bundle")
-	}
-	return pool, nil
+	return x509diag.LoadCABundles([]string{path}, false)
 }
 
 func newScanDialer(exclusions target.Exclusions) *net.Dialer {
@@ -178,6 +174,22 @@ func Run(ctx context.Context, targets []target.Spec, cfg Config, out io.Writer) 
 	if math.IsNaN(cfg.Rate) || math.IsInf(cfg.Rate, 0) || cfg.Rate < 0 {
 		return Summary{}, errors.New("invalid rate: must be finite and >= 0")
 	}
+	if cfg.TargetTimeout < 0 {
+		return Summary{}, errors.New("invalid target-timeout: must be >= 0")
+	}
+	if cfg.VerifyCooldown < 0 {
+		return Summary{}, errors.New("invalid verify-cooldown: must be >= 0")
+	}
+	if cfg.Redactor != nil && cfg.IncludePEM {
+		return Summary{}, errors.New("invalid config: --redact and --include-pem are mutually exclusive")
+	}
+	if cfg.RootCAs == nil && len(cfg.CABundles) > 0 {
+		roots, err := x509diag.LoadCABundles(cfg.CABundles, cfg.IncludeSystemRoots)
+		if err != nil {
+			return Summary{}, fmt.Errorf("loading CA bundles: %w", err)
+		}
+		cfg.RootCAs = roots
+	}
 	if cfg.Concurrency < 1 {
 		cfg.Concurrency = 16
 	}
@@ -189,6 +201,14 @@ func Run(ctx context.Context, targets []target.Spec, cfg Config, out io.Writer) 
 	}
 	if cfg.TimeoutMax < cfg.TimeoutMin {
 		cfg.TimeoutMax = cfg.TimeoutMin
+	}
+	effectiveTargetTimeout := cfg.TargetTimeout
+	if effectiveTargetTimeout <= 0 {
+		if cfg.ProbePQC {
+			effectiveTargetTimeout = 3 * cfg.TimeoutMax
+		} else {
+			effectiveTargetTimeout = 2 * cfg.TimeoutMax
+		}
 	}
 	burst := cfg.Concurrency
 	if cfg.Rate > 0 && cfg.Rate < float64(cfg.Concurrency) {
@@ -204,34 +224,112 @@ func Run(ctx context.Context, targets []target.Spec, cfg Config, out io.Writer) 
 
 	jobs := make(chan target.Spec)
 	var writeMu sync.Mutex
-	var firstWriteErr error
+	var firstErr error
 	var summary Summary
-	emittedKeys := make(map[string]struct{})
+	emittedRawKeys := make(map[string]struct{})
+	emittedRedactedKeys := make(map[string]string)
 	enc := json.NewEncoder(out)
 	enc.SetEscapeHTML(false)
 
+	setFirstErr := func(err error) {
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+
 	emitRecord := func(rec schema.ScanRecord) bool {
+		rawKey := rec.EndpointKey
+		if cfg.Redactor != nil {
+			cfg.Redactor.RedactRecord(&rec)
+		}
 		rec.Normalize()
 		writeMu.Lock()
-		if firstWriteErr != nil || runCtx.Err() != nil {
+		if firstErr != nil || runCtx.Err() != nil {
 			writeMu.Unlock()
 			return false
 		}
-		if _, dup := emittedKeys[rec.EndpointKey]; dup {
+		if _, dup := emittedRawKeys[rawKey]; dup {
 			writeMu.Unlock()
 			return true
 		}
+		if cfg.Redactor != nil {
+			if prevRaw, exists := emittedRedactedKeys[rec.EndpointKey]; exists && prevRaw != rawKey {
+				setFirstErr(fmt.Errorf("redacted endpoint key collision between distinct targets (%s); re-run with a different redaction key or split target batch", rec.EndpointKey))
+				writeMu.Unlock()
+				cancel()
+				return false
+			}
+		}
 		if werr := enc.Encode(rec); werr != nil {
-			firstWriteErr = fmt.Errorf("writing scan record: %w", werr)
+			setFirstErr(fmt.Errorf("writing scan record: %w", werr))
 			writeMu.Unlock()
 			cancel()
 			return false
 		}
-		emittedKeys[rec.EndpointKey] = struct{}{}
+		emittedRawKeys[rawKey] = struct{}{}
+		if cfg.Redactor != nil {
+			emittedRedactedKeys[rec.EndpointKey] = rawKey
+		}
 		summary.Total++
 		updateSummary(&summary, rec.Grading)
 		writeMu.Unlock()
 		return true
+	}
+
+	processTarget := func(sp target.Spec) bool {
+		if runCtx.Err() != nil {
+			return false
+		}
+		budget := wireguard.NewTargetBudget(runCtx, effectiveTargetTimeout)
+		defer budget.Cancel()
+
+		hostKey := normalizeHostKey(sp.Host)
+		timeout := adapt.TimeoutFor(hostKey)
+		dnsTimeout := min(timeout, effectiveTargetTimeout)
+		dnsStart := time.Now()
+		resolvedIP, rerr := resolveTargetIP(runCtx, sp.Host, cfg.Exclusions, dnsTimeout)
+		budget.Deduct(time.Since(dnsStart))
+		if runCtx.Err() != nil {
+			return false
+		}
+		if rerr != nil {
+			return emitRecord(buildPreProbeErrorRecord(sp, cfg, rerr))
+		}
+		pinnedIP := resolvedIP.String()
+
+		// Acquire unified concurrency gate in strict lock order: ip:<ip> first,
+		// then host:<host> if distinct from the pinned IP. All aliases pointing to
+		// one IP share the same ip:<ip> slot and cannot exceed PerHostConcurrency.
+		// Budget remains unstarted so queue/rate-limit wait time is never charged.
+		releaseIP, err := gate.Acquire(runCtx, "ip:"+pinnedIP)
+		if err != nil {
+			return false
+		}
+		var releaseHost func()
+		if hostKey != pinnedIP {
+			releaseHost, err = gate.Acquire(runCtx, "host:"+hostKey)
+			if err != nil {
+				releaseIP()
+				return false
+			}
+		}
+		releaseAll := func() {
+			if releaseHost != nil {
+				releaseHost()
+			}
+			releaseIP()
+		}
+
+		if err := limiter.Wait(runCtx); err != nil {
+			releaseAll()
+			return false
+		}
+
+		budget.Start()
+		rec := scanOne(runCtx, sp, pinnedIP, cfg, dialer, adapt, budget)
+		releaseAll()
+
+		return emitRecord(rec)
 	}
 
 	var wg sync.WaitGroup
@@ -241,53 +339,7 @@ func Run(ctx context.Context, targets []target.Spec, cfg Config, out io.Writer) 
 		go func() {
 			defer wg.Done()
 			for sp := range jobs {
-				if runCtx.Err() != nil {
-					return
-				}
-				hostKey := normalizeHostKey(sp.Host)
-				timeout := adapt.TimeoutFor(hostKey)
-				resolvedIP, rerr := resolveTargetIP(runCtx, sp.Host, cfg.Exclusions, timeout)
-				if runCtx.Err() != nil {
-					return
-				}
-				if rerr != nil {
-					if !emitRecord(buildPreProbeErrorRecord(sp, cfg, rerr)) {
-						return
-					}
-					continue
-				}
-				pinnedIP := resolvedIP.String()
-
-				// Acquire unified concurrency gate in strict lock order: ip:<ip> first,
-				// then host:<host> if distinct from the pinned IP. All aliases pointing to
-				// one IP share the same ip:<ip> slot and cannot exceed PerHostConcurrency.
-				releaseIP, err := gate.Acquire(runCtx, "ip:"+pinnedIP)
-				if err != nil {
-					return
-				}
-				var releaseHost func()
-				if hostKey != pinnedIP {
-					releaseHost, err = gate.Acquire(runCtx, "host:"+hostKey)
-					if err != nil {
-						releaseIP()
-						return
-					}
-				}
-				releaseAll := func() {
-					if releaseHost != nil {
-						releaseHost()
-					}
-					releaseIP()
-				}
-
-				if err := limiter.Wait(runCtx); err != nil {
-					releaseAll()
-					return
-				}
-				rec := scanOne(runCtx, sp, pinnedIP, cfg, dialer, adapt)
-				releaseAll()
-
-				if !emitRecord(rec) {
+				if !processTarget(sp) {
 					return
 				}
 			}
@@ -305,19 +357,45 @@ sendLoop:
 	close(jobs)
 	wg.Wait()
 
-	if firstWriteErr != nil {
-		return summary, firstWriteErr
+	if firstErr != nil {
+		return summary, firstErr
 	}
 	return summary, ctx.Err()
 }
 
-func buildPreProbeErrorRecord(sp target.Spec, cfg Config, err error) schema.ScanRecord {
-	proto := sp.Scheme
-	detectedBy := "explicit_scheme"
-	if proto == "" {
-		proto = detect.ProtocolTLS
-		detectedBy = "default_tls"
+func resolvePreProbeProtocol(sp target.Spec) (proto, detectedBy string) {
+	switch strings.ToLower(strings.TrimSpace(sp.Scheme)) {
+	case "":
+		proto = detect.InferProtocolByPort(sp.Port)
+		if proto != detect.ProtocolTLS {
+			return proto, "default_port"
+		}
+		return detect.ProtocolTLS, "default_tls"
+	case "h3":
+		return schema.ProtocolQUIC, "explicit_scheme"
+	case "postgresql":
+		return schema.ProtocolPostgres, "explicit_scheme"
+	default:
+		return strings.ToLower(strings.TrimSpace(sp.Scheme)), "explicit_scheme"
 	}
+}
+
+func buildEndpointKey(sp target.Spec, resolvedProto, sni string) string {
+	epScheme := resolvedProto
+	if strings.EqualFold(strings.TrimSpace(sp.Scheme), "h3") {
+		epScheme = "h3"
+	}
+	canon := target.Spec{
+		Scheme: epScheme,
+		Host:   sp.Host,
+		Port:   sp.Port,
+		SNI:    sni,
+	}
+	return canon.EndpointKey()
+}
+
+func buildPreProbeErrorRecord(sp target.Spec, cfg Config, err error) schema.ScanRecord {
+	proto, detectedBy := resolvePreProbeProtocol(sp)
 	sni := sp.SNI
 	if proto == detect.ProtocolSSH {
 		sni = ""
@@ -345,13 +423,7 @@ func buildPreProbeErrorRecord(sp target.Spec, cfg Config, err error) schema.Scan
 			MiddleboxVerdict: "none",
 		}
 	}
-	canon := target.Spec{
-		Scheme: proto,
-		Host:   sp.Host,
-		Port:   sp.Port,
-		SNI:    sni,
-	}
-	rec.EndpointKey = canon.EndpointKey()
+	rec.EndpointKey = buildEndpointKey(sp, proto, sni)
 	rec.Grading = grade.Evaluate(&rec)
 	return rec
 }
@@ -363,94 +435,246 @@ func scanOne(
 	cfg Config,
 	dialer *net.Dialer,
 	adapt *ratelimit.AdaptiveTimeout,
+	budget *wireguard.TargetBudget,
 ) schema.ScanRecord {
 	hostKey := normalizeHostKey(sp.Host)
 	timeout := adapt.TimeoutFor(hostKey)
-	det := detect.Detect(ctx, dialer, pinnedIP, sp.Port, sp.Scheme, timeout)
 	dialAddr := net.JoinHostPort(pinnedIP, strconv.Itoa(sp.Port))
+	rawScheme := strings.ToLower(strings.TrimSpace(sp.Scheme))
 
-	resolved := pinnedIP
-	if det.ResolvedIP != "" {
-		resolved = det.ResolvedIP
-	}
-
-	sni := sp.SNI
-	if det.Protocol == detect.ProtocolSSH {
-		sni = ""
-	}
-	rec := schema.ScanRecord{
-		SchemaVersion:  schema.SchemaVersion,
-		ScanID:         cfg.ScanID,
-		ScannedAt:      time.Now().UTC().Format(time.RFC3339Nano),
-		ScannerVersion: cfg.ScannerVersion,
-		Target: schema.TargetInfo{
-			Host:               sp.Host,
-			ResolvedIP:         resolved,
-			Port:               sp.Port,
-			SNI:                sni,
-			Protocol:           det.Protocol,
-			ProtocolDetectedBy: det.DetectedBy,
-		},
-	}
-
-	userAgent := strings.TrimSpace(cfg.UserAgent)
-	if userAgent == "" {
-		userAgent = DefaultUserAgent(cfg.ScannerVersion)
-	}
-
-	if det.Protocol == detect.ProtocolSSH {
-		res := sshprobe.Probe(ctx, sp.Host, sp.Port, sshprobe.Options{
-			ProbePQC:  cfg.ProbePQC,
-			Timeout:   timeout,
-			Dialer:    dialer,
-			DialIP:    pinnedIP,
-			UserAgent: userAgent,
-		})
-		rec.Pass1Classical = res.Pass1
-		rec.Pass2PQC = res.Pass2
-		if res.ResolvedIP != "" {
-			rec.Target.ResolvedIP = res.ResolvedIP
+	if budget != nil && budget.Expired() && ctx.Err() == nil {
+		proto, detectedBy := resolvePreProbeProtocol(sp)
+		sni := sp.SNI
+		if proto == detect.ProtocolSSH {
+			sni = ""
 		}
-	} else {
-		res := tlsprobe.Probe(ctx, sp.Host, sp.Port, sp.SNI, tlsprobe.Options{
-			ProbePQC:   cfg.ProbePQC,
-			IncludePEM: cfg.IncludePEM,
-			RootCAs:    cfg.RootCAs,
-			Timeout:    timeout,
-			Dialer:     dialer,
-			DialIP:     pinnedIP,
-		})
-		if sp.Scheme == "" && (res.Pass1.Status == "protocol_mismatch" || res.Pass1.Status == "eof" || res.Pass1.Status == "reset") {
-			if isSSH, ip := detect.PeekSSHBanner(ctx, dialer, dialAddr, timeout); isSSH {
-				rec.Target.Protocol = detect.ProtocolSSH
-				rec.Target.ProtocolDetectedBy = "ssh_banner_fallback"
-				if ip != "" {
-					rec.Target.ResolvedIP = ip
-				}
-				sres := sshprobe.Probe(ctx, sp.Host, sp.Port, sshprobe.Options{
-					ProbePQC:  cfg.ProbePQC,
-					Timeout:   timeout,
-					Dialer:    dialer,
-					DialIP:    pinnedIP,
-					UserAgent: userAgent,
-				})
-				rec.Pass1Classical = sres.Pass1
-				rec.Pass2PQC = sres.Pass2
-				if sres.ResolvedIP != "" {
-					rec.Target.ResolvedIP = sres.ResolvedIP
-				}
-				goto finish
+		rec := schema.ScanRecord{
+			SchemaVersion:  schema.SchemaVersion,
+			ScanID:         cfg.ScanID,
+			ScannedAt:      time.Now().UTC().Format(time.RFC3339Nano),
+			ScannerVersion: cfg.ScannerVersion,
+			Target: schema.TargetInfo{
+				Host:               sp.Host,
+				ResolvedIP:         pinnedIP,
+				Port:               sp.Port,
+				SNI:                sni,
+				Protocol:           proto,
+				ProtocolDetectedBy: detectedBy,
+			},
+			Pass1Classical: schema.Pass1Result{
+				Status: "timeout",
+				Error:  context.DeadlineExceeded.Error(),
+			},
+		}
+		if cfg.ProbePQC {
+			rec.Pass2PQC = &schema.Pass2Result{
+				Status:           "skipped_pass1_failed",
+				MiddleboxVerdict: "none",
 			}
 		}
-		rec.Pass1Classical = res.Pass1
-		rec.Pass2PQC = res.Pass2
-		rec.Certificates = res.Certs
-		if res.ResolvedIP != "" {
-			rec.Target.ResolvedIP = res.ResolvedIP
+		rec.EndpointKey = buildEndpointKey(sp, rec.Target.Protocol, rec.Target.SNI)
+		rec.Grading = grade.Evaluate(&rec)
+		return rec
+	}
+
+	var rec schema.ScanRecord
+	if rawScheme == schema.ProtocolQUIC || rawScheme == "h3" {
+		// QUIC / HTTP/3 runs over UDP — skip TCP detect.Detect entirely.
+		alpn := []string{"h3", "hq-29"}
+		if rawScheme == "h3" {
+			alpn = []string{"h3"}
+		}
+		quicServerName := sp.SNI
+		if quicServerName == "" {
+			quicServerName = strings.Trim(sp.Host, "[]")
+		}
+		verifyHost := sp.SNI
+		if verifyHost == "" {
+			verifyHost = strings.Trim(sp.Host, "[]")
+		}
+		rec = schema.ScanRecord{
+			SchemaVersion:  schema.SchemaVersion,
+			ScanID:         cfg.ScanID,
+			ScannedAt:      time.Now().UTC().Format(time.RFC3339Nano),
+			ScannerVersion: cfg.ScannerVersion,
+			Target: schema.TargetInfo{
+				Host:               sp.Host,
+				ResolvedIP:         pinnedIP,
+				Port:               sp.Port,
+				SNI:                sp.SNI,
+				Protocol:           schema.ProtocolQUIC,
+				ProtocolDetectedBy: "explicit_scheme",
+			},
+		}
+		qres := quicprobe.Probe(ctx, quicprobe.Options{
+			DialAddr:   dialAddr,
+			Dialer:     dialer,
+			ServerName: quicServerName,
+			VerifyHost: verifyHost,
+			ALPN:       alpn,
+			ProbePQC:   cfg.ProbePQC,
+			IncludePEM: cfg.IncludePEM,
+			Timeout:    timeout,
+			Budget:     budget,
+			RootCAs:    cfg.RootCAs,
+		})
+		rec.Pass1Classical = qres.Pass1
+		rec.Pass2PQC = qres.Pass2
+		rec.Certificates = qres.Certs
+		if qres.ResolvedIP != "" {
+			rec.Target.ResolvedIP = qres.ResolvedIP
+		}
+	} else {
+		detCtx := ctx
+		var detCancel context.CancelFunc
+		if budget != nil {
+			detCtx, detCancel = budget.SubContext(timeout, 0.25)
+		}
+		det := detect.Detect(detCtx, dialer, pinnedIP, sp.Port, sp.Scheme, timeout)
+		if detCancel != nil {
+			detCancel()
+		}
+
+		resolved := pinnedIP
+		if det.ResolvedIP != "" {
+			resolved = det.ResolvedIP
+		}
+
+		sni := sp.SNI
+		if det.Protocol == detect.ProtocolSSH {
+			sni = ""
+		}
+		rec = schema.ScanRecord{
+			SchemaVersion:  schema.SchemaVersion,
+			ScanID:         cfg.ScanID,
+			ScannedAt:      time.Now().UTC().Format(time.RFC3339Nano),
+			ScannerVersion: cfg.ScannerVersion,
+			Target: schema.TargetInfo{
+				Host:               sp.Host,
+				ResolvedIP:         resolved,
+				Port:               sp.Port,
+				SNI:                sni,
+				Protocol:           det.Protocol,
+				ProtocolDetectedBy: det.DetectedBy,
+			},
+		}
+
+		userAgent := strings.TrimSpace(cfg.UserAgent)
+		if userAgent == "" {
+			userAgent = DefaultUserAgent(cfg.ScannerVersion)
+		}
+
+		if det.Err != nil && wireguard.IsWireLimitErr(det.Err) {
+			rec.Pass1Classical = schema.Pass1Result{
+				Status: "wire_limit_exceeded",
+				Error:  det.Err.Error(),
+			}
+			if cfg.ProbePQC {
+				rec.Pass2PQC = &schema.Pass2Result{
+					Status:           "skipped_pass1_failed",
+					MiddleboxVerdict: "none",
+				}
+			}
+		} else if det.Protocol == detect.ProtocolSSH {
+			res := sshprobe.Probe(ctx, sp.Host, sp.Port, sshprobe.Options{
+				ProbePQC:  cfg.ProbePQC,
+				Timeout:   timeout,
+				Dialer:    dialer,
+				DialIP:    pinnedIP,
+				UserAgent: userAgent,
+				Budget:    budget,
+			})
+			rec.Pass1Classical = res.Pass1
+			rec.Pass2PQC = res.Pass2
+			if res.ResolvedIP != "" {
+				rec.Target.ResolvedIP = res.ResolvedIP
+			}
+		} else {
+			tlsOpts := tlsprobe.Options{
+				ProbePQC:          cfg.ProbePQC,
+				IncludePEM:        cfg.IncludePEM,
+				RootCAs:           cfg.RootCAs,
+				Timeout:           timeout,
+				Dialer:            dialer,
+				DialIP:            pinnedIP,
+				Budget:            budget,
+				ReverseOrderProbe: cfg.ReverseOrderProbe,
+				VerifyCooldown:    cfg.VerifyCooldown,
+			}
+			isSTARTTLS := schema.IsSTARTTLSProtocol(det.Protocol)
+			if isSTARTTLS {
+				proto := det.Protocol
+				tlsOpts.DialFn = starttls.NewDialFn(func(dctx context.Context) (net.Conn, error) {
+					return dialer.DialContext(dctx, "tcp", dialAddr)
+				}, proto)
+				tlsOpts.NextProtos = []string{}
+				tlsOpts.ClassifyDialErr = starttls.ClassifyErr
+			}
+			res := tlsprobe.Probe(ctx, sp.Host, sp.Port, sp.SNI, tlsOpts)
+			fellBackToSSH := false
+			if sp.Scheme == "" &&
+				!isSTARTTLS &&
+				(res.Pass1.Status == "protocol_mismatch" || res.Pass1.Status == "eof" || res.Pass1.Status == "reset") &&
+				(budget == nil || !budget.Expired()) {
+				peekCtx := ctx
+				var peekCancel context.CancelFunc
+				if budget != nil {
+					peekCtx, peekCancel = budget.SubContext(timeout, 0.34)
+				}
+				isSSH, ip, berr := detect.PeekSSHBanner(peekCtx, dialer, dialAddr, timeout)
+				if peekCancel != nil {
+					peekCancel()
+				}
+				if wireguard.IsWireLimitErr(berr) {
+					rec.Target.Protocol = detect.ProtocolSSH
+					rec.Target.ProtocolDetectedBy = "ssh_banner_fallback_wire_limit"
+					if ip != "" {
+						rec.Target.ResolvedIP = ip
+					}
+					rec.Pass1Classical = schema.Pass1Result{
+						Status: "wire_limit_exceeded",
+						Error:  berr.Error(),
+					}
+					if cfg.ProbePQC {
+						rec.Pass2PQC = &schema.Pass2Result{
+							Status:           "skipped_pass1_failed",
+							MiddleboxVerdict: "none",
+						}
+					}
+					fellBackToSSH = true
+				} else if isSSH {
+					rec.Target.Protocol = detect.ProtocolSSH
+					rec.Target.ProtocolDetectedBy = "ssh_banner_fallback"
+					if ip != "" {
+						rec.Target.ResolvedIP = ip
+					}
+					sres := sshprobe.Probe(ctx, sp.Host, sp.Port, sshprobe.Options{
+						ProbePQC:  cfg.ProbePQC,
+						Timeout:   timeout,
+						Dialer:    dialer,
+						DialIP:    pinnedIP,
+						UserAgent: userAgent,
+						Budget:    budget,
+					})
+					rec.Pass1Classical = sres.Pass1
+					rec.Pass2PQC = sres.Pass2
+					if sres.ResolvedIP != "" {
+						rec.Target.ResolvedIP = sres.ResolvedIP
+					}
+					fellBackToSSH = true
+				}
+			}
+			if !fellBackToSSH {
+				rec.Pass1Classical = res.Pass1
+				rec.Pass2PQC = res.Pass2
+				rec.Certificates = res.Certs
+				if res.ResolvedIP != "" {
+					rec.Target.ResolvedIP = res.ResolvedIP
+				}
+			}
 		}
 	}
 
-finish:
 	if rec.Target.Protocol == detect.ProtocolSSH {
 		rec.Target.SNI = ""
 	}
@@ -458,13 +682,7 @@ finish:
 	if rec.Pass1Classical.Status == "ok" && rec.Pass1Classical.DurationMS > 0 {
 		adapt.Observe(hostKey, time.Duration(rec.Pass1Classical.DurationMS)*time.Millisecond)
 	}
-	canon := target.Spec{
-		Scheme: rec.Target.Protocol,
-		Host:   sp.Host,
-		Port:   sp.Port,
-		SNI:    rec.Target.SNI,
-	}
-	rec.EndpointKey = canon.EndpointKey()
+	rec.EndpointKey = buildEndpointKey(sp, rec.Target.Protocol, rec.Target.SNI)
 	rec.Grading = grade.Evaluate(&rec)
 	return rec
 }

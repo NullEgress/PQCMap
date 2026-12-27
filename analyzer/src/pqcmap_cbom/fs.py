@@ -119,12 +119,12 @@ def split_target_path(path: str | Path, label: str) -> tuple[str, str]:
     raw_path = os.fspath(path)
     if not raw_path or "\x00" in raw_path:
         raise ValueError(f"{label} path cannot be empty or contain NUL bytes")
-    if raw_path.endswith("/") or raw_path.endswith("\\"):
+    if raw_path.endswith(("/", "\\")):
         raise ValueError(f"{label} path {raw_path!r} must not end with a directory separator")
     expanded = os.path.expanduser(raw_path)
     if not expanded or "\x00" in expanded:
         raise ValueError(f"{label} path cannot be empty or contain NUL bytes")
-    if expanded.endswith("/") or expanded.endswith("\\"):
+    if expanded.endswith(("/", "\\")):
         raise ValueError(f"{label} path {raw_path!r} must not end with a directory separator")
     parent_raw, base_name = os.path.split(expanded)
     if (

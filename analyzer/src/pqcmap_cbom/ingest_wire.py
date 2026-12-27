@@ -12,8 +12,11 @@ from typing import BinaryIO, TextIO
 import duckdb
 
 from pqcmap_cbom.crypto_norm import (
+    ALLOWED_CHAIN_DIAGNOSTICS,
     ALLOWED_MIDDLEBOX_VERDICTS,
+    ALLOWED_PROTOCOLS,
     BLOCKING_MIDDLEBOX_VERDICTS,
+    TLS_BEARING_PROTOCOLS,
     canonical_serial,
     is_canonical_sha256_digest,
     is_canonical_ssh_fp,
@@ -32,7 +35,33 @@ _RFC3339_RE = re.compile(
     re.ASCII,
 )
 
-ALLOWED_PROTOCOLS: frozenset[str] = frozenset({"tls", "ssh"})
+ALLOWED_PASS_STATUSES: frozenset[str] = frozenset(
+    {
+        "ok",
+        "error",
+        "timeout",
+        "reset",
+        "eof",
+        "dial_timeout",
+        "dial_reset",
+        "connect_error",
+        "canceled",
+        "tls_alert",
+        "protocol_mismatch",
+        "unsupported",
+        "advertised_only",
+        "skipped_pass1_failed",
+        "skipped_legacy_tls",
+        "server_hello",
+        "handshake_other",
+        "invalid_record",
+        "unexpected_record",
+        "unknown",
+        "wire_limit_exceeded",
+        "starttls_unsupported",
+        "starttls_protocol_error",
+    }
+)
 ALLOWED_KEX_GRADES = {
     "CNSA_2_0",
     "HYBRID_NIST",
@@ -268,7 +297,20 @@ def ingest_wire_stream(
 ) -> tuple[str, int]:
     """Read and validate pqcmap NDJSON records with bounded reads, storing atomically in DuckDB."""
     records: list[
-        tuple[str, str, int, dict, datetime, str, bool | None, list[str], list[tuple]]
+        tuple[
+            str,
+            str,
+            int,
+            dict,
+            datetime,
+            str,
+            bool | None,
+            list[str],
+            list[tuple],
+            bool,
+            list[str],
+            str,
+        ]
     ] = []
     scan_ids: set[str] = set()
     seen_endpoints: set[str] = set()
@@ -329,6 +371,7 @@ def ingest_wire_stream(
             )
 
         sid = (_strict_str(obj.get("scan_id"), "scan_id", required=True) or "").strip()
+        rec_redacted = _strict_bool(obj.get("redacted"), "redacted", default=False)
         ek = (_strict_str(obj.get("endpoint_key"), "endpoint_key", required=True) or "").strip()
         target = obj.get("target")
         pass1 = obj.get("pass1_classical")
@@ -426,11 +469,60 @@ def ingest_wire_stream(
         ) or {}
 
         p1_status = _strict_str(pass1.get("status"), "pass1_classical.status") or "unknown"
+        if p1_status not in ALLOWED_PASS_STATUSES:
+            raise ValueError(
+                f"line {line_no}: invalid pass1_classical.status {p1_status!r}"
+            )
         p2_status = _strict_str(pass2.get("status"), "pass2_pqc.status") if pass2 else None
+        if (
+            pass2 is not None
+            and p2_status is not None
+            and p2_status != ""
+            and p2_status not in ALLOWED_PASS_STATUSES
+        ):
+            raise ValueError(f"line {line_no}: invalid pass2_pqc.status {p2_status!r}")
+        ctrl_status = _strict_str(ctrl.get("status"), "pass2_pqc.control_probe.status")
+        if (
+            ctrl_status is not None
+            and ctrl_status != ""
+            and ctrl_status not in ALLOWED_PASS_STATUSES
+        ):
+            raise ValueError(
+                f"line {line_no}: invalid pass2_pqc.control_probe.status {ctrl_status!r}"
+            )
+        raw_chain_diags = _strict_str_list(
+            tls1.get("chain_diagnostics"), "pass1_classical.tls.chain_diagnostics"
+        )
+        chain_diags: list[str] = []
+        for d_idx, diag in enumerate(raw_chain_diags):
+            if diag not in ALLOWED_CHAIN_DIAGNOSTICS:
+                raise ValueError(
+                    f"line {line_no}: invalid pass1_classical.tls.chain_diagnostics[{d_idx}] "
+                    f"{diag!r}"
+                )
+            chain_diags.append(diag)
+        chain_diags = sorted(set(chain_diags))
+        quic_info: dict[str, int | bool] = {}
+        if pass2 is not None:
+            for int_key in ("quic_initial_datagrams", "quic_initial_bytes", "quic_retry_count"):
+                if int_key in pass2 and pass2[int_key] is not None:
+                    iv = _strict_int(pass2[int_key], f"pass2_pqc.{int_key}")
+                    if iv is None or iv < 0:
+                        raise ValueError(
+                            f"line {line_no}: pass2_pqc.{int_key} must be a non-negative integer"
+                        )
+                    quic_info[int_key] = iv
+            for bool_key in ("reverse_order_verified", "control_probe_first"):
+                if bool_key in pass2 and pass2[bool_key] is not None:
+                    quic_info[bool_key] = _strict_bool(pass2[bool_key], f"pass2_pqc.{bool_key}")
+        quic_info_json = json.dumps(quic_info, sort_keys=True) if quic_info else "{}"
+
         raw_chain_verified = _strict_bool(
             tls1.get("chain_verified"), "pass1_classical.tls.chain_verified", default=False
         )
-        chain_verified: bool | None = raw_chain_verified if proto == "tls" else None
+        chain_verified: bool | None = (
+            raw_chain_verified if proto in TLS_BEARING_PROTOCOLS else None
+        )
         p1_tls_ver = _strict_str(tls1.get("version"), "pass1_classical.tls.version")
         p2_tls_ver = (
             _strict_str(pass2.get("negotiated_version"), "pass2_pqc.negotiated_version")
@@ -462,7 +554,7 @@ def ingest_wire_stream(
                     f"line {line_no}: inconsistent grading: CNSA_2_0_READY requires "
                     f"pass2_pqc.status='ok', got {p2_status!r}"
                 )
-            if proto == "tls":
+            if proto in TLS_BEARING_PROTOCOLS:
                 if not tls1:
                     raise ValueError(
                         f"line {line_no}: inconsistent grading: CNSA_2_0_READY TLS requires "
@@ -610,7 +702,7 @@ def ingest_wire_stream(
                     "auth_grade and chain_auth_grade in ('PQC_NIST', 'CNSA_2_0'), "
                     f"got auth={auth_g!r}, chain={chain_g!r}"
                 )
-            if proto == "tls":
+            if proto in TLS_BEARING_PROTOCOLS:
                 if chain_verified is not True:
                     raise ValueError(
                         f"line {line_no}: inconsistent grading: HYBRID_NIST_FULL TLS requires "
@@ -635,7 +727,7 @@ def ingest_wire_stream(
                     "auth_grade and chain_auth_grade in ('PQC_NIST', 'CNSA_2_0'), "
                     f"got auth={auth_g!r}, chain={chain_g!r}"
                 )
-            if proto == "tls" and chain_verified is not True:
+            if proto in TLS_BEARING_PROTOCOLS and chain_verified is not True:
                 raise ValueError(
                     f"line {line_no}: inconsistent grading: PARTIAL_AUTH_ONLY TLS requires "
                     "pass1_classical.tls.chain_verified=True"
@@ -739,6 +831,14 @@ def ingest_wire_stream(
                         f"line {line_no}: invalid certificates[{c_idx}].spki_sha256 "
                         f"digest {cert_spki_sha256!r}"
                     )
+                raw_ku = _strict_str_list(
+                    cert.get("key_usage"), f"certificates[{c_idx}].key_usage"
+                )
+                raw_eku = _strict_str_list(
+                    cert.get("ext_key_usage"), f"certificates[{c_idx}].ext_key_usage"
+                )
+                ku_norm = sorted({item.strip() for item in raw_ku if item.strip()})
+                eku_norm = sorted({item.strip() for item in raw_eku if item.strip()})
                 parsed_certs.append(
                     (
                         pos,
@@ -777,10 +877,12 @@ def ingest_wire_stream(
                         ),
                         is_ca,
                         is_self_signed,
+                        json.dumps(ku_norm),
+                        json.dumps(eku_norm),
                     )
                 )
 
-        if cnsa2_ok and proto == "tls":
+        if cnsa2_ok and proto in TLS_BEARING_PROTOCOLS:
             if not parsed_certs:
                 raise ValueError(
                     f"line {line_no}: inconsistent grading: CNSA_2_0_READY TLS requires "
@@ -816,6 +918,9 @@ def ingest_wire_stream(
                 chain_verified,
                 cnsa2_gaps,
                 parsed_certs,
+                rec_redacted,
+                chain_diags,
+                quic_info_json,
             )
         )
 
@@ -824,9 +929,14 @@ def ingest_wire_stream(
     if len(scan_ids) > 1:
         raise ValueError(f"expected single scan_id per ingest batch, found: {sorted(scan_ids)}")
 
+    redacted_flags = {bool(r[9]) for r in records}
+    if len(redacted_flags) > 1:
+        raise ValueError("mixed redacted and unredacted records in a single wire scan batch")
+
     scan_id = next(iter(scan_ids))
     now_iso = now_dt.isoformat()
-    earliest_iso = min(dt for _, _, _, _, dt, _, _, _, _ in records).isoformat()
+    earliest_iso = min(r[4] for r in records).isoformat()
+    scan_redacted = next(iter(redacted_flags))
     scanner_version = (
         _strict_str(records[0][3].get("scanner_version"), "scanner_version") or "unknown"
     )
@@ -847,8 +957,9 @@ def ingest_wire_stream(
         con.execute(
             """
             INSERT INTO scans (
-                scan_id, scanned_at, scanner_version, source_file, ingested_at, metadata_json
-            ) VALUES (?, ?, ?, ?, ?, ?)
+                scan_id, scanned_at, scanner_version, source_file, ingested_at,
+                metadata_json, redacted
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 scan_id,
@@ -857,10 +968,24 @@ def ingest_wire_stream(
                 source_label,
                 now_iso,
                 json.dumps({"record_count": len(records)}),
+                scan_redacted,
             ],
         )
 
-        for _, ek, _lno, rec, _, effective_mb, chain_verified, cnsa2_gaps, parsed_certs in records:
+        for (
+            _,
+            ek,
+            _lno,
+            rec,
+            _,
+            effective_mb,
+            chain_verified,
+            cnsa2_gaps,
+            parsed_certs,
+            _rec_redacted,
+            chain_diags,
+            quic_info_json,
+        ) in records:
             target = rec["target"]
             pass1 = rec["pass1_classical"]
             pass2 = rec.get("pass2_pqc")
@@ -935,7 +1060,8 @@ def ingest_wire_stream(
                     middlebox_verdict, downgrade_detected,
                     ssh_banner, ssh_host_key_algo, ssh_host_key_sha256,
                     kex_grade, auth_grade, chain_auth_grade, pqc_readiness,
-                    cnsa2_compliant, cnsa2_gaps_json, raw_record_json, chain_verified
+                    cnsa2_compliant, cnsa2_gaps_json, raw_record_json, chain_verified,
+                    chain_diagnostics_json, quic_info_json
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?, ?,
                     ?, ?, ?, ?, ?,
@@ -944,7 +1070,8 @@ def ingest_wire_stream(
                     ?, ?,
                     ?, ?, ?,
                     ?, ?, ?, ?,
-                    ?, ?, ?, ?
+                    ?, ?, ?, ?,
+                    ?, ?
                 )
                 """,
                 [
@@ -990,6 +1117,8 @@ def ingest_wire_stream(
                     json.dumps(cnsa2_gaps, sort_keys=True),
                     json.dumps(rec, sort_keys=True),
                     chain_verified,
+                    json.dumps(chain_diags),
+                    quic_info_json,
                 ],
             )
 
@@ -1000,8 +1129,9 @@ def ingest_wire_stream(
                         scan_id, endpoint_key, position, der_bytes, sha256, spki_sha256,
                         subject, issuer, sans_json, serial_hex, not_before, not_after,
                         pubkey_algo, pubkey_bits, pubkey_param, pubkey_oid,
-                        sig_algo, sig_oid, is_ca, is_self_signed
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        sig_algo, sig_oid, is_ca, is_self_signed,
+                        key_usage_json, eku_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [scan_id, ek, *cert_row],
                 )

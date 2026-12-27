@@ -1,55 +1,64 @@
-"""Collision-free deterministic pseudonymization for external briefs, CBOMs, and dashboards."""
+"""Stateless HMAC-SHA256 pseudonymization with exact Go <-> Python parity."""
 
 from __future__ import annotations
 
-import hashlib
+import base64
+import binascii
 import hmac
 import ipaddress
+import os
 import re
 import secrets
+import socket
+import struct
 import unicodedata
 import urllib.parse
+from collections.abc import Iterator
 
-from pqcmap_cbom.crypto_norm import KNOWN_SSH_ALGOS, KNOWN_SSH_AT_ALGOS
+from pqcmap_cbom.crypto_norm import (
+    KNOWN_SSH_ALGOS,
+    KNOWN_SSH_AT_ALGOS,
+    canonical_serial,
+    coarsen_rfc3339_month,
+)
 from pqcmap_cbom.crypto_norm import redact_ssh_algo as _redact_ssh_algo_impl
+from pqcmap_cbom.fs import read_bounded_regular_file
 
-_IPV4_RE = re.compile(r"(?<![a-zA-Z0-9.])((?:\d{1,3}+\.){3}+\d{1,3}+)(?![a-zA-Z0-9])(?!\.[0-9])")
+_ASCII_WS = " \t\r\n\f\v"
+_IPV4_RE = re.compile(
+    r"(?<![a-zA-Z0-9.])((?:\d{1,3}+\.){3}+\d{1,3}+)(?![a-zA-Z0-9])(?!\.[0-9])",
+    re.ASCII,
+)
 _SEMVER_TAIL_RE = re.compile(
     r"\.(?:alpha|beta|rc|pre|post|dev|patch|final)(?![a-zA-Z0-9])",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 _STRICT_VER_KW_RE = re.compile(
     r"(?:^|[\s(\[{,;\"'-])(?:"
     r"openssl|openssh|libressl|boringssl|wolfssl|gnutls|mbedtls|rustls|nss|liboqs|"
     r"python|golang|openjdk|linux|alpine|debian|ubuntu|glibc|version|ver|release"
     r")(?:[\s/=:_+-]+)$",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
-_PRIVATE_OR_SPECIAL_V4 = (
-    ipaddress.ip_network("0.0.0.0/8"),
-    ipaddress.ip_network("10.0.0.0/8"),
-    ipaddress.ip_network("100.64.0.0/10"),
-    ipaddress.ip_network("127.0.0.0/8"),
-    ipaddress.ip_network("169.254.0.0/16"),
-    ipaddress.ip_network("172.16.0.0/12"),
-    ipaddress.ip_network("192.0.2.0/24"),
-    ipaddress.ip_network("192.168.0.0/16"),
-    ipaddress.ip_network("198.18.0.0/15"),
-    ipaddress.ip_network("198.51.100.0/24"),
-    ipaddress.ip_network("203.0.113.0/24"),
-    ipaddress.ip_network("224.0.0.0/4"),
-    ipaddress.ip_network("240.0.0.0/4"),
-)
+_V6_ZERO12 = b"\x00" * 12
+_V6_RFC3849_PREFIX = b"\x20\x01\x0d\xb8"
 
-_HEX_GROUP_BEFORE_COLON_RE = re.compile(r"(?:^|[^0-9a-zA-Z])[0-9a-fA-F]{1,4}$")
+_HEX_GROUP_BEFORE_COLON_RE = re.compile(
+    r"(?:\A|[^0-9a-zA-Z])[0-9a-fA-F]{1,4}\Z",
+    re.ASCII,
+)
 _H4 = r"[0-9a-fA-F]{1,4}+(?![0-9a-zA-Z])(?!\.[0-9])"
+_H4_OPT = (
+    r"[0-9a-fA-F]{1,4}+(?![0-9a-zA-Z])(?!\.[0-9])"
+    r"(?![-_](?![0-9a-zA-Z_-]*+(?::[0-9a-zA-Z:]|\.[0-9])))"
+)
 _V4_TAIL = r"(?:\d{1,3}+\.){3}+\d{1,3}+"
 _V6_ZONE = r"(?:%[0-9a-zA-Z_]+(?:[.-][0-9a-zA-Z_]+)*+)?"
 _V6_CORE = (
     r"(?:"
-    rf"::(?:{_H4}(?::{_H4}){{0,6}}+(?::{_V4_TAIL})?|{_V4_TAIL})?"
+    rf"::(?:(?:{_H4}:){{0,5}}+{_V4_TAIL}|{_H4}(?::{_H4_OPT}){{0,6}}+)?"
     rf"|(?:{_H4}:){{6}}+(?:{_V4_TAIL}|{_H4}:{_H4})"
-    rf"|(?:{_H4}:){{1,7}}+:(?:(?:{_H4}:){{0,4}}+{_V4_TAIL}|{_H4}(?::{_H4}){{0,5}}+)?"
+    rf"|(?:{_H4}:){{1,7}}+:(?:(?:{_H4}:){{0,4}}+{_V4_TAIL}|{_H4}(?::{_H4_OPT}){{0,5}}+)?"
     rf"){_V6_ZONE}"
 )
 _PORT_TOK = r"[0-9a-zA-Z_-]++(?!\.[0-9])"
@@ -57,8 +66,9 @@ _IPV6_RE = re.compile(
     r"(?:"
     rf"\[(?P<b_addr>{_V6_CORE})\](?::(?P<b_port>{_PORT_TOK}))?"
     rf"|(?<![0-9a-zA-Z])(?P<u_addr>{_V6_CORE})(?:(?<!:):(?P<u_port>{_PORT_TOK}))?"
-    rf"(?![0-9a-zA-Z])(?!:(?!{_V4_TAIL}(?![0-9.]))[0-9a-zA-Z:])(?!\.[0-9])"
-    r")"
+    rf"(?![0-9a-zA-Z])(?!:(?!{_V4_TAIL}(?![0-9])(?!\.[0-9]))[0-9a-zA-Z:])(?!\.[0-9])"
+    r")",
+    re.ASCII,
 )
 
 _HOST_NON_ASCII_CATS: frozenset[str] = frozenset(
@@ -67,77 +77,157 @@ _HOST_NON_ASCII_CATS: frozenset[str] = frozenset(
 _HOST_TLD_NON_ASCII_CATS: frozenset[str] = frozenset(
     {"Lu", "Ll", "Lt", "Lm", "Lo", "Mn", "Mc"}
 )
-_REDACTED_HOST_RE = re.compile(r"\Ahost-[0-9a-f]{10}\.redacted\.local\Z")
+_REDACTED_HOST_RE = re.compile(
+    r"\Ahost-([0-9a-f]{10})([0-9a-f]{4})\.redacted\.local\Z",
+    re.ASCII,
+)
+_REDACTED_TOK_RE = re.compile(r"\Aredacted-([0-9a-f]{8})([0-9a-f]{4})\Z", re.ASCII)
+_REDACTED_PATH_RE = re.compile(r"\A/redacted/([0-9a-f]{8})([0-9a-f]{4})\Z", re.ASCII)
+_REDACTED_AT_TOK_RE = re.compile(
+    r"\Aredacted-([0-9a-f]{8})([0-9a-f]{4})@"
+    r"(?:host-([0-9a-f]{10})([0-9a-f]{4})\.)?redacted\.local\Z",
+    re.ASCII,
+)
 _NON_WS_AT_TOK_RE = re.compile(r"(?<!\S)[^\s@]*+@\S*+")
 _AT_QUOTE_CHARS: frozenset[str] = frozenset({'"', "'", "`"})
 _AT_OPEN_TO_CLOSE: dict[str, str] = {"(": ")", "[": "]", "{": "}", "<": ">"}
 _AT_CLOSE_TO_OPEN: dict[str, str] = {")": "(", "]": "[", "}": "{", ">": "<"}
 _AT_TRACKED_CHARS: tuple[str, ...] = ("(", ")", "[", "]", "{", "}", "<", ">", '"', "'", "`")
-_REDACTED_AT_TOK_RE = re.compile(
-    r"\Aredacted-[0-9a-f]{12}@(?:host-[0-9a-f]{10}\.)?redacted\.local\Z"
+_URI_SCHEME_ALPHA: frozenset[str] = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 )
-_URI_IN_TEXT_RE = re.compile(
-    r"(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]*://[^\s\"'<>`]+)"
+_URI_SCHEME_CONT: frozenset[str] = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-"
 )
+_URI_TAIL_RE = re.compile(r"[^\t\n\f\r \"'<>`]+")
 _SEMVER_TAG_RE = re.compile(
-    r"^v?\d+(?:\.\d+)+\.(?:alpha|beta|rc|pre|post|dev|patch|final)$",
-    re.IGNORECASE,
+    r"\Av?\d+(?:\.\d+)+\.(?:alpha|beta|rc|pre|post|dev|patch|final)\Z",
+    re.IGNORECASE | re.ASCII,
 )
-_SCHEME_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*)://(.*)$", re.DOTALL)
-_SAFE_PATH_EXTS = frozenset(
+_SCHEME_RE = re.compile(r"\A([a-zA-Z][a-zA-Z0-9+.-]*)://(.*)\Z", re.DOTALL | re.ASCII)
+_SNI_TARGET_SCHEMES: frozenset[str] = frozenset(
     {
-        "pem",
-        "crt",
-        "cer",
-        "der",
-        "key",
-        "pub",
-        "p12",
-        "pfx",
-        "jks",
-        "keystore",
-        "csr",
-        "crl",
-        "py",
-        "go",
-        "js",
-        "mjs",
-        "cjs",
-        "ts",
-        "tsx",
-        "jsx",
-        "java",
-        "c",
-        "h",
-        "cc",
-        "cpp",
-        "hpp",
-        "rs",
-        "rb",
-        "php",
-        "cs",
-        "kt",
-        "swift",
-        "json",
-        "jsonl",
-        "ndjson",
-        "yaml",
-        "yml",
-        "toml",
-        "xml",
-        "conf",
-        "cfg",
-        "ini",
-        "env",
-        "txt",
-        "md",
-        "html",
-        "log",
-        "sql",
-        "sh",
-        "bash",
+        "",
+        "auto",
+        "tls",
+        "quic",
+        "h3",
+        "smtp",
+        "imap",
+        "ldap",
+        "postgres",
+        "postgresql",
     }
 )
+_ALLOWED_DIGEST_LENS: frozenset[int] = frozenset({16, 20, 32, 48, 64})
+_ALLOWED_HEX_DIGEST_LENS: frozenset[int] = frozenset({32, 40, 64, 96, 128})
+_SHA256_PREFIXED_RE = re.compile(r"\Asha256:([0-9a-fA-F]{64})\Z", re.ASCII)
+_HEX_ONLY_RE = re.compile(r"\A[0-9a-fA-F]+\Z", re.ASCII)
+_SSH_B64_FP_RE = re.compile(r"\ASHA256:([A-Za-z0-9+/]{43})\Z", re.ASCII)
+_OID_RE = re.compile(r"\A[0-2](?:\.(?:0|[1-9][0-9]*))+\Z", re.ASCII)
+_SAFE_OID_PREFIXES: tuple[str, ...] = (
+    "2.16.840.1.101.",
+    "1.2.840.",
+    "1.3.101.",
+    "1.3.132.",
+    "1.3.6.1.5.5.7.",
+    "2.5.",
+    "1.3.14.",
+    "1.3.36.",
+    "0.4.0.",
+    "1.2.643.",
+    "1.2.156.",
+    "1.3.6.1.4.1.32473.",
+)
+_DOC_PEN_OID = "1.3.6.1.4.1.32473"
+_RFC2544_NET = ipaddress.IPv4Network("198.18.0.0/15")
+_RFC3849_NET = ipaddress.IPv6Network("2001:db8::/32")
+
+
+def _is_doc_redacted_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return True only for zone-free RFC 2544 (198.18.0.0/15) or RFC 3849 (2001:db8::/32) IPs."""
+    if isinstance(addr, ipaddress.IPv4Address):
+        return addr in _RFC2544_NET
+    if getattr(addr, "scope_id", None) is not None:
+        return False
+    return addr in _RFC3849_NET
+
+
+def mac(key_bytes: bytes, domain: str, data_bytes: bytes) -> bytes:
+    """Compute 32-byte domain-separated HMAC-SHA256 matching Go internal/redact."""
+    return hmac.digest(key_bytes, domain.encode("ascii") + b"\x00" + data_bytes, "sha256")
+
+
+def resolve_redact_key(
+    redact: bool,
+    key: str | None,
+    key_file: str | None,
+    env_val: str | None = None,
+) -> str | None:
+    """Resolve and validate the redaction key from CLI flags, key file, env, or CSPRNG."""
+    if not redact:
+        if key is not None or key_file is not None:
+            raise ValueError("--redact-key and --redact-key-file require --redact")
+        return None
+    if key is not None and key_file is not None:
+        raise ValueError("cannot specify both --redact-key and --redact-key-file")
+    if key_file is not None:
+        raw = read_bounded_regular_file(key_file, 4096, "redact key")
+        try:
+            decoded = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError("redact key file must be valid UTF-8") from exc
+        resolved = decoded.rstrip("\r\n")
+        if not resolved or not resolved.strip():
+            raise ValueError("redact key file must not be empty")
+        return resolved
+    if key is not None:
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("redact key must be a non-empty string")
+        return key
+    raw_env = os.environ.get("PQCMAP_REDACT_KEY") if env_val is None else env_val
+    if raw_env:
+        resolved_env = raw_env.rstrip("\r\n")
+        if not resolved_env.strip():
+            raise ValueError("PQCMAP_REDACT_KEY must not be empty or whitespace-only")
+        return resolved_env
+    return secrets.token_hex(32)
+
+
+def _iter_uri_spans(value: str) -> Iterator[tuple[int, int]]:
+    """Yield (start, end) URI spans matching Go's reURIInText in strict O(N) time."""
+    n = len(value)
+    last_end = 0
+    search_pos = 0
+    scheme_alpha = _URI_SCHEME_ALPHA
+    scheme_cont = _URI_SCHEME_CONT
+    tail_match = _URI_TAIL_RE.match
+    while search_pos < n:
+        sep = value.find("://", search_pos)
+        if sep < 0:
+            break
+        scheme_start = -1
+        i = sep - 1
+        while i >= last_end:
+            ch = value[i]
+            if ch in scheme_cont:
+                if ch in scheme_alpha:
+                    scheme_start = i
+                i -= 1
+            else:
+                break
+        tail_start = sep + 3
+        if scheme_start < 0:
+            search_pos = tail_start
+            continue
+        m = tail_match(value, tail_start)
+        if m is None:
+            search_pos = tail_start
+            continue
+        end = m.end()
+        yield scheme_start, end
+        last_end = end
+        search_pos = end
 
 
 def _trim_uri_token(raw: str) -> tuple[str, str]:
@@ -244,13 +334,6 @@ def _strip_outer_at_token_punct(raw: str) -> tuple[str, str, str]:
     return raw[:lo], raw[lo:hi], raw[hi:]
 
 
-def _is_safe_at_token(tok: str) -> bool:
-    """Allow only exact standard SSH @-algorithms (optional single +/- modifier) or sentinels."""
-    if tok in KNOWN_SSH_AT_ALGOS or _REDACTED_AT_TOK_RE.match(tok):
-        return True
-    return len(tok) > 1 and tok[0] in "+-" and tok[1:] in KNOWN_SSH_AT_ALGOS
-
-
 def _is_safe_ssh_list_item(tok: str) -> bool:
     if tok in KNOWN_SSH_ALGOS:
         return True
@@ -302,6 +385,35 @@ def _parse_ip_addr(raw: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
     return ipaddress.ip_address(norm)
 
 
+def _canonical_ipv6_bytes(packed: bytes) -> str:
+    """Return RFC 5952 compressed IPv6 from 16-byte big-endian bytes, matching Go netip."""
+    if packed[:12] == _V6_ZERO12:
+        return ipaddress.IPv6Address(packed).compressed
+    return socket.inet_ntop(socket.AF_INET6, packed)
+
+
+def _canonical_ipv6(addr: ipaddress.IPv6Address) -> str:
+    """Return RFC 5952 compressed IPv6 (zone stripped), matching Go netip.Addr.String()."""
+    return _canonical_ipv6_bytes(addr.packed)
+
+
+def _is_private_or_special_v4_bytes(packed: bytes) -> bool:
+    """Return True for RFC 1918/6598/3927/5737/2544/multicast/reserved IPv4 ranges."""
+    b0, b1, b2 = packed[0], packed[1], packed[2]
+    return (
+        b0 in (0, 10, 127)
+        or b0 >= 224
+        or (b0 == 100 and 64 <= b1 <= 127)
+        or (b0 == 169 and b1 == 254)
+        or (b0 == 172 and 16 <= b1 <= 31)
+        or (b0 == 192 and b1 == 168)
+        or (b0 == 192 and b1 == 0 and b2 == 2)
+        or (b0 == 198 and b1 in (18, 19))
+        or (b0 == 198 and b1 == 51 and b2 == 100)
+        or (b0 == 203 and b1 == 0 and b2 == 113)
+    )
+
+
 def _has_trailing_port_or_brackets(val: str) -> bool:
     if val.startswith("["):
         return True
@@ -325,7 +437,7 @@ def _looks_like_target_before_sni(left: str, right: str, scheme: str) -> bool:
     except ValueError:
         pass
     return bool(
-        scheme.lower() in {"", "tls", "auto"}
+        scheme.lower() in _SNI_TARGET_SCHEMES
         and sep
         and _is_valid_port(p_part)
         and "." in h_part
@@ -334,57 +446,83 @@ def _looks_like_target_before_sni(left: str, right: str, scheme: str) -> bool:
 
 
 class Redactor:
-    """Stable keyed HMAC pseudonymizer mapping hosts/IPs to collision-free documentation tokens."""
+    """Stateless keyed HMAC-SHA256 pseudonymizer with MAC-tagged idempotent sentinels."""
 
     def __init__(self, key: str | None = None) -> None:
         if key is not None and (not isinstance(key, str) or not key.strip()):
             raise ValueError("redact key must be a non-empty string")
-        raw_key = key.encode("utf-8") if key is not None else secrets.token_bytes(32)
-        self._key = raw_key
-        self._hosts: dict[str, str] = {}
-        self._ips: dict[str, str] = {}
-        self._tokens: dict[str, str] = {}
-        self._paths: dict[str, str] = {}
-        self._used_ips: set[str] = set()
-        self._used_hosts: set[str] = set()
-        self._used_tokens: set[str] = set()
-        self._used_paths: set[str] = set()
+        self._key = key.encode("utf-8") if key is not None else secrets.token_bytes(32)
 
-    def _digest(self, label: str, value: str) -> bytes:
-        return hmac.new(self._key, f"{label}:{value}".encode(), hashlib.sha256).digest()
+    def _mac(self, domain: str, data: bytes) -> bytes:
+        return mac(self._key, domain, data)
+
+    def _expand_mac(self, domain: str, raw: bytes, length: int) -> bytes:
+        out = bytearray()
+        counter = 0
+        while len(out) < length:
+            out.extend(self._mac(domain, bytes([counter]) + raw))
+            counter += 1
+        return bytes(out[:length])
+
+    def _is_valid_host_sentinel(self, value: str) -> bool:
+        m = _REDACTED_HOST_RE.match(value)
+        if not m:
+            return False
+        payload, tag = m.group(1), m.group(2)
+        expected = self._mac("sentinel-host", payload.encode("ascii"))[:2].hex()
+        return hmac.compare_digest(tag, expected)
+
+    def _is_valid_token_sentinel(self, value: str) -> bool:
+        m = _REDACTED_TOK_RE.match(value)
+        if not m:
+            return False
+        payload, tag = m.group(1), m.group(2)
+        expected = self._mac("sentinel-tok", payload.encode("ascii"))[:2].hex()
+        return hmac.compare_digest(tag, expected)
+
+    def _is_valid_path_sentinel(self, value: str) -> bool:
+        m = _REDACTED_PATH_RE.match(value)
+        if not m:
+            return False
+        payload, tag = m.group(1), m.group(2)
+        expected = self._mac("sentinel-path", payload.encode("ascii"))[:2].hex()
+        return hmac.compare_digest(tag, expected)
+
+    def _is_safe_at_token(self, tok: str) -> bool:
+        """Allow only exact standard SSH @-algorithms or MAC-verified redacted @-sentinels."""
+        if tok in KNOWN_SSH_AT_ALGOS:
+            return True
+        if len(tok) > 1 and tok[0] in "+-" and tok[1:] in KNOWN_SSH_AT_ALGOS:
+            return True
+        m = _REDACTED_AT_TOK_RE.match(tok)
+        if not m:
+            return False
+        tok_payload, tok_tag, host_payload, host_tag = m.groups()
+        exp_tok = self._mac("sentinel-tok", tok_payload.encode("ascii"))[:2].hex()
+        if not hmac.compare_digest(tok_tag, exp_tok):
+            return False
+        if host_payload is not None:
+            exp_host = self._mac("sentinel-host", host_payload.encode("ascii"))[:2].hex()
+            if not hmac.compare_digest(host_tag, exp_host):
+                return False
+        return True
+
+    def _pseudonymize_v4_bytes(self, packed: bytes) -> str:
+        canon = f"{packed[0]}.{packed[1]}.{packed[2]}.{packed[3]}"
+        d = self._mac("ipv4", canon.encode("ascii"))
+        return f"198.{18 + (d[0] & 1)}.{d[1]}.{1 + (d[2] % 254)}"
+
+    def _pseudonymize_v6_bytes(self, packed: bytes) -> str:
+        canon = _canonical_ipv6_bytes(packed)
+        d = self._mac("ipv6", canon.encode("ascii"))
+        return socket.inet_ntop(socket.AF_INET6, _V6_RFC3849_PREFIX + d[:12])
 
     def _pseudonymize_ip(self, addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str:
-        canon = addr.compressed
-        if canon in self._ips:
-            return self._ips[canon]
+        if addr.version == 4:
+            return self._pseudonymize_v4_bytes(addr.packed)
+        return self._pseudonymize_v6_bytes(addr.packed)
 
-        d = self._digest("ip", canon)
-        if addr.version == 6:
-            offset = 0
-            while True:
-                h = self._digest("ip6", f"{canon}:{offset}")
-                tok = f"2001:db8:{h[0]:02x}{h[1]:02x}:{h[2]:02x}{h[3]:02x}::{h[4]:02x}{h[5]:02x}"
-                if tok not in self._used_ips:
-                    break
-                offset += 1
-        else:
-            # 198.18.0.0/15 (RFC 2544 benchmarking block: 131,070 usable addresses).
-            num = int.from_bytes(d[:4], "big")
-            span = (1 << 17) - 2
-            slot = num % span
-            while True:
-                b2 = 18 + ((slot + 1) >> 16)
-                b3 = ((slot + 1) >> 8) & 0xFF
-                b4 = (slot + 1) & 0xFF
-                tok = f"198.{b2}.{b3}.{b4}"
-                if tok not in self._used_ips:
-                    break
-                slot = (slot + 1) % span
-        self._ips[canon] = tok
-        self._used_ips.add(tok)
-        return tok
-
-    def ip(self, value: str) -> str:
+    def ipv4(self, value: str) -> str:
         if not value:
             return value
         raw = value.strip()
@@ -393,53 +531,112 @@ class Redactor:
         try:
             addr = _parse_ip_addr(raw)
         except ValueError:
-            return self.host(raw) if raw else self.token(value)
+            return self.token(value)
         return self._pseudonymize_ip(addr)
 
-    def host(self, value: str) -> str:
+    def ipv6(self, value: str) -> str:
         if not value:
             return value
         raw = value.strip()
         if raw.startswith("[") and raw.endswith("]"):
+            raw = raw[1:-1].strip()
+        try:
+            addr = _parse_ip_addr(raw)
+        except ValueError:
+            return self.token(value)
+        return self._pseudonymize_ip(addr)
+
+    def _format_ip_for_scan(
+        self,
+        addr: ipaddress.IPv4Address | ipaddress.IPv6Address,
+        *,
+        scan_already_redacted: bool,
+    ) -> str:
+        if scan_already_redacted and _is_doc_redacted_ip(addr):
+            return str(addr) if addr.version == 4 else _canonical_ipv6(addr)
+        return self._pseudonymize_ip(addr)
+
+    def ip(self, value: str) -> str:
+        return self.ip_for_scan(value, scan_already_redacted=False)
+
+    def ip_for_scan(self, ip_str: str, *, scan_already_redacted: bool = False) -> str:
+        if not ip_str:
+            return ip_str
+        raw = ip_str.strip()
+        if raw.startswith("[") and raw.endswith("]"):
+            raw = raw[1:-1].strip()
+        try:
+            addr = _parse_ip_addr(raw)
+        except ValueError:
+            return (
+                self.host_for_scan(raw, scan_already_redacted=scan_already_redacted)
+                if raw
+                else self.token(ip_str)
+            )
+        return self._format_ip_for_scan(addr, scan_already_redacted=scan_already_redacted)
+
+    def _redact_hostname(self, host_key: str) -> str:
+        if self._is_valid_host_sentinel(host_key):
+            return host_key
+        payload = self._mac("host", host_key.encode("utf-8"))[:5].hex()
+        tag = self._mac("sentinel-host", payload.encode("ascii"))[:2].hex()
+        return f"host-{payload}{tag}.redacted.local"
+
+    def host(self, value: str) -> str:
+        return self.host_for_scan(value, scan_already_redacted=False)
+
+    def host_for_scan(self, host_str: str, *, scan_already_redacted: bool = False) -> str:
+        if not host_str:
+            return host_str
+        raw = host_str.strip()
+        if raw.startswith("[") and raw.endswith("]"):
             inner = raw[1:-1].strip()
             if not inner:
-                return self.token(value)
+                return self.token(host_str)
             try:
                 addr = _parse_ip_addr(inner)
-                return self._pseudonymize_ip(addr)
+                return self._format_ip_for_scan(
+                    addr, scan_already_redacted=scan_already_redacted
+                )
             except ValueError:
                 raw = inner
         key = raw.lower().rstrip(".")
         if not key:
-            return self.token(value)
-        if key in self._hosts:
-            return self._hosts[key]
-        try:
-            addr = _parse_ip_addr(key)
-            tok = self._pseudonymize_ip(addr)
-            self._hosts[key] = tok
-            return tok
-        except ValueError:
-            pass
-        offset = 0
-        while True:
-            h = self._digest("host", f"{key}:{offset}").hex()[:10]
-            tok = f"host-{h}.redacted.local"
-            if tok not in self._used_hosts:
-                break
-            offset += 1
-        self._hosts[key] = tok
-        self._used_hosts.add(tok)
-        return tok
+            return self.token(host_str)
+        prefix = ""
+        while key.startswith("*."):
+            prefix += "*."
+            key = key[2:]
+        if not key:
+            return self.token(host_str)
+        if not prefix:
+            try:
+                addr = _parse_ip_addr(key)
+                return self._format_ip_for_scan(
+                    addr, scan_already_redacted=scan_already_redacted
+                )
+            except ValueError:
+                pass
+        return f"{prefix}{self._redact_hostname(key)}"
 
-    def _redact_host_port(self, hp: str, *, bracket_bare_v6: bool) -> str:
+    def _redact_host_port(
+        self,
+        hp: str,
+        *,
+        bracket_bare_v6: bool,
+        scan_already_redacted: bool = False,
+    ) -> str:
         if not hp:
             return ""
         if hp.startswith("["):
             close = hp.find("]")
             if close < 0:
                 inner_bad = hp[1:].strip()
-                return self.host(inner_bad) if inner_bad else self.token(hp)
+                return (
+                    self.host_for_scan(inner_bad, scan_already_redacted=scan_already_redacted)
+                    if inner_bad
+                    else self.token(hp)
+                )
             inner = hp[1:close].strip()
             tail = hp[close + 1 :]
             if not inner:
@@ -447,10 +644,14 @@ class Redactor:
             else:
                 try:
                     addr = _parse_ip_addr(inner)
-                    red_ip = self._pseudonymize_ip(addr)
+                    red_ip = self._format_ip_for_scan(
+                        addr, scan_already_redacted=scan_already_redacted
+                    )
                     red_host = f"[{red_ip}]" if addr.version == 6 else red_ip
                 except ValueError:
-                    red_host = self.host(inner)
+                    red_host = self.host_for_scan(
+                        inner, scan_already_redacted=scan_already_redacted
+                    )
             if not tail:
                 return red_host
             if tail.startswith(":"):
@@ -465,23 +666,31 @@ class Redactor:
         if hp.count(":") >= 2:
             try:
                 addr = _parse_ip_addr(hp)
-                red_ip = self._pseudonymize_ip(addr)
+                red_ip = self._format_ip_for_scan(
+                    addr, scan_already_redacted=scan_already_redacted
+                )
                 return f"[{red_ip}]" if (addr.version == 6 and bracket_bare_v6) else red_ip
             except ValueError:
                 h_cand, _, p_cand = hp.rpartition(":")
                 if h_cand and p_cand:
                     try:
                         addr = _parse_ip_addr(h_cand)
-                        red_ip = self._pseudonymize_ip(addr)
+                        red_ip = self._format_ip_for_scan(
+                            addr, scan_already_redacted=scan_already_redacted
+                        )
                         red_p = p_cand if _is_valid_port(p_cand) else self.token(p_cand)
                         return f"[{red_ip}]:{red_p}" if addr.version == 6 else f"{red_ip}:{red_p}"
                     except ValueError:
                         pass
-                return self.host(hp)
+                return self.host_for_scan(hp, scan_already_redacted=scan_already_redacted)
 
         if hp.count(":") == 1:
             h_part, p_part = hp.split(":", 1)
-            red_h = self.host(h_part) if h_part else ""
+            red_h = (
+                self.host_for_scan(h_part, scan_already_redacted=scan_already_redacted)
+                if h_part
+                else ""
+            )
             if not p_part:
                 return red_h
             if _is_valid_port(p_part):
@@ -489,12 +698,17 @@ class Redactor:
             red_p = self.token(p_part)
             return f"{red_h}:{red_p}" if red_h else f":{red_p}"
 
-        return self.host(hp)
+        return self.host_for_scan(hp, scan_already_redacted=scan_already_redacted)
 
     def endpoint(self, endpoint_key: str) -> str:
-        if not endpoint_key:
-            return endpoint_key
-        m = _SCHEME_RE.match(endpoint_key)
+        return self.endpoint_for_scan(endpoint_key, scan_already_redacted=False)
+
+    def endpoint_for_scan(
+        self, endpoint: str, *, scan_already_redacted: bool = False
+    ) -> str:
+        if not endpoint:
+            return endpoint
+        m = _SCHEME_RE.match(endpoint)
         if m:
             scheme = m.group(1)
             scheme_prefix = f"{scheme}://"
@@ -503,7 +717,7 @@ class Redactor:
         else:
             scheme = ""
             scheme_prefix = ""
-            rest = endpoint_key
+            rest = endpoint
             has_scheme = False
 
         frag: str | None = None
@@ -524,20 +738,33 @@ class Redactor:
         if "@" in authority:
             left, right = authority.rsplit("@", 1)
             if _looks_like_target_before_sni(left, right, scheme):
-                red_left = self._redact_host_port(left, bracket_bare_v6=has_scheme)
-                red_right = self.host(right) if right else ""
+                red_left = self._redact_host_port(
+                    left,
+                    bracket_bare_v6=has_scheme,
+                    scan_already_redacted=scan_already_redacted,
+                )
+                red_right = (
+                    self.host_for_scan(right, scan_already_redacted=scan_already_redacted)
+                    if right
+                    else ""
+                )
                 red_auth = f"{red_left}@{red_right}" if red_right else red_left
             else:
                 red_user = self.token(left) if left else ""
-                red_hp = self._redact_host_port(right, bracket_bare_v6=has_scheme)
+                red_hp = self._redact_host_port(
+                    right,
+                    bracket_bare_v6=has_scheme,
+                    scan_already_redacted=scan_already_redacted,
+                )
                 red_auth = f"{red_user}@{red_hp}" if red_user else red_hp
         else:
-            red_auth = self._redact_host_port(authority, bracket_bare_v6=has_scheme)
+            red_auth = self._redact_host_port(
+                authority,
+                bracket_bare_v6=has_scheme,
+                scan_already_redacted=scan_already_redacted,
+            )
 
-        if not raw_path or raw_path == "/":
-            red_path = raw_path
-        else:
-            red_path = f"/{self.path(raw_path.lstrip('/'))}"
+        red_path = raw_path if not raw_path or raw_path == "/" else self.path(raw_path)
 
         red_query = ""
         if query is not None:
@@ -556,7 +783,15 @@ class Redactor:
                         k = urllib.parse.unquote_plus(raw_k)
                         v = urllib.parse.unquote_plus(raw_v)
                         if k.lower() == "sni":
-                            red_v = urllib.parse.quote_plus(self.host(v)) if v else ""
+                            red_v = (
+                                urllib.parse.quote_plus(
+                                    self.host_for_scan(
+                                        v, scan_already_redacted=scan_already_redacted
+                                    )
+                                )
+                                if v
+                                else ""
+                            )
                             out_parts.append(f"sni={red_v}")
                         else:
                             red_k = urllib.parse.quote_plus(self.token(k)) if k else ""
@@ -576,40 +811,105 @@ class Redactor:
     def path(self, value: str) -> str:
         if not value:
             return value
-        if value in self._paths:
-            return self._paths[value]
-        suffix = ""
-        base = value.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
-        if "." in base:
-            ext = base.rsplit(".", 1)[-1].lower()
-            if ext in _SAFE_PATH_EXTS:
-                suffix = f".{ext}"
-        offset = 0
-        while True:
-            h = self._digest("path", f"{offset}:{value}").hex()[:12]
-            tok = f"redacted/{h}{suffix}"
-            if tok not in self._used_paths:
-                break
-            offset += 1
-        self._paths[value] = tok
-        self._used_paths.add(tok)
-        return tok
+        if self._is_valid_path_sentinel(value):
+            return value
+        payload = self._mac("path", value.encode("utf-8"))[:4].hex()
+        tag = self._mac("sentinel-path", payload.encode("ascii"))[:2].hex()
+        return f"/redacted/{payload}{tag}"
 
     def token(self, value: str) -> str:
         if not value:
             return value
-        if value in self._tokens:
-            return self._tokens[value]
-        offset = 0
-        while True:
-            h = self._digest("tok", f"{offset}:{value}").hex()[:12]
-            tok = f"redacted-{h}"
-            if tok not in self._used_tokens:
-                break
-            offset += 1
-        self._tokens[value] = tok
-        self._used_tokens.add(tok)
-        return tok
+        if self._is_valid_token_sentinel(value):
+            return value
+        payload = self._mac("tok", value.encode("utf-8"))[:4].hex()
+        tag = self._mac("sentinel-tok", payload.encode("ascii"))[:2].hex()
+        return f"redacted-{payload}{tag}"
+
+    def digest_bytes(self, raw: bytes) -> bytes:
+        if not isinstance(raw, (bytes, bytearray)):
+            raise ValueError(f"digest must be bytes, got {type(raw).__name__}")
+        raw_bytes = bytes(raw)
+        n = len(raw_bytes)
+        if n not in _ALLOWED_DIGEST_LENS:
+            raise ValueError(
+                f"unsupported digest length {n}; expected one of {sorted(_ALLOWED_DIGEST_LENS)}"
+            )
+        sentinel_domain = f"sentinel-digest{n}"
+        expected_tag = self._mac(sentinel_domain, raw_bytes[: n - 4])[:4]
+        if hmac.compare_digest(raw_bytes[n - 4 :], expected_tag):
+            return raw_bytes
+        body = self._expand_mac(f"digest{n}", raw_bytes, n - 4)
+        tag = self._mac(sentinel_domain, body)[:4]
+        return body + tag
+
+    def sha256_digest(self, value: str) -> str:
+        if not value:
+            return value
+        m = _SHA256_PREFIXED_RE.match(value)
+        if m:
+            raw32 = bytes.fromhex(m.group(1))
+            return "sha256:" + self.digest_bytes(raw32).hex()
+        return self.token(value)
+
+    def hex_digest(self, value: str) -> str:
+        if not value:
+            return value
+        if len(value) in _ALLOWED_HEX_DIGEST_LENS and _HEX_ONLY_RE.match(value):
+            return self.digest_bytes(bytes.fromhex(value)).hex()
+        return self.token(value)
+
+    def ssh_fingerprint(self, value: str) -> str:
+        if not value:
+            return value
+        m = _SSH_B64_FP_RE.match(value)
+        if m:
+            b64_raw = m.group(1)
+            try:
+                raw32 = base64.b64decode(f"{b64_raw}=", validate=True)
+            except (ValueError, binascii.Error):
+                return self.token(value)
+            if (
+                len(raw32) == 32
+                and base64.b64encode(raw32).decode("ascii").rstrip("=") == b64_raw
+            ):
+                out_raw = self.digest_bytes(raw32)
+                return "SHA256:" + base64.b64encode(out_raw).decode("ascii").rstrip("=")
+        return self.token(value)
+
+    def serial_hex(self, value: str) -> str:
+        if not value:
+            return value
+        canon = canonical_serial(value)
+        if canon is None:
+            return self.token(value)
+        if 1 <= len(canon) <= 32:
+            cand = canon.zfill(32)
+            expected = self._mac("sentinel-serial", cand[:24].encode("ascii"))[:4].hex()
+            if hmac.compare_digest(cand[24:], expected):
+                return cand
+        body = self._mac("serial", canon.encode("ascii"))[:12].hex()
+        tag = self._mac("sentinel-serial", body.encode("ascii"))[:4].hex()
+        return f"{body}{tag}"
+
+    def oid(self, value: str) -> str:
+        if not value:
+            return value
+        s = value.strip()
+        if not _OID_RE.match(s):
+            return self.token(value)
+        if s.startswith(_SAFE_OID_PREFIXES) or s == _DOC_PEN_OID:
+            return s
+        a, b = struct.unpack(">II", self._mac("pen-oid", s.encode("ascii"))[:8])
+        return f"{_DOC_PEN_OID}.{a}.{b}"
+
+    def coarsen_date(self, ts: str) -> str:
+        if not ts:
+            return ts
+        try:
+            return coarsen_rfc3339_month(ts)
+        except ValueError:
+            return self.token(ts)
 
     def redact_ssh_algo(self, value: str) -> str:
         """Redact non-standard RFC 4251 '@<domain>' SSH algorithms; preserve standard ones."""
@@ -678,8 +978,11 @@ class Redactor:
                 out.append(raw)
                 continue
 
+            sentinel_cand = core
+            while sentinel_cand.startswith("*."):
+                sentinel_cand = sentinel_cand[2:]
             if (
-                _REDACTED_HOST_RE.match(core)
+                self._is_valid_host_sentinel(sentinel_cand)
                 or core.lower() == "redacted.local"
                 or _SEMVER_TAG_RE.match(core)
             ):
@@ -692,7 +995,7 @@ class Redactor:
 
         return "".join(out)
 
-    def _redact_plain_chunk(self, chunk: str) -> str:
+    def _redact_plain_chunk(self, chunk: str, *, scan_already_redacted: bool = False) -> str:
         if not chunk:
             return chunk
 
@@ -705,22 +1008,41 @@ class Redactor:
                 port = m.group("b_port")
                 bracketed = True
             else:
-                prefix = s_v6[: m.start()]
-                if prefix.endswith("::") or (
-                    prefix.endswith(":") and _HEX_GROUP_BEFORE_COLON_RE.search(prefix[:-1])
-                ):
+                start = m.start()
+                prev1 = s_v6[start - 1] if start >= 1 else ""
+                prev2 = s_v6[start - 2 : start] if start >= 2 else ""
+                if prev2 == "::":
                     return m.group(0)
+                if prev1 == ":":
+                    win_start = max(0, start - 6)
+                    prefix_win = s_v6[win_start : start - 1]
+                    if win_start > 0:
+                        prefix_win = "x" + prefix_win
+                    if _HEX_GROUP_BEFORE_COLON_RE.search(prefix_win):
+                        return m.group(0)
                 cand = m.group("u_addr")
-                if not cand or (cand.startswith("::") and prefix.endswith(":")):
+                if not cand or (cand.startswith("::") and prev1 == ":"):
                     return m.group(0)
                 port = m.group("u_port")
                 bracketed = False
-            norm_cand = cand.replace("%25", "%", 1) if "%25" in cand else cand
-            try:
-                addr = ipaddress.IPv6Address(norm_cand)
-            except ValueError:
-                return m.group(0)
-            red_ip = self._pseudonymize_ip(addr)
+            if "%" in cand:
+                norm_cand = cand.replace("%25", "%", 1) if "%25" in cand else cand
+                try:
+                    addr = ipaddress.IPv6Address(norm_cand)
+                except ValueError:
+                    return m.group(0)
+                red_ip = self._format_ip_for_scan(
+                    addr, scan_already_redacted=scan_already_redacted
+                )
+            else:
+                try:
+                    packed = socket.inet_pton(socket.AF_INET6, cand)
+                except OSError:
+                    return m.group(0)
+                if scan_already_redacted and packed[:4] == _V6_RFC3849_PREFIX:
+                    red_ip = _canonical_ipv6_bytes(packed)
+                else:
+                    red_ip = self._pseudonymize_v6_bytes(packed)
             if port:
                 red_port = port if _is_valid_port(port) else self.token(port)
                 return f"[{red_ip}]:{red_port}"
@@ -733,14 +1055,18 @@ class Redactor:
         def repl_v4(m: re.Match[str]) -> str:
             cand = m.group(1)
             try:
-                addr = ipaddress.IPv4Address(cand)
-            except ValueError:
+                packed = socket.inet_pton(socket.AF_INET, cand)
+            except OSError:
                 return cand
-            if not any(addr in net for net in _PRIVATE_OR_SPECIAL_V4):
-                prefix = s_v4[: m.start()]
-                if _STRICT_VER_KW_RE.search(prefix) or _SEMVER_TAIL_RE.match(s_v4[m.end() :]):
+            if not _is_private_or_special_v4_bytes(packed):
+                start = m.start()
+                if _STRICT_VER_KW_RE.search(
+                    s_v4, max(0, start - 48), start
+                ) or _SEMVER_TAIL_RE.match(s_v4, m.end()):
                     return cand
-            return self._pseudonymize_ip(addr)
+            if scan_already_redacted and packed[0] == 198 and packed[1] in (18, 19):
+                return f"{packed[0]}.{packed[1]}.{packed[2]}.{packed[3]}"
+            return self._pseudonymize_v4_bytes(packed)
 
         return _IPV4_RE.sub(repl_v4, s_v4) if "." in s_v4 else s_v4
 
@@ -748,7 +1074,7 @@ class Redactor:
         lead, core, trail = _strip_outer_at_token_punct(raw)
         if core == "@":
             return raw
-        if _is_safe_at_token(core):
+        if self._is_safe_at_token(core):
             return f"{lead}{core}{trail}"
         if "," in core and '"' not in core and "'" not in core:
             items = core.split(",")
@@ -756,7 +1082,7 @@ class Redactor:
                 red_items = [
                     item
                     if (
-                        _is_safe_at_token(item)
+                        self._is_safe_at_token(item)
                         if "@" in item
                         else _is_safe_ssh_list_item(item)
                     )
@@ -766,37 +1092,65 @@ class Redactor:
                 return f"{lead}{','.join(red_items)}{trail}"
         return f"{lead}{self.token(core)}{trail}"
 
-    def _redact_non_uri_segment(self, segment: str) -> str:
+    def _redact_non_uri_segment(
+        self, segment: str, *, scan_already_redacted: bool = False
+    ) -> str:
         if not segment:
             return segment
         if "@" not in segment:
-            return self._redact_plain_chunk(segment)
+            return self._redact_plain_chunk(segment, scan_already_redacted=scan_already_redacted)
         parts: list[str] = []
         pos = 0
         for m in _NON_WS_AT_TOK_RE.finditer(segment):
             if m.start() > pos:
-                parts.append(self._redact_plain_chunk(segment[pos : m.start()]))
+                parts.append(
+                    self._redact_plain_chunk(
+                        segment[pos : m.start()],
+                        scan_already_redacted=scan_already_redacted,
+                    )
+                )
             parts.append(self._redact_at_token(m.group(0)))
             pos = m.end()
         if pos < len(segment):
-            parts.append(self._redact_plain_chunk(segment[pos:]))
+            parts.append(
+                self._redact_plain_chunk(
+                    segment[pos:], scan_already_redacted=scan_already_redacted
+                )
+            )
         return "".join(parts)
 
-    def text(self, value: str) -> str:
+    def text(self, value: str, *, scan_already_redacted: bool = False) -> str:
         if not value:
             return value
         if "://" not in value:
-            return self._redact_non_uri_segment(value)
+            return self._redact_non_uri_segment(
+                value, scan_already_redacted=scan_already_redacted
+            )
         parts: list[str] = []
         pos = 0
-        for m in _URI_IN_TEXT_RE.finditer(value):
-            if m.start() > pos:
-                parts.append(self._redact_non_uri_segment(value[pos : m.start()]))
-            uri, tail = _trim_uri_token(m.group(1))
-            parts.append(self.endpoint(uri))
+        for start, end in _iter_uri_spans(value):
+            if start > pos:
+                parts.append(
+                    self._redact_non_uri_segment(
+                        value[pos:start],
+                        scan_already_redacted=scan_already_redacted,
+                    )
+                )
+            uri, tail = _trim_uri_token(value[start:end])
+            parts.append(
+                self.endpoint_for_scan(uri, scan_already_redacted=scan_already_redacted)
+            )
             if tail:
-                parts.append(self._redact_non_uri_segment(tail))
-            pos = m.end()
+                parts.append(
+                    self._redact_non_uri_segment(
+                        tail, scan_already_redacted=scan_already_redacted
+                    )
+                )
+            pos = end
         if pos < len(value):
-            parts.append(self._redact_non_uri_segment(value[pos:]))
+            parts.append(
+                self._redact_non_uri_segment(
+                    value[pos:], scan_already_redacted=scan_already_redacted
+                )
+            )
         return "".join(parts)

@@ -6,7 +6,18 @@ import base64
 import binascii
 import hashlib
 import re
+from datetime import UTC, date, datetime
 from typing import Any
+
+ALLOWED_PROTOCOLS: frozenset[str] = frozenset(
+    {"tls", "ssh", "quic", "smtp", "imap", "ldap", "postgres"}
+)
+
+TLS_BEARING_PROTOCOLS: frozenset[str] = frozenset(
+    {"tls", "quic", "smtp", "imap", "ldap", "postgres"}
+)
+
+STARTTLS_PROTOCOLS: frozenset[str] = frozenset({"smtp", "imap", "ldap", "postgres"})
 
 BLOCKING_MIDDLEBOX_VERDICTS: frozenset[str] = frozenset(
     {
@@ -14,18 +25,64 @@ BLOCKING_MIDDLEBOX_VERDICTS: frozenset[str] = frozenset(
         "pqc_codepoint_intolerance",
         "downgrade_detected",
         "pqc_rejected_tls_alert",
+        "quic_udp_fragmentation_drop",
+        "quic_anti_amplification_stall",
     }
 )
 
-ALLOWED_MIDDLEBOX_VERDICTS: frozenset[str] = frozenset(
+ALLOWED_MIDDLEBOX_VERDICTS: frozenset[str] = BLOCKING_MIDDLEBOX_VERDICTS | frozenset(
     {
         "none",
-        "middlebox_mtu_intolerance",
-        "pqc_codepoint_intolerance",
-        "downgrade_detected",
-        "pqc_rejected_tls_alert",
         "inconclusive",
         "unknown_interference",
+        "stateful_ips_rate_limit",
+    }
+)
+
+ALLOWED_CHAIN_DIAGNOSTICS: frozenset[str] = frozenset(
+    {
+        "expired",
+        "not_yet_valid",
+        "untrusted_root",
+        "missing_intermediate",
+        "hostname_mismatch",
+        "self_signed",
+        "weak_leaf_signature",
+        "weak_intermediate_signature",
+        "weak_root_signature",
+        "policy_or_eku_mismatch",
+    }
+)
+
+ALLOWED_MATCH_REASONS: frozenset[str] = frozenset(
+    {
+        "exact_cert_sha256",
+        "exact_spki_sha256",
+        "exact_ssh_host_key",
+        "exact_ssh_host_key_sha256",
+        "exact_issuer_serial",
+        "cert_cn_hostname_match",
+        "cert_subject_name_match",
+        "cert_name_hostname_match",
+        "location_hostname_match",
+        "inventory_image_ref",
+        "inventory_repo_path",
+        "ssh_asset_hostname_match",
+        "no_matching_cbom_asset",
+        "vulnerable_asset_not_observed_on_wire",
+        "unverified_single_scan",
+        "excluded_ca_cert",
+        "excluded_non_server_eku",
+    }
+)
+
+NON_SERVER_EKUS: frozenset[str] = frozenset(
+    {
+        "clientAuth",
+        "codeSigning",
+        "emailProtection",
+        "timeStamping",
+        "ocspSigning",
     }
 )
 
@@ -521,6 +578,11 @@ KNOWN_CERT_SIG_ALGOS: frozenset[str] = frozenset(
 _ASCII_WS = " \t\r\n\f\v"
 _ASCII_B64_WS = " \t\r\n"
 _ASCII_B64_WS_RE = re.compile(r"[ \t\r\n]+", re.ASCII)
+_RFC3339_DATE_RE = re.compile(r"\A\d{4}-\d{2}-\d{2}\Z", re.ASCII)
+_RFC3339_DATETIME_RE = re.compile(
+    r"\A\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)\Z",
+    re.ASCII,
+)
 _CANONICAL_SHA256_DIGEST_RE = re.compile(r"\A(?:sha256:)?[0-9a-fA-F]{64}\Z", re.ASCII)
 _CANONICAL_SSH_B64_FP_RE = re.compile(r"\ASHA256:([A-Za-z0-9+/]{43})=?\Z", re.ASCII)
 _PURE_HEX_SERIAL_RE = re.compile(r"\A(?:0[xX])?[0-9a-fA-F]+\Z", re.ASCII)
@@ -542,6 +604,31 @@ _MAX_DER_DEPTH = 16
 _DER_ALLOWED_CONSTRUCTED_UNIVERSAL_TAGS: frozenset[int] = frozenset(
     {0x08, 0x0B, 0x10, 0x11}
 )
+
+
+def coarsen_rfc3339_month(val: str) -> str:
+    """Coarsen an RFC 3339 datetime (in UTC) or YYYY-MM-DD date to month granularity."""
+    if not isinstance(val, str):
+        raise ValueError(f"timestamp must be a string, got {type(val).__name__}")
+    if not val:
+        return ""
+    if _RFC3339_DATE_RE.match(val):
+        try:
+            d = date.fromisoformat(val)
+        except ValueError as exc:
+            raise ValueError(f"invalid RFC 3339 date {val!r}") from exc
+        return f"{d.year:04d}-{d.month:02d}-01"
+    if _RFC3339_DATETIME_RE.match(val):
+        norm = val[:-1] + "+00:00" if val.endswith(("Z", "z")) else val
+        try:
+            dt = datetime.fromisoformat(norm)
+            if dt.tzinfo is None:
+                raise ValueError(f"timestamp missing timezone: {val!r}")
+            dt_utc = dt.astimezone(UTC)
+        except (ValueError, OverflowError) as exc:
+            raise ValueError(f"invalid RFC 3339 timestamp {val!r}") from exc
+        return f"{dt_utc.year:04d}-{dt_utc.month:02d}-01T00:00:00Z"
+    raise ValueError(f"invalid RFC 3339 date or timestamp {val!r}")
 
 
 def is_canonical_sha256_digest(value: str | None) -> bool:
@@ -592,7 +679,7 @@ def canonical_serial(value: str | None) -> str | None:
     return raw_hex.lower().lstrip("0") or "0"
 
 
-def _read_der_tlv(
+def read_der_tlv(
     data: bytes, offset: int, limit: int
 ) -> tuple[int, bool, int, int, int] | None:
     """Parse one X.690 minimal definite-length DER TLV within data[offset:limit]."""
@@ -658,7 +745,7 @@ def _read_der_tlv(
     return b0, is_constructed, tag_num, val_start, val_end
 
 
-def _is_valid_der_oid(oid_bytes: bytes) -> bool:
+def is_valid_der_oid(oid_bytes: bytes) -> bool:
     """Validate X.690 §8.19 minimal base-128 DER OBJECT IDENTIFIER content octets."""
     if not oid_bytes or (oid_bytes[-1] & 0x80) != 0:
         return False
@@ -670,9 +757,13 @@ def _is_valid_der_oid(oid_bytes: bytes) -> bool:
     return True
 
 
+_read_der_tlv = read_der_tlv
+_is_valid_der_oid = is_valid_der_oid
+
+
 def _validate_der_element(data: bytes, offset: int, limit: int) -> int | None:
     """Iteratively validate one DER TLV (including nested constructed children) up to depth 16."""
-    top = _read_der_tlv(data, offset, limit)
+    top = read_der_tlv(data, offset, limit)
     if top is None:
         return None
     b0, is_constructed, tag_num, val_start, val_end = top
@@ -689,7 +780,7 @@ def _validate_der_element(data: bytes, offset: int, limit: int) -> int | None:
             prev_raw: bytes | None = None
             pos = c_start
             while pos < c_end:
-                child = _read_der_tlv(data, pos, c_end)
+                child = read_der_tlv(data, pos, c_end)
                 if child is None:
                     return None
                 nb0, n_const, n_tag, n_start, n_end = child
@@ -707,7 +798,7 @@ def _validate_der_element(data: bytes, offset: int, limit: int) -> int | None:
         elif c_class == 0:
             if c_tag == 0x05 and c_end != c_start:
                 return None
-            if c_tag == 0x06 and not _is_valid_der_oid(data[c_start:c_end]):
+            if c_tag == 0x06 and not is_valid_der_oid(data[c_start:c_end]):
                 return None
             if c_tag == 0x03:
                 if c_end - c_start < 1:
@@ -735,7 +826,7 @@ def _is_valid_der_spki(der: bytes) -> bool:
     """Strictly validate X.690 DER SubjectPublicKeyInfo consuming exact len(der)."""
     if len(der) < 2:
         return False
-    outer = _read_der_tlv(der, 0, len(der))
+    outer = read_der_tlv(der, 0, len(der))
     if outer is None:
         return False
     b0, is_const, tag_num, seq_start, seq_end = outer
@@ -743,20 +834,20 @@ def _is_valid_der_spki(der: bytes) -> bool:
         return False
 
     # Child 1: AlgorithmIdentifier ::= SEQUENCE { algorithm OBJECT IDENTIFIER, parameters ANY OPT }
-    alg_tlv = _read_der_tlv(der, seq_start, seq_end)
+    alg_tlv = read_der_tlv(der, seq_start, seq_end)
     if alg_tlv is None:
         return False
     alg_b0, alg_const, alg_tag, alg_start, alg_end = alg_tlv
     if alg_b0 != 0x30 or not alg_const or alg_tag != 0x10:
         return False
 
-    oid_tlv = _read_der_tlv(der, alg_start, alg_end)
+    oid_tlv = read_der_tlv(der, alg_start, alg_end)
     if oid_tlv is None:
         return False
     oid_b0, oid_const, oid_tag, oid_start, oid_end = oid_tlv
     if oid_b0 != 0x06 or oid_const or oid_tag != 0x06:
         return False
-    if not _is_valid_der_oid(der[oid_start:oid_end]):
+    if not is_valid_der_oid(der[oid_start:oid_end]):
         return False
 
     if oid_end < alg_end:
@@ -765,7 +856,7 @@ def _is_valid_der_spki(der: bytes) -> bool:
             return False
 
     # Child 2: subjectPublicKey BIT STRING (unused_bits == 0, len >= 2), consuming exact seq_end.
-    bit_tlv = _read_der_tlv(der, alg_end, seq_end)
+    bit_tlv = read_der_tlv(der, alg_end, seq_end)
     if bit_tlv is None:
         return False
     bit_b0, bit_const, bit_tag, bit_start, bit_end = bit_tlv

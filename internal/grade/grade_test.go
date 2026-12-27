@@ -1,11 +1,12 @@
 package grade
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/shade/pqcmap/internal/detect"
-	"github.com/shade/pqcmap/internal/schema"
+	"github.com/NullEgress/PQCMap/internal/detect"
+	"github.com/NullEgress/PQCMap/internal/schema"
 )
 
 func TestEvaluateTLSMatrix(t *testing.T) {
@@ -895,5 +896,379 @@ func TestPartialAuthOnlyRequiresVerifiedChain(t *testing.T) {
 	})
 	if sshUnverifiedPQCCert.ChainAuthGrade != AuthUnknown || sshUnverifiedPQCCert.PQCReadiness != ReadinessNone {
 		t.Fatalf("expected unverified SSH PQC host cert with classical KEX to grade NONE, got %+v", sshUnverifiedPQCCert)
+	}
+}
+func TestP0EvaluateAllTLSBearingProtocols(t *testing.T) {
+	// Invariant 1: schema.IsTLSBearingProtocol protocols (tls, quic, smtp, imap, ldap, postgres)
+	// MUST all be graded via TLS evaluation (never unsupported error).
+	tlsBearingProtos := []string{"tls", "quic", "smtp", "imap", "ldap", "postgres"}
+	for _, proto := range tlsBearingProtos {
+		t.Run(proto, func(t *testing.T) {
+			rec := &schema.ScanRecord{
+				Target: schema.TargetInfo{Protocol: proto},
+				Pass1Classical: schema.Pass1Result{
+					Status: "ok",
+					TLS: &schema.TLSInfo{
+						Version:       "TLS 1.3",
+						CipherSuite:   "TLS_AES_256_GCM_SHA384",
+						CurveID:       "SecP384r1MLKEM1024",
+						ChainVerified: true,
+					},
+				},
+				Pass2PQC: &schema.Pass2Result{
+					Status:              "ok",
+					NegotiatedVersion:   "TLS 1.3",
+					NegotiatedCipherSuite: "TLS_AES_256_GCM_SHA384",
+					NegotiatedCurveID:     "SecP384r1MLKEM1024",
+					CNSA2KEXSupported:     true,
+					MiddleboxVerdict:      "none",
+				},
+				Certificates: []schema.CertRecord{
+					{Position: 0, PublicKeyAlgorithm: "ML-DSA-87", SignatureAlgorithm: "ML-DSA-87"},
+				},
+			}
+			g := Evaluate(rec)
+			if g.PQCReadiness == ReadinessError {
+				t.Fatalf("protocol %s graded as ERROR (unsupported), expected TLS path grading: %+v", proto, g)
+			}
+			if g.MiddleboxStatus != "none" {
+				t.Fatalf("protocol %s MiddleboxStatus=%q, want 'none'", proto, g.MiddleboxStatus)
+			}
+		})
+	}
+}
+
+func TestP0MiddleboxVerdictBlockingVsNonBlocking(t *testing.T) {
+	// Invariant 2: All 6 blocking middlebox verdicts MUST grade BLOCKED_MIDDLEBOX and CNSA2Compliant==false.
+	blockingVerdicts := []string{
+		"middlebox_mtu_intolerance",
+		"pqc_codepoint_intolerance",
+		"downgrade_detected",
+		"pqc_rejected_tls_alert",
+		"quic_udp_fragmentation_drop",
+		"quic_anti_amplification_stall",
+	}
+	for _, verdict := range blockingVerdicts {
+		t.Run("blocking_"+verdict, func(t *testing.T) {
+			rec := &schema.ScanRecord{
+				Target: schema.TargetInfo{Protocol: "tls"},
+				Pass1Classical: schema.Pass1Result{
+					Status: "ok",
+					TLS: &schema.TLSInfo{
+						Version:       "TLS 1.3",
+						CipherSuite:   "TLS_AES_256_GCM_SHA384",
+						CurveID:       "SecP384r1MLKEM1024",
+						ChainVerified: true,
+					},
+				},
+				Pass2PQC: &schema.Pass2Result{
+					Status:         "timeout",
+					MiddleboxVerdict: verdict,
+				},
+				Certificates: []schema.CertRecord{
+					{Position: 0, PublicKeyAlgorithm: "ML-DSA-87", SignatureAlgorithm: "ML-DSA-87"},
+				},
+			}
+			g := Evaluate(rec)
+			if g.PQCReadiness != ReadinessBlockedMB {
+				t.Fatalf("verdict %q: PQCReadiness=%q, want %q", verdict, g.PQCReadiness, ReadinessBlockedMB)
+			}
+			if g.CNSA2Compliant {
+				t.Fatalf("verdict %q: CNSA2Compliant=%v, want false", verdict, g.CNSA2Compliant)
+			}
+			if !slices.Contains(g.CNSA2Gaps, "middlebox interference detected ("+g.MiddleboxStatus+")") {
+				t.Fatalf("verdict %q: missing middlebox gap in CNSA2Gaps: %v", verdict, g.CNSA2Gaps)
+			}
+		})
+	}
+
+	// Invariant 3: Non-blocking verdicts (none, inconclusive, unknown_interference, stateful_ips_rate_limit)
+	// MUST NOT grade BLOCKED_MIDDLEBOX; stateful_ips_rate_limit MUST preserve Pass-1 classical readiness
+	// and add a CNSA2Gaps entry preventing CNSA_2_0_READY.
+	nonBlockingVerdicts := []string{"none", "inconclusive", "unknown_interference", "stateful_ips_rate_limit"}
+	for _, verdict := range nonBlockingVerdicts {
+		t.Run("nonblocking_"+verdict, func(t *testing.T) {
+			rec := &schema.ScanRecord{
+				Target: schema.TargetInfo{Protocol: "tls"},
+				Pass1Classical: schema.Pass1Result{
+					Status: "ok",
+					TLS: &schema.TLSInfo{
+						Version:       "TLS 1.2",
+						CipherSuite:   "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+						CurveID:       "X25519",
+						ChainVerified: true,
+					},
+				},
+				Pass2PQC: &schema.Pass2Result{
+					Status:         "ok",
+					MiddleboxVerdict: verdict,
+				},
+				Certificates: []schema.CertRecord{
+					{Position: 0, PublicKeyAlgorithm: "RSA", PublicKeyBits: 2048, SignatureAlgorithm: "SHA256WithRSA"},
+				},
+			}
+			g := Evaluate(rec)
+			if g.PQCReadiness == ReadinessBlockedMB {
+				t.Fatalf("verdict %q: PQCReadiness=%q, want NOT %q", verdict, g.PQCReadiness, ReadinessBlockedMB)
+			}
+			if g.CNSA2Compliant {
+				t.Fatalf("verdict %q: CNSA2Compliant=%v, want false", verdict, g.CNSA2Compliant)
+			}
+			if verdict == "stateful_ips_rate_limit" {
+				if g.PQCReadiness != ReadinessNone {
+					t.Fatalf("verdict %q: PQCReadiness=%q, want %q (preserved Pass-1 classical readiness)", verdict, g.PQCReadiness, ReadinessNone)
+				}
+				foundRateLimitGap := false
+				for _, gap := range g.CNSA2Gaps {
+					if strings.Contains(gap, "stateful_ips_rate_limit") {
+						foundRateLimitGap = true
+						break
+					}
+				}
+				if !foundRateLimitGap {
+					t.Fatalf("verdict %q: missing stateful_ips_rate_limit gap in CNSA2Gaps: %v", verdict, g.CNSA2Gaps)
+				}
+			}
+		})
+	}
+}
+
+func TestP0WireLimitAndSTARTTLSErrorsNeverMisgraded(t *testing.T) {
+	// Invariant 4: Pass1.Status of wire_limit_exceeded, starttls_unsupported, starttls_protocol_error
+	// MUST grade ReadinessError with MiddleboxStatus=='none' (never BLOCKED_MIDDLEBOX or PQC);
+	// Pass2.Status=='wire_limit_exceeded' MUST force MiddleboxStatus=='none' and NOT BLOCKED_MIDDLEBOX.
+
+	// Test Pass1 errors for TLS protocol.
+	pass1ErrorStatuses := []string{"wire_limit_exceeded", "starttls_unsupported", "starttls_protocol_error"}
+	for _, status := range pass1ErrorStatuses {
+		t.Run("tls_pass1_"+status, func(t *testing.T) {
+			rec := &schema.ScanRecord{
+				Target: schema.TargetInfo{Protocol: "tls"},
+				Pass1Classical: schema.Pass1Result{
+					Status: status,
+				},
+			}
+			g := Evaluate(rec)
+			if g.PQCReadiness != ReadinessError {
+				t.Fatalf("TLS Pass1 status %q: PQCReadiness=%q, want %q", status, g.PQCReadiness, ReadinessError)
+			}
+			if g.MiddleboxStatus != "none" {
+				t.Fatalf("TLS Pass1 status %q: MiddleboxStatus=%q, want 'none'", status, g.MiddleboxStatus)
+			}
+			if g.CNSA2Compliant {
+				t.Fatalf("TLS Pass1 status %q: CNSA2Compliant=%v, want false", status, g.CNSA2Compliant)
+			}
+			if g.PQCReadiness == ReadinessBlockedMB {
+				t.Fatalf("TLS Pass1 status %q: PQCReadiness=%q, must NOT be BLOCKED_MIDDLEBOX", status, g.PQCReadiness)
+			}
+		})
+	}
+
+	// Test Pass1 errors for SMTP protocol (STARTTLS).
+	for _, status := range pass1ErrorStatuses {
+		t.Run("smtp_pass1_"+status, func(t *testing.T) {
+			rec := &schema.ScanRecord{
+				Target: schema.TargetInfo{Protocol: "smtp"},
+				Pass1Classical: schema.Pass1Result{
+					Status: status,
+				},
+			}
+			g := Evaluate(rec)
+			if g.PQCReadiness != ReadinessError {
+				t.Fatalf("SMTP Pass1 status %q: PQCReadiness=%q, want %q", status, g.PQCReadiness, ReadinessError)
+			}
+			if g.MiddleboxStatus != "none" {
+				t.Fatalf("SMTP Pass1 status %q: MiddleboxStatus=%q, want 'none'", status, g.MiddleboxStatus)
+			}
+			if g.CNSA2Compliant {
+				t.Fatalf("SMTP Pass1 status %q: CNSA2Compliant=%v, want false", status, g.CNSA2Compliant)
+			}
+		})
+	}
+
+	// Test Pass1 errors for SSH protocol.
+	t.Run("ssh_pass1_wire_limit_exceeded", func(t *testing.T) {
+		rec := &schema.ScanRecord{
+			Target: schema.TargetInfo{Protocol: "ssh"},
+			Pass1Classical: schema.Pass1Result{
+				Status: "wire_limit_exceeded",
+			},
+		}
+		g := Evaluate(rec)
+		if g.PQCReadiness != ReadinessError {
+			t.Fatalf("SSH Pass1 status wire_limit_exceeded: PQCReadiness=%q, want %q", g.PQCReadiness, ReadinessError)
+		}
+		if g.MiddleboxStatus != "none" {
+			t.Fatalf("SSH Pass1 status wire_limit_exceeded: MiddleboxStatus=%q, want 'none'", g.MiddleboxStatus)
+		}
+		if g.CNSA2Compliant {
+			t.Fatalf("SSH Pass1 status wire_limit_exceeded: CNSA2Compliant=%v, want false", g.CNSA2Compliant)
+		}
+	})
+
+	// Test Pass2.Status=='wire_limit_exceeded' (even with polluted MiddleboxVerdict).
+	t.Run("pass2_wire_limit_exceeded_polluted", func(t *testing.T) {
+		rec := &schema.ScanRecord{
+			Target: schema.TargetInfo{Protocol: "tls"},
+			Pass1Classical: schema.Pass1Result{
+				Status: "ok",
+				TLS: &schema.TLSInfo{
+					Version:       "TLS 1.3",
+					CipherSuite:   "TLS_AES_256_GCM_SHA384",
+					CurveID:       "SecP384r1MLKEM1024",
+					ChainVerified: true,
+				},
+			},
+			Pass2PQC: &schema.Pass2Result{
+				Status:         "wire_limit_exceeded",
+				MiddleboxVerdict: "middlebox_mtu_intolerance", // Polluted verdict
+			},
+			Certificates: []schema.CertRecord{
+				{Position: 0, PublicKeyAlgorithm: "ML-DSA-87", SignatureAlgorithm: "ML-DSA-87"},
+			},
+		}
+		g := Evaluate(rec)
+		if g.MiddleboxStatus != "none" {
+			t.Fatalf("Pass2 wire_limit_exceeded: MiddleboxStatus=%q, want 'none'", g.MiddleboxStatus)
+		}
+		if g.PQCReadiness == ReadinessBlockedMB {
+			t.Fatalf("Pass2 wire_limit_exceeded: PQCReadiness=%q, must NOT be BLOCKED_MIDDLEBOX", g.PQCReadiness)
+		}
+		if g.CNSA2Compliant {
+			t.Fatalf("Pass2 wire_limit_exceeded: CNSA2Compliant=%v, want false", g.CNSA2Compliant)
+		}
+	})
+}
+
+func TestEvaluatePass1FailurePreservesNonBlockingMiddleboxVerdicts(t *testing.T) {
+	// B-02: When Pass 1 fails (e.g., tls_alert or connect_error) and Pass 2 reports a
+	// non-blocking middlebox verdict (stateful_ips_rate_limit or inconclusive), Grading
+	// MUST preserve MiddleboxStatus == Pass2.MiddleboxVerdict while keeping PQCReadiness == ERROR
+	// (never promoting to BLOCKED_MIDDLEBOX).
+	for _, proto := range []string{detect.ProtocolTLS, detect.ProtocolSSH} {
+		for _, verdict := range []string{"stateful_ips_rate_limit", "inconclusive"} {
+			t.Run(proto+"_"+verdict, func(t *testing.T) {
+				p1Status := "tls_alert"
+				if proto == detect.ProtocolSSH {
+					p1Status = "connect_error"
+				}
+				rec := &schema.ScanRecord{
+					Target: schema.TargetInfo{Protocol: proto},
+					Pass1Classical: schema.Pass1Result{
+						Status: p1Status,
+					},
+					Pass2PQC: &schema.Pass2Result{
+						Status:           "timeout",
+						MiddleboxVerdict: verdict,
+					},
+				}
+				g := Evaluate(rec)
+				if g.MiddleboxStatus != verdict {
+					t.Fatalf("%s/%s: MiddleboxStatus = %q, want %q", proto, verdict, g.MiddleboxStatus, verdict)
+				}
+				if g.PQCReadiness != ReadinessError {
+					t.Fatalf("%s/%s: PQCReadiness = %q, want %q", proto, verdict, g.PQCReadiness, ReadinessError)
+				}
+				if g.CNSA2Compliant {
+					t.Fatalf("%s/%s: expected CNSA2Compliant=false", proto, verdict)
+				}
+			})
+		}
+	}
+}
+
+func TestP0GradeCertDelegatesToX509Diag(t *testing.T) {
+	// Invariant 5: gradeCert delegates to x509diag.CertRecordStrengthRank.
+	// ML-DSA-87->CNSA_2_0, ML-DSA-65/44->PQC_NIST, RSA-2048/ECDSA-256/Ed25519->CLASSICAL_STRONG,
+	// RSA-1024/SHA1->CLASSICAL_WEAK, unknown->UNKNOWN.
+	cases := []struct {
+		name string
+		cert schema.CertRecord
+		want string
+	}{
+		{
+			name: "mldsa87_cnsa20",
+			cert: schema.CertRecord{
+				PublicKeyAlgorithm: "ML-DSA-87",
+				SignatureAlgorithm: "ML-DSA-87",
+			},
+			want: AuthCNSA20,
+		},
+		{
+			name: "mldsa65_pqcnist",
+			cert: schema.CertRecord{
+				PublicKeyAlgorithm: "ML-DSA-65",
+				SignatureAlgorithm: "ML-DSA-65",
+			},
+			want: AuthPQCNIST,
+		},
+		{
+			name: "mldsa44_pqcnist",
+			cert: schema.CertRecord{
+				PublicKeyAlgorithm: "ML-DSA-44",
+				SignatureAlgorithm: "ML-DSA-44",
+			},
+			want: AuthPQCNIST,
+		},
+		{
+			name: "rsa2048_classical_strong",
+			cert: schema.CertRecord{
+				PublicKeyAlgorithm: "RSA",
+				PublicKeyBits:      2048,
+				SignatureAlgorithm: "SHA256WithRSA",
+			},
+			want: AuthClassicalStr,
+		},
+		{
+			name: "ecdsa256_classical_strong",
+			cert: schema.CertRecord{
+				PublicKeyAlgorithm: "ECDSA",
+				PublicKeyBits:      256,
+				SignatureAlgorithm: "ECDSAWithSHA256",
+			},
+			want: AuthClassicalStr,
+		},
+		{
+			name: "ed25519_classical_strong",
+			cert: schema.CertRecord{
+				PublicKeyAlgorithm: "Ed25519",
+				SignatureAlgorithm: "PUREED25519",
+			},
+			want: AuthClassicalStr,
+		},
+		{
+			name: "rsa1024_classical_weak",
+			cert: schema.CertRecord{
+				PublicKeyAlgorithm: "RSA",
+				PublicKeyBits:      1024,
+				SignatureAlgorithm: "SHA1WithRSA",
+			},
+			want: AuthClassicalWeak,
+		},
+		{
+			name: "unknown_classical_weak_sha1",
+			cert: schema.CertRecord{
+				PublicKeyAlgorithm: "RSA",
+				PublicKeyBits:      1024,
+				SignatureAlgorithm: "SHA1WithRSA",
+			},
+			want: AuthClassicalWeak,
+		},
+		{
+			name: "unknown_pk",
+			cert: schema.CertRecord{
+				PublicKeyAlgorithm: "UNKNOWN",
+				SignatureAlgorithm: "UNKNOWN",
+			},
+			want: AuthUnknown,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := gradeCert(tc.cert)
+			if got != tc.want {
+				t.Fatalf("gradeCert(%s) = %q, want %q", tc.name, got, tc.want)
+			}
+		})
 	}
 }
