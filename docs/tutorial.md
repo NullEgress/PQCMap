@@ -18,7 +18,7 @@ When engineering teams start migrating to **Post-Quantum Cryptography (PQC)**, t
 4. **Live crypto vs. dormant keys on disk are disconnected.** Organizations often waste time planning migrations for old RSA-1024 keys sitting unused on disk (which should simply be deleted), while missing live network endpoints nobody documented ("shadow crypto").
 
 **PQCMap solves all four in one workflow:**
-- **`pqcmap`** (a single, zero-dependency Go binary) safely probes authorized TLS and SSH endpoints, grades **key exchange** and **verified certificate chains** independently, and automatically tests whether failures are **MTU packet-size drops** or **DPI algorithm resets**.
+- **`pqcmap`** (a single, zero-dependency Go binary) safely probes authorized **TLS**, **SSH**, **QUIC/HTTP3** (`quic://`, `h3://`), and zero-auth **STARTTLS** (`smtp://`, `imap://`, `ldap://`, `postgres://`) endpoints, grades **key exchange** and **verified certificate chains** independently, and automatically tests whether failures are **MTU packet-size drops**, **DPI algorithm resets**, or **IPS rate-limiting**.
 - **`pqcmap-cbom`** (an optional offline Python + DuckDB analyzer) combines those live network scans with filesystem/container CBOMs (`cbomkit-theia`) and optional source-code AST scans to prioritize what to fix first, track progress over time, and generate a standalone HTML dashboard you can share safely with `--redact`.
 
 ---
@@ -27,11 +27,13 @@ When engineering teams start migrating to **Post-Quantum Cryptography (PQC)**, t
 
 ### Step 1: Run Your First Scan (30 Seconds)
 
-Download a prebuilt `pqcmap` binary from GitHub Releases (or build with `make build-all`) and point it at a single authorized TLS or SSH endpoint:
+Download a prebuilt `pqcmap` binary from GitHub Releases (or build with `make build-all`) and point it at any authorized TLS, SSH, QUIC/HTTP3, or STARTTLS endpoint:
 
 ```bash
 pqcmap scan --probe-pqc tls://example.com:443
 ```
+
+You can also probe UDP QUIC/HTTP3 (`quic://edge.example:443`, `h3://edge.example:443`) and plaintext-to-TLS STARTTLS services (`smtp://mail.example:587`, `imap://mail.example:143`, `ldap://dir.example:389`, `postgres://db.example:5432`) without sending any login credentials.
 
 When run directly in a terminal, `pqcmap` displays a clean summary table automatically:
 
@@ -64,7 +66,7 @@ Need machine-readable streaming NDJSON (for `jq`, scripts, or `pqcmap-cbom`)? Pi
 | :--- | :--- |
 | **`KEX`** | Is the *key exchange* (which protects recorded traffic against HNDL) classical, NIST hybrid (`X25519MLKEM768`), or CNSA 2.0 (`SecP384r1MLKEM1024` / `ML-KEM-1024`)? |
 | **`AUTH (CHAIN)`** | Is the *entire verified certificate chain* (leaf + intermediate + root) classical or post-quantum? Weakest link wins—a PQC leaf signed by a classical intermediate still flags the gap. |
-| **`MIDDLEBOX`** | Did a firewall/VPN/DPI device interfere with the larger PQC handshake (`middlebox_mtu_intolerance`, `pqc_codepoint_intolerance`, `downgrade_detected`, or `none`)? |
+| **`MIDDLEBOX`** | Did a firewall/VPN/DPI device interfere with the larger PQC handshake (`middlebox_mtu_intolerance`, `pqc_codepoint_intolerance`, `downgrade_detected`, `quic_udp_fragmentation_drop`, `quic_anti_amplification_stall`, `stateful_ips_rate_limit`, or `none`)? |
 
 Those combine into one clear **`READINESS`** label:
 
@@ -75,6 +77,8 @@ Those combine into one clear **`READINESS`** label:
 - **`NONE`** — All classical (no PQC key exchange or verified PQC auth).
 - **`BLOCKED_MIDDLEBOX`** — Classical Pass 1 worked, but Pass 2 PQC was dropped, reset, or downgraded by an inline network device. Check the `MIDDLEBOX` column to see whether to fix MTU/fragmentation or DPI policy.
 - **`ERROR`** — Endpoint could not be reached or failed even the classical handshake.
+
+> **What about `stateful_ips_rate_limit`?** Sometimes a firewall or IPS isn't choking on packet size at all—it just temporarily throttled back-to-back probes. When `pqcmap` sees a Pass-2 drop, reverse-order verification (`--reverse-order-probe` / `--verify-cooldown`) waits briefly and re-tests the large padded classical packet first. If that packet succeeds (or a tiny unpadded packet also gets throttled), it labels the result `stateful_ips_rate_limit` instead of `middlebox_mtu_intolerance` and keeps the Pass-1 classical readiness grade.
 
 ---
 
@@ -103,7 +107,8 @@ pqcmap scan --probe-pqc \
 **Good operational habits:**
 - Keep `--per-host-concurrency 1` and a conservative `--rate` on production proxies, bastions, and sensitive OT segments.
 - Use `--exclude` to hard-block fragile subnets or out-of-scope hosts before CIDR expansion.
-- If your servers use a private internal CA, pass `--ca-bundle /path/to/internal-roots.pem` so `pqcmap` can verify your certificate chains accurately.
+- If your servers use a private internal CA, pass `--ca-bundle /path/to/internal-roots.pem` (a file or directory; repeatable). Note that `--ca-bundle` **replaces** your OS default roots by default—add `--system-roots` when scanning a mix of private internal and public CA certificates.
+- If you plan to share raw scan output outside your team, add `--redact` right on `pqcmap scan` (for example, `pqcmap scan --probe-pqc --redact -f targets.txt -o baseline.jsonl`) to pseudonymize hostnames, IPs, certificate subjects/SANs/serials/digests, exact validity days, and private OIDs cleanly before the file ever hits disk. (Pass `--redact-key-file` or `PQCMAP_REDACT_KEY` to keep tokens consistent with `pqcmap-cbom`.)
 
 ---
 
@@ -136,7 +141,7 @@ pqcmap-cbom --db my-audit.duckdb report --format html --redact -o dashboard.html
 Open `dashboard.html` in any browser (it has zero external network dependencies and strict SHA-256 CSP protection). Look at three views first:
 1. **`CRITICAL` / `HIGH` endpoints** — e.g., internet-facing classical TLS 1.2 or middleboxes blocking PQC handshakes.
 2. **`shadow_wire_crypto`** — live endpoints seen on the network that had no matching artifact in your disk/container CBOM.
-3. **`dormant_disk_crypto`** — legacy keys/certs (such as unused `RSA-1024`) on disk that aren't serving live traffic and can be safely retired instead of migrated.
+3. **`dormant_disk_crypto` (and `unverified_single_scan`)** — legacy keys/certs (such as unused `RSA-1024`) on disk that aren't serving live traffic and can be safely retired instead of migrated. On your very first scan, unmatched legacy keys appear as **`unverified_single_scan`** instead of `dormant_disk_crypto`: by default `pqcmap-cbom correlate` waits until a key is absent across **2 or more consecutive scans** (`--min-dormant-scans 2`) so a single missed target never causes a false retirement alert, and it automatically ignores CA certificates and non-server certificates (such as client-auth and code-signing certs).
 
 ---
 
@@ -149,6 +154,8 @@ pqcmap scan --probe-pqc --scan-id after-upgrade -f targets.txt -o after.jsonl
 pqcmap-cbom --db my-audit.duckdb ingest-wire after.jsonl
 pqcmap-cbom --db my-audit.duckdb diff --base baseline-day1 --new after-upgrade -o diff.json
 ```
+
+Need to share that before-and-after diff with another team or vendor? Add `--redact` (`pqcmap-cbom --db my-audit.duckdb diff --base baseline-day1 --new after-upgrade --redact -o diff.json`).
 
 Add a CI/CD policy gate so a future config rollback never silently drops you back to classical crypto (exits `0` on pass, `2` on policy violation, `1` on runtime error):
 

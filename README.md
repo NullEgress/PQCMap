@@ -1,6 +1,23 @@
-# PQCMap
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/pqcmap-logo.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/pqcmap-logo-light.png" />
+    <img alt="PQCMap logo" src="assets/pqcmap-logo-light.png" width="220" />
+  </picture>
+</p>
 
-**Discover which TLS and SSH services are ready for post-quantum cryptography (PQC), which firewalls break when you turn it on, and where legacy keys are hiding.**
+<h1 align="center">PQCMap</h1>
+
+<p align="center">
+  <strong>Discover which TLS, SSH, QUIC/HTTP3, and STARTTLS services are ready for post-quantum cryptography (PQC), which firewalls break when you turn it on, and where legacy keys are hiding.</strong>
+</p>
+
+<p align="center">
+  <a href="https://nullegress.github.io/PQCMap/"><strong>Documentation Site</strong></a> ·
+  <a href="docs/tutorial.md">Plain-English Tutorial</a> ·
+  <a href="docs/cli-reference.md">CLI Reference</a> ·
+  <a href="docs/migration-playbook.md">Migration Playbook</a>
+</p>
 
 PQCMap pairs a zero-dependency Go network scanner (`pqcmap`) with an optional offline Python + DuckDB analyzer (`pqcmap-cbom`) that correlates live network scans with filesystem/container CBOMs (`cbomkit-theia`) and source-code AST scans.
 
@@ -34,22 +51,29 @@ PQCMap pairs a zero-dependency Go network scanner (`pqcmap`) with an optional of
 
 ### 1. Check a Single Endpoint's PQC Status (30 Seconds)
 
-Point `pqcmap` at any authorized TLS or SSH service to see its negotiated version, cipher, hybrid PQC key exchange, certificate chain algorithms, and middlebox behavior:
+Point `pqcmap` at any authorized TLS, SSH, QUIC/HTTP3, or STARTTLS service to see its negotiated version, cipher, hybrid PQC key exchange, certificate chain algorithms, and middlebox behavior:
 
 ```bash
-pqcmap scan --probe-pqc tls://api.internal.example:443 ssh://bastion.internal.example:22
+pqcmap scan --probe-pqc \
+  tls://api.internal.example:443 \
+  ssh://bastion.internal.example:22 \
+  quic://edge.internal.example:443 \
+  smtp://mail.internal.example:587
 ```
 
+- **Broad zero-auth protocol coverage:** Probes TLS (`tls://`), OpenSSH (`ssh://`), pure Go 1.27 QUIC/HTTP3 (`quic://`, `h3://`), and plaintext-to-TLS STARTTLS upgrades (`smtp://`, `imap://`, `ldap://`, `postgres://` / `postgresql://`).
 - **Clean terminal output by default:** Interactive terminals get a readable summary table automatically (`--format auto`); pass `--format json` for pretty-printed JSON, or pipe / pass `-o scan.jsonl` for streaming NDJSON.
-- **Zero SSH logins attempted:** `pqcmap` captures the SSH server's KEX/host-key offer and disconnects cleanly before authentication (no passwords, keys, or lockout alerts).
+- **Zero logins attempted:** `pqcmap` captures SSH KEX/host-key offers and upgrades STARTTLS without sending any usernames, passwords, keys, or auth packets (preventing lockout alerts).
 - **Independent KEX vs. Certificate grading:** Distinguishes endpoints that negotiate hybrid PQC key exchange while still using classical RSA/ECDSA certificates (`PARTIAL_KEX_ONLY`) from full end-to-end PQC (`CNSA_2_0_READY` / `HYBRID_NIST_FULL`).
 
 ### 2. Catch Firewall & Middlebox Breakage Before Rollout
 
-Post-quantum `ClientHello` packets exceed the standard 1,500-byte Ethernet MTU. When `--probe-pqc` sees a timeout or reset, `pqcmap` automatically sends a classical RFC 7685 padded `ClientHello` of matching size to tell you *why* it failed:
+Post-quantum `ClientHello` packets exceed the standard 1,500-byte Ethernet MTU. When `--probe-pqc` sees a timeout or reset, `pqcmap` automatically sends a classical RFC 7685 padded `ClientHello` of matching size—and follows up with reverse-order verification (`--reverse-order-probe`, `--verify-cooldown`)—to tell you *why* it failed:
 
-- `middlebox_mtu_intolerance` — a firewall, VPN, or router is silently dropping >1,500 B / fragmented packets.
+- `middlebox_mtu_intolerance` — a firewall, VPN, or router is genuinely dropping >1,500 B / fragmented packets.
 - `pqc_codepoint_intolerance` — a DPI/IPS box allows large classical packets but resets PQC key-share group IDs.
+- `stateful_ips_rate_limit` — a stateful IPS throttled the back-to-back probes rather than blocking packet size (Pass-1 classical readiness is preserved).
+- `quic_udp_fragmentation_drop` / `quic_anti_amplification_stall` — UDP multi-datagram Initial drops or RFC 9000 anti-amplification stalls during QUIC/HTTP3 PQC handshakes.
 
 ### 3. Audit an Internal Fleet Safely (Rate-Limited Discovery)
 
@@ -57,9 +81,13 @@ Post-quantum `ClientHello` packets exceed the standard 1,500-byte Ethernet MTU. 
 pqcmap scan --probe-pqc \
   --rate 10 --concurrency 8 --per-host-concurrency 1 \
   --exclude 198.51.100.0/24 \
-  -f targets.txt \
+  --ca-bundle /path/to/internal-ca.pem --system-roots \
+  --redact -f targets.txt \
   -o scan.jsonl
 ```
+
+- **Custom + system trust roots:** Repeat `--ca-bundle` (PEM file or directory) to verify private PKI chains; add `--system-roots` to keep OS public roots trusted alongside it, and review structured `chain_diagnostics` codes on any verification failure.
+- **CT-log-safe redaction straight from the scanner:** Pass `--redact` directly on `pqcmap scan` (as well as `pqcmap-cbom diff`, `export`, and `report`) to pseudonymize hostnames, IPs, certificate subjects/SANs/serials/digests, dates, and private OIDs with byte-for-bit Go↔Python HMAC-SHA256 parity.
 
 ### 4. Correlate Wire Scans with Disk CBOMs, Source Code & HTML Dashboards
 
@@ -122,9 +150,16 @@ Requires **Go 1.27+** (for native `crypto/mlkem`, `crypto/mldsa`, and TLS 1.3 ML
 make build-all
 ./dist/pqcmap-linux-amd64 version
 
-# Set up local Python analyzer virtualenv
+# Set up local Python analyzer virtualenv (editable dev install)
 python3.12 -m venv .venv
 .venv/bin/pip install -e './analyzer[ast,dev]'
+
+# Or install reproducibly from hash-locked wheel closures (add requirements-ci.txt for pytest/ruff)
+.venv/bin/pip install --no-cache-dir --require-hashes --only-binary=:all: \
+  -r packaging/requirements-build.txt \
+  -r packaging/requirements-runtime.txt \
+  -r packaging/requirements-ast.txt
+.venv/bin/pip install --no-cache-dir --no-deps --no-build-isolation -e ./analyzer
 
 # Run test and lint suites
 make test-go     # Go 1.27 race-detector suite across all packages
@@ -140,8 +175,8 @@ make lint        # go vet + ruff check + shellcheck
 
 | Component | Stack | Purpose |
 | :--- | :--- | :--- |
-| **`pqcmap`** | Go 1.27 (`CGO_ENABLED=0`) | Single static cross-platform TLS/SSH scanner with two-pass hybrid PQC probing, RFC 7685 middlebox disambiguation, and independent KEX vs. cert-chain grading (`pqcmap.scan.v1` NDJSON). |
-| **`pqcmap-cbom`** | Python 3.12 + DuckDB | Offline analyzer correlating wire scans with CycloneDX 1.6/1.7 CBOMs (`cbomkit-theia`), scoring HNDL risk, diffing scans, exporting unified CycloneDX CBOMs, and rendering standalone CSP-hardened HTML dashboards. |
+| **`pqcmap`** | Go 1.27 (`CGO_ENABLED=0`) | Single static cross-platform TLS, SSH, QUIC/HTTP3 (`quic://`, `h3://`), and zero-auth STARTTLS (`smtp://`, `imap://`, `ldap://`, `postgres://`) scanner with two-pass hybrid PQC probing, reverse-order RFC 7685 middlebox verification, repeatable `--ca-bundle` + `--system-roots` chain diagnostics, CT-log-safe `--redact`, and independent KEX vs. cert-chain grading (`pqcmap.scan.v1` NDJSON). |
+| **`pqcmap-cbom`** | Python 3.12 + DuckDB | Offline analyzer correlating wire scans with CycloneDX 1.6/1.7 CBOMs (`cbomkit-theia`), filtering non-server/CA certs with multi-scan dormancy gating, scoring HNDL risk, diffing scans (with `--redact`), exporting unified CycloneDX CBOMs, and rendering standalone dual-SHA-256-CSP HTML dashboards. |
 | **`ast_plugin`** | stdlib `ast` + optional `py-tree-sitter` | Traces entrypoints to pinned TLS cipher lists and legacy crypto calls across Python, Go, JS/TS, Java, and C without requiring a Rust toolchain. |
 | **Air-Gapped Lab** | Docker Compose (`internal: true`) + Go 1.27 + OpenSSL 3.5.10 + OpenSSH 10.6p2 | Reproducible 7-endpoint testbed with live `cbomkit-theia`, MTU/DPI middlebox simulators, 20-iteration latency telemetry, and reference configs for Nginx, HAProxy, Caddy, GitLab, OpenSSH, and a test ML-DSA-87 CA. |
 

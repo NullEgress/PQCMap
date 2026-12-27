@@ -30,18 +30,6 @@ import (
 // MaxKeyFileBytes caps redaction key file reads.
 const MaxKeyFileBytes = 4096
 
-const (
-	v6H4     = `[0-9a-fA-F]{1,4}`
-	v6V4Tail = `(?:\d{1,3}\.){3}\d{1,3}`
-	v6Zone   = `(?:%[0-9a-zA-Z_]+(?:[.-][0-9a-zA-Z_]+)*)?`
-	v6Core   = `(?:` +
-		`::(?:(?:` + v6H4 + `:){0,5}` + v6V4Tail + `|` + v6H4 + `(?::` + v6H4 + `){0,6})?` +
-		`|(?:` + v6H4 + `:){6}(?:` + v6V4Tail + `|` + v6H4 + `:` + v6H4 + `)` +
-		`|(?:` + v6H4 + `:){1,7}:(?:(?:` + v6H4 + `:){0,4}` + v6V4Tail + `|` + v6H4 + `(?::` + v6H4 + `){0,5})?` +
-		`)` + v6Zone
-	v6PortTok = `[0-9a-zA-Z_-]+`
-)
-
 var (
 	reSentinelHost        = regexp.MustCompile(`^host-([0-9a-f]{10})([0-9a-f]{4})\.redacted\.local$`)
 	reSentinelToken       = regexp.MustCompile(`^redacted-([0-9a-f]{8})([0-9a-f]{4})$`)
@@ -55,7 +43,6 @@ var (
 	reSemverTag           = regexp.MustCompile(`(?i)^v?\d+(?:\.\d+)+\.(?:alpha|beta|rc|pre|post|dev|patch|final)$`)
 	reNonWSAtToken        = regexp.MustCompile(`[^\s@]*@\S*`)
 	reHexGroupBeforeColon = regexp.MustCompile(`(?:^|[^0-9a-zA-Z])[0-9a-fA-F]{1,4}$`)
-	reIPv6Unified         = regexp.MustCompile(`\[(` + v6Core + `)\](?::(` + v6PortTok + `))?|(` + v6Core + `)(?::(` + v6PortTok + `))?`)
 
 	rfc2544Prefix = netip.MustParsePrefix("198.18.0.0/15")
 	rfc3849Prefix = netip.MustParsePrefix("2001:db8::/32")
@@ -1112,29 +1099,42 @@ func (r *Redactor) redactIPv6InChunk(s string, alreadyRedacted bool) string {
 	pos := 0
 	searchPos := 0
 	for searchPos < len(s) {
-		rel := reIPv6Unified.FindStringSubmatchIndex(s[searchPos:])
-		if rel == nil {
+		addrStart, coreEnd, ok := findNextIPv6Core(s, searchPos)
+		if !ok {
 			break
 		}
-		start := searchPos + rel[0]
-		end := searchPos + rel[1]
+		addrEnd := scanV6Zone(s, coreEnd)
 
 		// Bracketed branch: [b_addr](:b_port)?
-		if rel[2] >= 0 {
-			bAddrStart, bAddrEnd := searchPos+rel[2], searchPos+rel[3]
-			cand := s[bAddrStart:bAddrEnd]
+		if addrStart > searchPos && s[addrStart-1] == '[' && addrEnd < len(s) && s[addrEnd] == ']' {
+			bStart := addrStart - 1
+			cand := s[addrStart:addrEnd]
+			if hasZoneEmbeddedV4Range(cand, s, addrStart) {
+				searchPos = addrStart
+				continue
+			}
+			end := addrEnd + 1
 			port := ""
-			if rel[4] >= 0 {
-				port = s[searchPos+rel[4] : searchPos+rel[5]]
-				if end < len(s) && s[end] == '.' && end+1 < len(s) && s[end+1] >= '0' && s[end+1] <= '9' {
-					// Keep sentence/version dot-digit tail outside port token.
+			if portStart, portEnd, ok := scanV6Port(s, end); ok {
+				port = s[portStart:portEnd]
+				end = portEnd
+				port, end = trimPortRangeContinuation(port, s, portStart, end)
+				if port != "" && hasDotDigitFollowAt(s, end) && (isValidPort(port) || hasLeadingV4Tail(s[portStart:])) {
+					// Keep sentence/version dot-digit tail or ":<ipv4>" outside port token.
 					port = ""
-					end = bAddrEnd + 1
+					end = addrEnd + 1
+				} else if port != "" && hasColonFollowAt(s, end) && !hasLeadingV4Tail(s[end+1:]) &&
+					hasLeadingIPv6PrefixAt(s, portStart) &&
+					!(isValidPort(port) && hasOverlongColonHexGroups(s, portStart) && hasLeadingIPv6PrefixAt(s, end+1)) {
+					// Rewind bracketed ":<ipv6>" when the colon starts another IPv6 address,
+					// unless port is a valid port before an IPv6 that makes port:<ipv6> overlong.
+					port = ""
+					end = addrEnd + 1
 				}
 			}
 			addr, ok := parseIPString(cand)
 			if !ok || !addr.Is6() {
-				searchPos = start + 1
+				searchPos = addrStart
 				continue
 			}
 			red := "[" + r.redactIPv6AddrForScan(addr, alreadyRedacted) + "]"
@@ -1145,7 +1145,7 @@ func (r *Redactor) redactIPv6InChunk(s string, alreadyRedacted bool) string {
 					red += ":" + r.Token(port)
 				}
 			}
-			b.WriteString(s[pos:start])
+			b.WriteString(s[pos:bStart])
 			b.WriteString(red)
 			pos = end
 			searchPos = end
@@ -1153,6 +1153,13 @@ func (r *Redactor) redactIPv6InChunk(s string, alreadyRedacted bool) string {
 		}
 
 		// Unbracketed branch: u_addr(:u_port)?
+		start := addrStart
+		uAddrStart, uAddrEnd := addrStart, addrEnd
+		uPortStart, uPortEnd, hasUPort := scanV6Port(s, uAddrEnd)
+		end := uAddrEnd
+		if hasUPort {
+			end = uPortEnd
+		}
 		if start > 0 && isASCIIAlnum(s[start-1]) {
 			// Advance past only the contiguous ASCII-alnum run at start (or start+1
 			// when s[start] is non-alnum like "std::") so colon-prefixed IPv6 addresses
@@ -1168,6 +1175,12 @@ func (r *Redactor) redactIPv6InChunk(s string, alreadyRedacted bool) string {
 			searchPos = next
 			continue
 		}
+		if pos > 0 && start == pos && start+2 < len(s) &&
+			s[start] == ':' && s[start+1] == ':' && s[start+2] == ':' &&
+			(start+3 >= len(s) || s[start+3] != ':') {
+			searchPos = start + 1
+			continue
+		}
 		prefix := s[:start]
 		if strings.HasSuffix(prefix, "::") {
 			searchPos = end
@@ -1175,17 +1188,17 @@ func (r *Redactor) redactIPv6InChunk(s string, alreadyRedacted bool) string {
 		}
 		if strings.HasSuffix(prefix, ":") {
 			endIdx := start - 1
-			winStart := max(0, endIdx-5)
+			winStart := max(pos, endIdx-5)
 			// Align winStart backward (up to 3 bytes for a 4-byte UTF-8 rune) so a
 			// multi-byte rune immediately preceding a 4-hex group is never split or dropped.
-			for steps := 0; steps < 3 && winStart > 0 && !utf8.RuneStart(s[winStart]); steps++ {
+			for steps := 0; steps < 3 && winStart > pos && !utf8.RuneStart(s[winStart]); steps++ {
 				winStart--
 			}
 			for winStart < endIdx && !utf8.RuneStart(s[winStart]) {
 				winStart++
 			}
 			hexWin := s[winStart:endIdx]
-			if winStart > 0 {
+			if winStart > pos {
 				hexWin = "x" + hexWin
 			}
 			if reHexGroupBeforeColon.MatchString(hexWin) {
@@ -1193,27 +1206,27 @@ func (r *Redactor) redactIPv6InChunk(s string, alreadyRedacted bool) string {
 				continue
 			}
 		}
-		uAddrStart, uAddrEnd := searchPos+rel[6], searchPos+rel[7]
 		cand := s[uAddrStart:uAddrEnd]
-		if strings.HasPrefix(cand, "::") && strings.HasSuffix(prefix, ":") {
+		if strings.HasPrefix(cand, "::") && strings.HasSuffix(prefix, ":") && !(pos > 0 && start == pos+1) {
 			searchPos = end
 			continue
 		}
 		port := ""
-		if rel[8] >= 0 {
-			if end < len(s) && s[end] == '.' && end+1 < len(s) && s[end+1] >= '0' && s[end+1] <= '9' &&
-				hasLeadingV4Tail(s[uAddrEnd+1:]) {
+		portStart := -1
+		if hasUPort {
+			if hasDotDigitFollowAt(s, end) && hasLeadingV4Tail(s[uAddrEnd+1:]) {
 				// Rewind greedy port capture when ":<ipv4>" immediately follows an
-				// IPv6 address (matching Python's (?!:(?!{_V4_TAIL}(?![0-9])(?!\.[0-9]))[0-9a-zA-Z:])).
+				// IPv6 address (matching Python's :_V4_TAIL boundary).
 				end = uAddrEnd
 			} else {
 				if strings.HasSuffix(cand, ":") {
 					searchPos = end
 					continue
 				}
-				port = s[searchPos+rel[8] : searchPos+rel[9]]
+				portStart = uPortStart
+				port = s[uPortStart:uPortEnd]
 			}
-		} else if end < len(s) && s[end] == '.' && end+1 < len(s) && s[end+1] >= '0' && s[end+1] <= '9' {
+		} else if hasDotDigitFollowAt(s, end) {
 			// When v6Core greedily consumed the first IPv4 octet as an extra trailing
 			// hex group (e.g. fe80::1:2:3:4:5:10.20.30.40), rewind before ":<ipv4>"
 			// if the prefix before the last colon is a valid IPv6 address.
@@ -1238,8 +1251,9 @@ func (r *Redactor) redactIPv6InChunk(s string, alreadyRedacted bool) string {
 				for tailEnd < len(s) && (isASCIIAlnum(s[tailEnd]) || s[tailEnd] == '_' || s[tailEnd] == '-') {
 					tailEnd++
 				}
-				tailHasFollow := (tailEnd < len(s) && s[tailEnd] == ':' && tailEnd+1 < len(s) && (isASCIIAlnum(s[tailEnd+1]) || s[tailEnd+1] == ':')) ||
-					(tailEnd < len(s) && s[tailEnd] == '.' && tailEnd+1 < len(s) && s[tailEnd+1] >= '0' && s[tailEnd+1] <= '9')
+				tailHasFollow := hasColonFollowAt(s, tailEnd) ||
+					hasDotDigitFollowAt(s, tailEnd) ||
+					startsWithBracketedV6Prefix(s, tailEnd)
 				fullTok := s[start:tailEnd]
 				lastColon := strings.LastIndexByte(cand, ':')
 				splitOK := false
@@ -1250,22 +1264,46 @@ func (r *Redactor) redactIPv6InChunk(s string, alreadyRedacted bool) string {
 					if baseAddr, ok := parseIPString(cand[:lastColon]); ok && baseAddr.Is6() {
 						cand = fullTok[:lastColon]
 						port = fullTok[lastColon+1:]
+						portStart = uAddrStart + lastColon + 1
 						end = tailEnd
 						splitOK = true
 					}
 				}
 				if !splitOK && nextIsAlnum {
-					searchPos = tailEnd
+					alnumEnd := end
+					for alnumEnd < len(s) && isASCIIAlnum(s[alnumEnd]) {
+						alnumEnd++
+					}
+					searchPos = alnumEnd
 					continue
 				}
 			}
 		}
-		if end < len(s) && s[end] == '.' && end+1 < len(s) && s[end+1] >= '0' && s[end+1] <= '9' {
-			searchPos = end
-			continue
+		if port != "" {
+			port, end = trimPortRangeContinuation(port, s, portStart, end)
 		}
-		if end < len(s) && s[end] == ':' && end+1 < len(s) && (isASCIIAlnum(s[end+1]) || s[end+1] == ':') {
-			if !hasLeadingV4Tail(s[end+1:]) {
+		zoneDotTrimmed := false
+		cand, port, end, zoneDotTrimmed = trimZoneRangeContinuation(cand, port, s, uAddrStart, end)
+		unambigCand := strings.ContainsAny(cand, "%.")
+		if !zoneDotTrimmed && hasDotDigitFollowAt(s, end) {
+			if unambigCand && port != "" {
+				if isValidPort(port) || hasLeadingV4Tail(s[portStart:]) {
+					port = ""
+					end = portStart - 1
+				}
+			} else {
+				searchPos = end
+				continue
+			}
+		}
+		if hasColonFollowAt(s, end) && !hasLeadingV4Tail(s[end+1:]) {
+			if unambigCand {
+				if port != "" && hasLeadingIPv6PrefixAt(s, portStart) &&
+					!(isValidPort(port) && hasOverlongColonHexGroups(s, portStart) && hasLeadingIPv6PrefixAt(s, end+1)) {
+					port = ""
+					end = portStart - 1
+				}
+			} else if !(port != "" && isValidPort(port) && len(port) == 5) {
 				searchPos = end
 				continue
 			}
@@ -1666,14 +1704,25 @@ func isHostTokenBoundaryRune(r rune) bool {
 	return isHostLabelRune(r) || r == '.'
 }
 
+// normalizeIPv6Zone decodes a single RFC 6874 URI-encoded "%25" zone delimiter
+// to "%" at the first "%" only when a non-empty zone follows "%25". Bare "%25"
+// (valid RFC 4007 numeric interface index 25) is preserved verbatim.
+func normalizeIPv6Zone(raw string) string {
+	if !strings.ContainsRune(raw, ':') {
+		return raw
+	}
+	pct := strings.IndexByte(raw, '%')
+	if pct >= 0 && strings.HasPrefix(raw[pct:], "%25") && len(raw) > pct+3 {
+		return raw[:pct+1] + raw[pct+3:]
+	}
+	return raw
+}
+
 func parseIPString(raw string) (netip.Addr, bool) {
 	if raw == "" {
 		return netip.Addr{}, false
 	}
-	norm := raw
-	if strings.ContainsRune(norm, ':') && strings.Contains(norm, "%25") {
-		norm = strings.Replace(norm, "%25", "%", 1)
-	}
+	norm := normalizeIPv6Zone(raw)
 	addr, err := netip.ParseAddr(norm)
 	if err != nil {
 		return netip.Addr{}, false
@@ -1891,8 +1940,7 @@ func isSafeSSHListItem(tok string) bool {
 }
 
 // hasLeadingV4Tail reports whether s begins with a 4-octet dotted quad
-// (?:\d{1,3}\.){3}\d{1,3} not immediately followed by [0-9] or \.[0-9],
-// matching Python's _V4_TAIL(?![0-9])(?!\.[0-9]).
+// (?:\d{1,3}\.){3}\d{1,3} not immediately followed by [0-9] or \.[0-9].
 func hasLeadingV4Tail(s string) bool {
 	i := 0
 	for oct := range 4 {
@@ -1919,6 +1967,546 @@ func hasLeadingV4Tail(s string) bool {
 		}
 	}
 	return true
+}
+
+func isASCIIDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}
+
+// matchV4TailEnd matches (?:\d{1,3}\.){3}\d{1,3} starting at idx, returning the end offset or -1.
+func matchV4TailEnd(s string, idx int) int {
+	n := len(s)
+	p := idx
+	for oct := range 4 {
+		if oct > 0 {
+			if p >= n || s[p] != '.' {
+				return -1
+			}
+			p++
+		}
+		dStart := p
+		for p < n && p-dStart < 3 && isASCIIDigit(s[p]) {
+			p++
+		}
+		if p == dStart {
+			return -1
+		}
+	}
+	return p
+}
+
+// matchH4End matches [0-9a-fA-F]{1,4} starting at idx, returning the end offset or -1.
+func matchH4End(s string, idx int) int {
+	n := len(s)
+	p := idx
+	for p < n && p-idx < 4 && isASCIIHexByte(s[p]) {
+		p++
+	}
+	if p == idx {
+		return -1
+	}
+	return p
+}
+
+// matchV6TailEnd matches (?:(?:h4:){0,maxV4Groups}v4 | h4(?::h4){0,maxH4Extra})? starting at idx.
+func matchV6TailEnd(s string, idx, maxV4Groups, maxH4Extra int) int {
+	n := len(s)
+	// Alternative 1: (?:h4:){0,maxV4Groups}v4
+	p := idx
+	for g := 0; g <= maxV4Groups; g++ {
+		if v4End := matchV4TailEnd(s, p); v4End >= 0 {
+			return v4End
+		}
+		if g == maxV4Groups {
+			break
+		}
+		hEnd := matchH4End(s, p)
+		if hEnd < 0 || hEnd >= n || s[hEnd] != ':' {
+			break
+		}
+		p = hEnd + 1
+	}
+	// Alternative 2: h4(?::h4){0,maxH4Extra}
+	hEnd := matchH4End(s, idx)
+	if hEnd < 0 {
+		return idx
+	}
+	p = hEnd
+	for range maxH4Extra {
+		if p >= n || s[p] != ':' {
+			break
+		}
+		nextEnd := matchH4End(s, p+1)
+		if nextEnd < 0 {
+			break
+		}
+		p = nextEnd
+	}
+	return p
+}
+
+// matchIPv6CoreAt matches the exact v6Addr grammar at start.
+// Returns (end, ok, failPos).
+func matchIPv6CoreAt(s string, start int) (int, bool, int) {
+	n := len(s)
+	// Branch 1: ::(?:(?:h4:){0,5}v4|h4(?::h4){0,6})?
+	if start+1 < n && s[start] == ':' && s[start+1] == ':' {
+		return matchV6TailEnd(s, start+2, 5, 6), true, start
+	}
+	// Branch 2 & Branch 3: starts with h4:
+	p := start
+	groups := 0
+	for groups < 7 {
+		hEnd := matchH4End(s, p)
+		if hEnd < 0 || hEnd >= n || s[hEnd] != ':' {
+			return 0, false, p
+		}
+		p = hEnd + 1
+		groups++
+		// Branch 2: (?:h4:){6}(?:v4|h4:h4)
+		if groups == 6 {
+			if v4End := matchV4TailEnd(s, p); v4End >= 0 {
+				return v4End, true, start
+			}
+			if h7 := matchH4End(s, p); h7 >= 0 && h7 < n && s[h7] == ':' {
+				if h8 := matchH4End(s, h7+1); h8 >= 0 {
+					return h8, true, start
+				}
+			}
+		}
+		// Branch 3: (?:h4:){1,7}:(?:(?:h4:){0,4}v4|h4(?::h4){0,5})?
+		if p < n && s[p] == ':' {
+			return matchV6TailEnd(s, p+1, 4, 5), true, start
+		}
+	}
+	return 0, false, p
+}
+
+// findNextIPv6Core finds the leftmost v6Addr match at or after from in strict O(N) time
+// with zero heap allocations using SIMD IndexByte(':').
+func findNextIPv6Core(s string, from int) (int, int, bool) {
+	n := len(s)
+	scan := from
+	for scan < n {
+		rel := strings.IndexByte(s[scan:], ':')
+		if rel < 0 {
+			return 0, 0, false
+		}
+		c := scan + rel
+		cand := c
+		for c-cand < 4 && cand > from && isASCIIHexByte(s[cand-1]) {
+			cand--
+		}
+		if end, ok, failPos := matchIPv6CoreAt(s, cand); ok {
+			return cand, end, true
+		} else {
+			if failPos > c+1 {
+				scan = failPos
+			} else {
+				scan = c + 1
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+// scanV6Zone scans an optional RFC 4007/6874 %zone matching
+// (?:%+[0-9a-zA-Z_]+(?:(?:[.-]|%+)[0-9a-zA-Z_]+)*) starting at idx and returns
+// the end offset.
+func scanV6Zone(s string, idx int) int {
+	n := len(s)
+	if idx >= n || s[idx] != '%' {
+		return idx
+	}
+	p := idx
+	for p < n && s[p] == '%' {
+		p++
+	}
+	if p >= n || (!isASCIIAlnum(s[p]) && s[p] != '_') {
+		return idx
+	}
+	p++
+	for p < n && (isASCIIAlnum(s[p]) || s[p] == '_') {
+		p++
+	}
+	for p < n {
+		q := p
+		if s[q] == '.' || s[q] == '-' {
+			q++
+		} else if s[q] == '%' {
+			for q < n && s[q] == '%' {
+				q++
+			}
+		} else {
+			break
+		}
+		if q >= n || (!isASCIIAlnum(s[q]) && s[q] != '_') {
+			break
+		}
+		p = q + 1
+		for p < n && (isASCIIAlnum(s[p]) || s[p] == '_') {
+			p++
+		}
+	}
+	return p
+}
+
+// scanV6Port scans an optional :[0-9a-zA-Z_-]+ starting at idx.
+func scanV6Port(s string, idx int) (int, int, bool) {
+	n := len(s)
+	if idx+1 >= n || s[idx] != ':' {
+		return -1, idx, false
+	}
+	p := idx + 1
+	if !isASCIIAlnum(s[p]) && s[p] != '_' && s[p] != '-' {
+		return -1, idx, false
+	}
+	p++
+	for p < n && (isASCIIAlnum(s[p]) || s[p] == '_' || s[p] == '-') {
+		p++
+	}
+	return idx + 1, p, true
+}
+
+func isASCIIHexByte(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+func hasColonFollowAt(s string, idx int) bool {
+	return idx+1 < len(s) && s[idx] == ':' && (isASCIIAlnum(s[idx+1]) || s[idx+1] == ':')
+}
+
+func hasDotDigitFollowAt(s string, idx int) bool {
+	return idx+1 < len(s) && s[idx] == '.' && isASCIIDigit(s[idx+1])
+}
+
+// startsWithBracketedV6Prefix reports in O(1) (<= 6 bytes) whether s[idx:]
+// begins with a bracketed IPv6 literal prefix ("[::" or "[<1..4 hex>:").
+func startsWithBracketedV6Prefix(s string, idx int) bool {
+	if idx+2 >= len(s) || s[idx] != '[' {
+		return false
+	}
+	p := idx + 1
+	if s[p] == ':' && s[p+1] == ':' {
+		return true
+	}
+	hexCount := 0
+	for p < len(s) && hexCount < 4 && isASCIIHexByte(s[p]) {
+		p++
+		hexCount++
+	}
+	return hexCount > 0 && p < len(s) && s[p] == ':'
+}
+
+// hasLeadingV4EndAt reports whether s[idx:] begins with a 4-octet dotted quad
+// matching redactIPv4InChunk's trailing boundary (?![a-zA-Z0-9])(?!\.[0-9]).
+func hasLeadingV4EndAt(s string, idx int) bool {
+	i := idx
+	for oct := range 4 {
+		if oct > 0 {
+			if i >= len(s) || s[i] != '.' {
+				return false
+			}
+			i++
+		}
+		dStart := i
+		for i < len(s) && isASCIIDigit(s[i]) && i-dStart < 3 {
+			i++
+		}
+		if i == dStart {
+			return false
+		}
+	}
+	if i < len(s) {
+		if isASCIIAlnum(s[i]) {
+			return false
+		}
+		if s[i] == '.' && i+1 < len(s) && isASCIIDigit(s[i+1]) {
+			return false
+		}
+	}
+	return true
+}
+
+// hasLeadingIPv6PrefixAt reports in O(1) (<= 8 groups) whether s[idx:] begins
+// with an unbracketed IPv6 address structure.
+func hasLeadingIPv6PrefixAt(s string, idx int) bool {
+	n := len(s)
+	if idx+1 >= n {
+		return false
+	}
+	if s[idx] == ':' && s[idx+1] == ':' {
+		return idx+2 >= n || s[idx+2] != ':'
+	}
+	p := idx
+	groups := 0
+	for groups < 8 {
+		if groups == 6 && hasLeadingV4Tail(s[p:]) {
+			return true
+		}
+		hStart := p
+		for p < n && p-hStart < 4 && isASCIIHexByte(s[p]) {
+			p++
+		}
+		if p == hStart {
+			return false
+		}
+		if p < n && isASCIIAlnum(s[p]) {
+			return false
+		}
+		groups++
+		if groups == 8 {
+			return true
+		}
+		if p >= n || s[p] != ':' {
+			return false
+		}
+		p++
+		if p < n && s[p] == ':' {
+			return p+1 >= n || s[p+1] != ':'
+		}
+	}
+	return false
+}
+
+// hasOverlongColonHexGroups reports in O(1) (<= 9 groups) whether s[idx:]
+// begins with a colon-hex sequence exceeding the 8-group (128-bit) IPv6
+// maximum (>= 9 16-bit groups, counting an embedded IPv4 tail as 2 groups
+// and "::" as >= 1 group).
+func hasOverlongColonHexGroups(s string, idx int) bool {
+	n := len(s)
+	p := idx
+	groups := 0
+	hasDoubleColon := false
+	for groups < 9 {
+		if p+1 < n && s[p] == ':' && s[p+1] == ':' {
+			if hasDoubleColon {
+				return false
+			}
+			hasDoubleColon = true
+			groups++
+			p += 2
+			if p >= n || !isASCIIHexByte(s[p]) {
+				return false
+			}
+			continue
+		}
+		if hasLeadingV4Tail(s[p:]) {
+			groups += 2
+			return groups >= 9
+		}
+		hStart := p
+		for p < n && p-hStart < 4 && isASCIIHexByte(s[p]) {
+			p++
+		}
+		if p == hStart {
+			return false
+		}
+		if p < n && isASCIIAlnum(s[p]) {
+			return false
+		}
+		groups++
+		if groups >= 9 {
+			return true
+		}
+		if p >= n || s[p] != ':' {
+			return false
+		}
+		if p+1 < n && s[p+1] == ':' {
+			if hasDoubleColon {
+				return false
+			}
+			hasDoubleColon = true
+			groups++
+			p += 2
+			if groups >= 9 {
+				return true
+			}
+			if p >= n || !isASCIIHexByte(s[p]) {
+				return false
+			}
+			continue
+		}
+		p++
+	}
+	return groups >= 9
+}
+
+// hasLeadingUncompressedV6PortAt reports in O(1) (8 hex groups + :port) whether
+// s[idx:] begins with an 8-group uncompressed IPv6 address immediately followed
+// by :<valid_port> (not followed by another colon- or dot-digit continuation).
+func hasLeadingUncompressedV6PortAt(s string, idx int) bool {
+	n := len(s)
+	p := idx
+	for g := range 8 {
+		if g > 0 {
+			if p >= n || s[p] != ':' {
+				return false
+			}
+			p++
+		}
+		hStart := p
+		for p < n && p-hStart < 4 && isASCIIHexByte(s[p]) {
+			p++
+		}
+		if p == hStart || (p < n && isASCIIAlnum(s[p])) {
+			return false
+		}
+	}
+	if p >= n || s[p] != ':' {
+		return false
+	}
+	p++
+	dStart := p
+	for p < n && isASCIIDigit(s[p]) && p-dStart < 6 {
+		p++
+	}
+	if p == dStart || p-dStart > 5 || (p < n && isASCIIAlnum(s[p])) {
+		return false
+	}
+	if !isValidPort(s[dStart:p]) {
+		return false
+	}
+	return !hasColonFollowAt(s, p) && !hasDotDigitFollowAt(s, p)
+}
+
+// trimPortRangeContinuation trims a range-continuation suffix after [-_] from
+// an IPv6 :port token when s[end:] begins an IPv6, IPv4, or bracketed IPv6
+// continuation. It returns the trimmed port and rewound end index.
+func trimPortRangeContinuation(port, s string, portStart, end int) (string, int) {
+	if port == "" {
+		return port, end
+	}
+	if hasColonFollowAt(s, end) && !hasLeadingV4Tail(s[end+1:]) {
+		sep := strings.LastIndexAny(port, "-_")
+		if sep >= 0 && hasLeadingIPv6PrefixAt(s, portStart+sep+1) {
+			trimSep := sep
+			for trimSep > 0 && (port[trimSep-1] == '-' || port[trimSep-1] == '_') {
+				trimSep--
+			}
+			if !hasOverlongColonHexGroups(s, portStart+sep+1) ||
+				(trimSep > 0 && isValidPort(port[:trimSep]) && hasLeadingUncompressedV6PortAt(s, portStart+sep+1)) {
+				if trimSep > 0 {
+					return port[:trimSep], portStart + trimSep
+				}
+				return "", portStart - 1
+			}
+		}
+	} else if hasDotDigitFollowAt(s, end) {
+		sep := strings.LastIndexAny(port, "-_")
+		if sep >= 0 && hasLeadingV4EndAt(s, portStart+sep+1) {
+			for sep > 0 && (port[sep-1] == '-' || port[sep-1] == '_') {
+				sep--
+			}
+			if sep > 0 {
+				return port[:sep], portStart + sep
+			}
+			return "", portStart - 1
+		}
+	} else if startsWithBracketedV6Prefix(s, end) {
+		sep := len(port)
+		for sep > 0 && (port[sep-1] == '-' || port[sep-1] == '_') {
+			sep--
+		}
+		if sep < len(port) {
+			if sep > 0 {
+				return port[:sep], portStart + sep
+			}
+			return "", portStart - 1
+		}
+	}
+	return port, end
+}
+
+// hasZoneEmbeddedV4Range reports whether a zoned IPv6 candidate contains a
+// [-_] separator inside its %zone immediately followed by a complete IPv4 quad.
+func hasZoneEmbeddedV4Range(cand, s string, candStart int) bool {
+	pctIdx := strings.IndexByte(cand, '%')
+	if pctIdx < 0 {
+		return false
+	}
+	zone := cand[pctIdx+1:]
+	zoneStart := candStart + pctIdx + 1
+	for i := 0; i < len(zone); i++ {
+		if (zone[i] == '-' || zone[i] == '_') && hasLeadingV4EndAt(s, zoneStart+i+1) {
+			return true
+		}
+	}
+	return false
+}
+
+// trimZoneRangeContinuation trims a range-continuation suffix from an unbracketed
+// zoned IPv6 candidate (dropping any stolen :port when a continuation spans into it).
+// Returns (cand, port, end, zoneDotTrimmed).
+func trimZoneRangeContinuation(cand, port, s string, candStart, end int) (string, string, int, bool) {
+	pctIdx := strings.IndexByte(cand, '%')
+	if pctIdx < 0 {
+		return cand, port, end, false
+	}
+	zone := cand[pctIdx+1:]
+	zoneStart := candStart + pctIdx + 1
+
+	// 1. Embedded IPv4 quad after [-_] inside %zone (e.g., fe80::1%eth0-10.20.30.40[:8080]).
+	for i := 0; i < len(zone); i++ {
+		if (zone[i] == '-' || zone[i] == '_') && hasLeadingV4EndAt(s, zoneStart+i+1) {
+			sep := i
+			for sep > 0 && (zone[sep-1] == '-' || zone[sep-1] == '_') {
+				sep--
+			}
+			if sep > 0 {
+				return cand[:pctIdx+1+sep], "", zoneStart + sep, false
+			}
+			return cand[:pctIdx], "", candStart + pctIdx, false
+		}
+	}
+
+	// 2. IPv6 continuation following %zone (directly or across a stolen u_port,
+	// e.g., fe80::1%eth0-fe80::2, fe80::1%eth0-2001:4860:4860::8888, fe80::1%eth0.fe80::2).
+	if hasColonFollowAt(s, end) && !hasLeadingV4Tail(s[end+1:]) {
+		portStart := candStart + len(cand) + 1
+		if port != "" && isValidPort(port) &&
+			hasOverlongColonHexGroups(s, portStart) &&
+			hasLeadingIPv6PrefixAt(s, end+1) {
+			return cand, port, end, false
+		}
+		sep := strings.LastIndexAny(zone, "-_.%")
+		if sep >= 0 && hasLeadingIPv6PrefixAt(s, zoneStart+sep+1) {
+			if hasOverlongColonHexGroups(s, zoneStart+sep+1) {
+				return cand, port, end, false
+			}
+			isDot := zone[sep] == '.'
+			if !isDot {
+				for sep > 0 && (zone[sep-1] == '-' || zone[sep-1] == '_' || zone[sep-1] == '%') {
+					sep--
+				}
+			}
+			if sep > 0 {
+				return cand[:pctIdx+1+sep], "", zoneStart + sep, isDot
+			}
+			return cand[:pctIdx], "", candStart + pctIdx, false
+		}
+		if !(port != "" && hasLeadingIPv6PrefixAt(s, portStart)) &&
+			hasLeadingIPv6PrefixAt(s, zoneStart) &&
+			!hasOverlongColonHexGroups(s, zoneStart) {
+			return cand[:pctIdx], "", candStart + pctIdx, false
+		}
+	}
+
+	// 3. Trailing [-_] in %zone immediately before bracketed IPv6 (e.g., fe80::1%eth0_[fe80::2]).
+	if port == "" && startsWithBracketedV6Prefix(s, end) {
+		sep := len(zone)
+		for sep > 0 && (zone[sep-1] == '-' || zone[sep-1] == '_') {
+			sep--
+		}
+		if sep < len(zone) {
+			if sep > 0 {
+				return cand[:pctIdx+1+sep], "", zoneStart + sep, false
+			}
+			return cand[:pctIdx], "", candStart + pctIdx, false
+		}
+	}
+
+	return cand, port, end, false
 }
 
 func trimURIToken(raw string) (string, string) {

@@ -6,12 +6,13 @@ from __future__ import annotations
 import argparse
 import ast
 import io
+import itertools
 import pathlib
 import re
-import shlex
 import sys
 import tokenize
 import tomllib
+from typing import NamedTuple
 
 import yaml
 
@@ -42,14 +43,20 @@ LOCKFILE_ENTRY_RE = re.compile(
 HASH_TOKEN_RE = re.compile(r"--hash=sha256:([0-9a-f]{64})")
 PEP508_NAME_RE = re.compile(r"^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)")
 PY_LAUNCHER_VER_RE = re.compile(r"^-[23](?:\.[0-9]+)?(?:-[A-Za-z0-9_]+)?$")
-HEREDOC_OP_RE = re.compile(
-    r"<<(-?)\s*(?:(['\"])([A-Za-z_][A-Za-z0-9_]*)\2|([A-Za-z_][A-Za-z0-9_]*))"
-)
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-SHELL_LEADING_KEYWORDS = frozenset(
-    {"if", "then", "elif", "else", "fi", "while", "until", "do", "done", "{", "}", "!", "time"}
+ASSIGN_PREFIX_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]+\])?\+?$")
+SHELL_FUNC_NAME_RE = re.compile(r"^[A-Za-z0-9_.:/-]+$")
+ALLOWED_WORKFLOW_SHELLS = frozenset({"bash"})
+GITHUB_HOSTED_POSIX_RUNNER_RE = re.compile(
+    r"^(?:ubuntu|macos)-[A-Za-z0-9._-]+\Z",
+    re.IGNORECASE,
 )
-SHELL_WRAPPERS = frozenset({"env", "exec", "nohup", "nice", "sudo"})
+SHELL_INTERPRETER_EXES = frozenset({"bash", "sh", "dash", "zsh"})
+DEC_INT_RE = re.compile(r"^[+-]?[0-9]+$")
+PY_BIN_ASSIGN_RE = re.compile(r"^PY_BIN(?:\[[^\]]*\])?\+?=")
+SHELL_METACHARS = frozenset(" \t\n;&|()<>")
+SHELL_MAX_NESTING_DEPTH = 64
+SHELL_DECL_BUILTINS = frozenset({"export", "declare", "typeset", "local", "readonly"})
 REQUIRED_LOCKFILES = (
     "requirements-ast.txt",
     "requirements-build.txt",
@@ -262,493 +269,2651 @@ def _contains_write_all(node: object) -> bool:
     return False
 
 
-def _strip_heredocs_and_comments(script: str) -> tuple[str, list[str]]:
-    """Strip heredoc bodies and shell '#' comments while preserving active shell syntax."""
-    errors: list[str] = []
-    out_lines: list[str] = []
-    active_heredocs: list[tuple[bool, str]] = []
-    queued_heredocs: list[tuple[bool, str]] = []
-    quote: str | None = None
-    prev_unquoted_char = ""
+class _PendingHeredoc(NamedTuple):
+    strip_tabs: bool
+    delim: str
+    is_quoted: bool
 
-    for raw_line_cr in script.split("\n"):
-        raw_line = raw_line_cr.removesuffix("\r")
-        if active_heredocs:
-            strip_tabs, delim = active_heredocs[0]
-            candidate = raw_line.lstrip("\t") if strip_tabs else raw_line
-            if candidate == delim:
-                active_heredocs.pop(0)
-            continue
 
-        cleaned_active: list[str] = []
-        line_continued = False
-        i = 0
-        n = len(raw_line)
-        while i < n:
-            ch = raw_line[i]
-            if quote == "'":
-                cleaned_active.append(ch)
-                if ch == "'":
-                    quote = None
-                    prev_unquoted_char = "'"
-                i += 1
-            elif quote == '"':
-                if ch == "\\" and i + 1 < n:
-                    cleaned_active.append(ch)
-                    cleaned_active.append(raw_line[i + 1])
-                    i += 2
+class _ShellWord(NamedTuple):
+    text: str
+    raw: str
+    quoted: bool
+    has_subst: bool
+    is_assignment: bool
+
+
+class _ShellRedirection(NamedTuple):
+    fd: str
+    op: str
+    target: str
+
+
+class _ShellCommand(NamedTuple):
+    words: tuple[str, ...]
+    assignments: tuple[str, ...]
+    redirections: tuple[_ShellRedirection, ...]
+    prev_op: str | None
+    negated: bool = False
+    or_terminal: bool = False
+    in_or_fallback: bool = False
+    is_dbl_bracket: bool = False
+    piped: bool = False
+
+
+class _IfBranch(NamedTuple):
+    condition_cmds: tuple[int, ...]
+    direct_body_cmds: tuple[int, ...]
+    body_cmd_start: int = 0
+    body_cmd_end: int = 0
+    guard_eligible: bool = True
+
+
+class _AndChain(NamedTuple):
+    cmds: tuple[int, ...]
+    guard_eligible: bool = True
+
+
+class _OrFallback(NamedTuple):
+    cmd_start: int
+    cmd_end: int
+    terminal_cmds: tuple[int, ...]
+    in_condition: bool
+    negated: bool
+    piped: bool
+    rhs_kind: str
+    stmt_count: int
+    terminal_unconditional: bool
+
+
+class _BlockInfo:
+    __slots__ = (
+        "cmd_end",
+        "cmd_start",
+        "direct_cmds",
+        "negated",
+        "piped",
+        "rhs_kind",
+        "stmt_count",
+        "terminal_cmds",
+        "terminal_unconditional",
+    )
+
+    def __init__(
+        self,
+        direct_cmds: list[int],
+        terminal_cmds: list[int],
+        cmd_start: int,
+        cmd_end: int,
+        *,
+        rhs_kind: str = "empty",
+        stmt_count: int = 0,
+        terminal_unconditional: bool = False,
+        negated: bool = False,
+        piped: bool = False,
+    ) -> None:
+        self.direct_cmds = direct_cmds
+        self.terminal_cmds = terminal_cmds
+        self.cmd_start = cmd_start
+        self.cmd_end = cmd_end
+        self.rhs_kind = rhs_kind
+        self.stmt_count = stmt_count
+        self.terminal_unconditional = terminal_unconditional
+        self.negated = negated
+        self.piped = piped
+
+
+class _ParsedShellScript(NamedTuple):
+    commands: tuple[_ShellCommand, ...]
+    if_branches: tuple[_IfBranch, ...]
+    and_chains: tuple[_AndChain, ...]
+    or_fallbacks: tuple[_OrFallback, ...]
+    errors: tuple[str, ...]
+    active_source: str
+    saw_dq_param_squote: bool = False
+    dq_param_diverged_closed: bool = False
+
+
+class _ShellParser:
+    """Single-pass fail-closed recursive-descent POSIX/bash shell lexer and parser."""
+
+    def __init__(
+        self,
+        script: str,
+        depth: int = 0,
+        *,
+        dq_param_squote_quotes: bool = False,
+    ) -> None:
+        self.src = script.replace("\r\n", "\n")
+        self.n = len(self.src)
+        self.pos = 0
+        self.depth = depth
+        self.dq_param_squote_quotes = dq_param_squote_quotes
+        self.pending_heredocs: list[_PendingHeredoc] = []
+        self.commands: list[_ShellCommand] = []
+        self.if_branches: list[_IfBranch] = []
+        self.and_chains: list[_AndChain] = []
+        self.or_fallbacks: list[_OrFallback] = []
+        self.errors: list[str] = []
+        self.excluded_spans: list[tuple[int, int]] = []
+        self.saw_dq_param_squote = False
+        self.dq_param_diverged_closed = False
+        self._guard_scope = "top"
+        self._in_cond_depth = 0
+        if "\x00" in self.src:
+            self.errors.append("prohibited NUL byte in shell script")
+        elif depth > SHELL_MAX_NESTING_DEPTH:
+            self.errors.append("shell script exceeds maximum nesting depth")
+
+    def parse(self) -> _ParsedShellScript:
+        if not self.errors:
+            self._parse_list(stop_tokens=frozenset())
+            self._skip_newlines()
+            if not self.errors and self.pos < self.n:
+                ch = self.src[self.pos]
+                if ch == ")":
+                    self.errors.append("unmatched ')' in shell script")
                 else:
-                    cleaned_active.append(ch)
-                    if ch == '"':
-                        quote = None
-                        prev_unquoted_char = '"'
-                    i += 1
+                    snippet = self.src[self.pos : self.pos + 24]
+                    self.errors.append(f"unexpected trailing shell syntax near {snippet!r}")
+            if not self.errors and self.pending_heredocs:
+                self.errors.append(
+                    f"unterminated heredoc waiting for {self.pending_heredocs[0].delim!r}"
+                )
+        return _ParsedShellScript(
+            commands=tuple(self.commands),
+            if_branches=tuple(self.if_branches),
+            and_chains=tuple(self.and_chains),
+            or_fallbacks=tuple(self.or_fallbacks),
+            errors=tuple(self.errors),
+            active_source=self._build_active_source(),
+            saw_dq_param_squote=self.saw_dq_param_squote,
+            dq_param_diverged_closed=self.dq_param_diverged_closed,
+        )
+
+    def _build_active_source(self) -> str:
+        if not self.excluded_spans:
+            return self.src
+        parts: list[str] = []
+        cursor = 0
+        for span_start, span_end in sorted(self.excluded_spans):
+            if span_start > cursor:
+                parts.append(self.src[cursor:span_start])
+            cursor = max(cursor, span_end)
+        if cursor < self.n:
+            parts.append(self.src[cursor:])
+        return "".join(parts)
+
+    def _merge_child(self, child: _ShellParser) -> None:
+        offset = len(self.commands)
+        self.commands.extend(child.commands)
+        for branch in child.if_branches:
+            self.if_branches.append(
+                _IfBranch(
+                    condition_cmds=tuple(i + offset for i in branch.condition_cmds),
+                    direct_body_cmds=tuple(i + offset for i in branch.direct_body_cmds),
+                    body_cmd_start=branch.body_cmd_start + offset,
+                    body_cmd_end=branch.body_cmd_end + offset,
+                    guard_eligible=False,
+                )
+            )
+        for chain in child.and_chains:
+            self.and_chains.append(
+                _AndChain(
+                    cmds=tuple(i + offset for i in chain.cmds),
+                    guard_eligible=False,
+                )
+            )
+        for fb in child.or_fallbacks:
+            self.or_fallbacks.append(
+                _OrFallback(
+                    cmd_start=fb.cmd_start + offset,
+                    cmd_end=fb.cmd_end + offset,
+                    terminal_cmds=tuple(i + offset for i in fb.terminal_cmds),
+                    in_condition=fb.in_condition,
+                    negated=fb.negated,
+                    piped=fb.piped,
+                    rhs_kind=fb.rhs_kind,
+                    stmt_count=fb.stmt_count,
+                    terminal_unconditional=fb.terminal_unconditional,
+                )
+            )
+        self.saw_dq_param_squote = self.saw_dq_param_squote or child.saw_dq_param_squote
+        self.dq_param_diverged_closed = (
+            self.dq_param_diverged_closed or child.dq_param_diverged_closed
+        )
+        self.errors.extend(child.errors)
+
+    def _snapshot(self) -> tuple[int, int, int, int, int, int, int, bool, bool, str, int]:
+        return (
+            self.pos,
+            len(self.commands),
+            len(self.if_branches),
+            len(self.and_chains),
+            len(self.or_fallbacks),
+            len(self.errors),
+            len(self.excluded_spans),
+            self.saw_dq_param_squote,
+            self.dq_param_diverged_closed,
+            self._guard_scope,
+            self._in_cond_depth,
+        )
+
+    def _restore(
+        self,
+        snap: tuple[int, int, int, int, int, int, int, bool, bool, str, int],
+    ) -> None:
+        (
+            pos,
+            n_cmd,
+            n_if,
+            n_and,
+            n_or,
+            n_err,
+            n_span,
+            saw_sq,
+            div_closed,
+            scope,
+            cond_depth,
+        ) = snap
+        self.pos = pos
+        del self.commands[n_cmd:]
+        del self.if_branches[n_if:]
+        del self.and_chains[n_and:]
+        del self.or_fallbacks[n_or:]
+        del self.errors[n_err:]
+        del self.excluded_spans[n_span:]
+        self.saw_dq_param_squote = saw_sq
+        self.dq_param_diverged_closed = div_closed
+        self._guard_scope = scope
+        self._in_cond_depth = cond_depth
+
+    def _strip_guard_eligibility(self, if_start: int, and_start: int) -> None:
+        for i in range(if_start, len(self.if_branches)):
+            b = self.if_branches[i]
+            if b.guard_eligible:
+                self.if_branches[i] = _IfBranch(
+                    condition_cmds=b.condition_cmds,
+                    direct_body_cmds=b.direct_body_cmds,
+                    body_cmd_start=b.body_cmd_start,
+                    body_cmd_end=b.body_cmd_end,
+                    guard_eligible=False,
+                )
+        for j in range(and_start, len(self.and_chains)):
+            c = self.and_chains[j]
+            if c.guard_eligible:
+                self.and_chains[j] = _AndChain(cmds=c.cmds, guard_eligible=False)
+
+    def _mark_or_fallback(self, info: _BlockInfo) -> None:
+        term_set = set(info.terminal_cmds)
+        for idx in range(info.cmd_start, info.cmd_end):
+            cmd = self.commands[idx]
+            self.commands[idx] = _ShellCommand(
+                words=cmd.words,
+                assignments=cmd.assignments,
+                redirections=cmd.redirections,
+                prev_op=cmd.prev_op,
+                negated=cmd.negated,
+                or_terminal=cmd.or_terminal or (idx in term_set),
+                in_or_fallback=True,
+                is_dbl_bracket=cmd.is_dbl_bracket,
+                piped=cmd.piped,
+            )
+
+    def _mark_negated(self, cmd_indices: list[int]) -> None:
+        for idx in cmd_indices:
+            cmd = self.commands[idx]
+            self.commands[idx] = _ShellCommand(
+                words=cmd.words,
+                assignments=cmd.assignments,
+                redirections=cmd.redirections,
+                prev_op=cmd.prev_op,
+                negated=not cmd.negated,
+                or_terminal=cmd.or_terminal,
+                in_or_fallback=cmd.in_or_fallback,
+                is_dbl_bracket=cmd.is_dbl_bracket,
+                piped=cmd.piped,
+            )
+
+    def _mark_piped(self, cmd_start: int, cmd_end: int) -> None:
+        for idx in range(cmd_start, cmd_end):
+            cmd = self.commands[idx]
+            if not cmd.piped:
+                self.commands[idx] = _ShellCommand(
+                    words=cmd.words,
+                    assignments=cmd.assignments,
+                    redirections=cmd.redirections,
+                    prev_op=cmd.prev_op,
+                    negated=cmd.negated,
+                    or_terminal=cmd.or_terminal,
+                    in_or_fallback=cmd.in_or_fallback,
+                    is_dbl_bracket=cmd.is_dbl_bracket,
+                    piped=True,
+                )
+
+    def _is_word_boundary(self, idx: int) -> bool:
+        while idx + 1 < self.n and self.src[idx] == "\\" and self.src[idx + 1] == "\n":
+            idx += 2
+        return idx >= self.n or self.src[idx] in SHELL_METACHARS
+
+    def _skip_horiz_ws(self) -> None:
+        while self.pos < self.n:
+            ch = self.src[self.pos]
+            if ch in (" ", "\t"):
+                self.pos += 1
+            elif ch == "\\" and self.pos + 1 < self.n and self.src[self.pos + 1] == "\n":
+                self.pos += 2
             else:
-                if ch == "\\":
-                    if i + 1 < n:
-                        cleaned_active.append(ch)
-                        cleaned_active.append(raw_line[i + 1])
-                        prev_unquoted_char = raw_line[i + 1]
-                        i += 2
-                    else:
-                        cleaned_active.append(ch)
-                        line_continued = True
-                        i += 1
-                elif ch in ("'", '"'):
-                    quote = ch
-                    cleaned_active.append(ch)
-                    prev_unquoted_char = ch
-                    i += 1
-                elif ch == "#":
-                    if not prev_unquoted_char or prev_unquoted_char in (
-                        " ",
-                        "\t",
-                        ";",
-                        "&",
-                        "|",
-                        "(",
-                        ")",
-                    ):
-                        break
-                    cleaned_active.append(ch)
-                    prev_unquoted_char = ch
-                    i += 1
-                elif raw_line.startswith("<<<", i):
-                    cleaned_active.append("<<<")
-                    prev_unquoted_char = "<"
-                    i += 3
-                elif raw_line.startswith("<<", i):
-                    hm = HEREDOC_OP_RE.match(raw_line, i)
-                    if hm:
-                        strip_tabs = hm.group(1) == "-"
-                        delim = hm.group(3) or hm.group(4) or ""
-                        queued_heredocs.append((strip_tabs, delim))
-                        cleaned_active.append(" ")
-                        prev_unquoted_char = " "
-                        i = hm.end()
-                    else:
-                        cleaned_active.append(ch)
-                        prev_unquoted_char = ch
-                        i += 1
+                break
+
+    def _skip_horiz_ws_and_comment(self) -> None:
+        self._skip_horiz_ws()
+        if self.pos < self.n and self.src[self.pos] == "#":
+            start = self.pos
+            nl = self.src.find("\n", self.pos)
+            self.pos = self.n if nl < 0 else nl
+            self.excluded_spans.append((start, self.pos))
+
+    def _consume_newline(self) -> bool:
+        self._skip_horiz_ws_and_comment()
+        if self.pos < self.n and self.src[self.pos] == "\n":
+            self.pos += 1
+            self._drain_pending_heredocs()
+            return True
+        return False
+
+    def _skip_newlines(self) -> None:
+        while not self.errors and self._consume_newline():
+            pass
+
+    def _drain_pending_heredocs(self) -> None:
+        while self.pending_heredocs and not self.errors:
+            hd = self.pending_heredocs.pop(0)
+            body_start = self.pos
+            body_lines: list[str] = []
+            closed = False
+            while self.pos < self.n:
+                nl = self.src.find("\n", self.pos)
+                if nl < 0:
+                    line = self.src[self.pos :]
+                    self.pos = self.n
                 else:
-                    cleaned_active.append(ch)
-                    prev_unquoted_char = ch
-                    i += 1
+                    line = self.src[self.pos : nl]
+                    self.pos = nl + 1
+                candidate = line.lstrip("\t") if hd.strip_tabs else line
+                if candidate == hd.delim:
+                    closed = True
+                    self.excluded_spans.append((body_start, self.pos))
+                    break
+                body_lines.append(candidate)
+            if not closed:
+                self.errors.append(f"unterminated heredoc waiting for {hd.delim!r}")
+                return
+            if not hd.is_quoted and body_lines:
+                body_text = "\n".join(body_lines) + "\n"
+                child = _ShellParser(
+                    body_text,
+                    depth=self.depth + 1,
+                    dq_param_squote_quotes=self.dq_param_squote_quotes,
+                )
+                if not child.errors:
+                    child._scan_unquoted_heredoc_body()
+                self._merge_child(child)
 
-        out_lines.append("".join(cleaned_active))
-        if quote is None and not line_continued:
-            prev_unquoted_char = ""
-            if queued_heredocs:
-                active_heredocs.extend(queued_heredocs)
-                queued_heredocs.clear()
-
-    if quote is not None:
-        errors.append(f"unterminated multi-line or unclosed quote {quote!r} in shell script")
-    unclosed_heredocs = active_heredocs or queued_heredocs
-    if unclosed_heredocs:
-        errors.append(f"unterminated heredoc waiting for {unclosed_heredocs[0][1]!r}")
-    return "\n".join(out_lines), errors
-
-
-def _find_matching_paren(text: str, start: int) -> int:
-    depth = 1
-    quote: str | None = None
-    idx = start
-    length = len(text)
-    while idx < length:
-        ch = text[idx]
-        if quote == "'":
-            if ch == "'":
-                quote = None
+    def _match_prefix(self, prefix: str, start: int | None = None) -> int | None:
+        """Match prefix starting at start/self.pos, skipping embedded '\\\n' continuations."""
+        idx = self.pos if start is None else start
+        if idx >= self.n or self.src[idx] != prefix[0]:
+            return None
+        idx += 1
+        for expected in prefix[1:]:
+            while idx + 1 < self.n and self.src[idx] == "\\" and self.src[idx + 1] == "\n":
+                idx += 2
+            if idx >= self.n or self.src[idx] != expected:
+                return None
             idx += 1
-        elif quote == '"':
-            if ch == "\\" and idx + 1 < length:
-                idx += 2
-            else:
-                if ch == '"':
-                    quote = None
-                idx += 1
-        else:
-            if ch == "\\" and idx + 1 < length:
-                idx += 2
-            elif ch in ("'", '"'):
-                quote = ch
-                idx += 1
-            elif ch == "(":
-                depth += 1
-                idx += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 0:
-                    return idx
-                idx += 1
-            else:
-                idx += 1
-    return -1
+        return idx
 
+    def _match_case_delim(self) -> int | None:
+        for delim in (";;&", ";;", ";&"):
+            end = self._match_prefix(delim)
+            if end is not None:
+                return end
+        return None
 
-def _extract_shell_commands(
-    clean_script: str,
-) -> tuple[list[tuple[list[str], str | None]], list[str]]:
-    """
-    Parse comment/heredoc-stripped shell script into (tokens, prev_control_op) tuples,
-    recursively auditing subshells, command substitutions, and process substitutions.
-    Fails closed on any quote/subshell/shlex parse error.
-    """
-    errors: list[str] = []
-    results: list[tuple[list[str], str | None]] = []
-
-    def _collect_substs_in_expr(expr: str, out_nested: list[str]) -> bool:
-        q: str | None = None
-        k = 0
-        limit = len(expr)
-        while k < limit:
-            c = expr[k]
-            if q == "'":
-                if c == "'":
-                    q = None
-                k += 1
+    def _scan_unquoted_heredoc_body(self) -> None:
+        while self.pos < self.n and not self.errors:
+            ch = self.src[self.pos]
+            if ch == "\\":
+                if self.pos + 1 < self.n and self.src[self.pos + 1] in ("$", "`", "\\", "\n"):
+                    self.pos += 2
+                else:
+                    self.pos += 1
+            elif (end_a := self._match_prefix("$((", self.pos)) is not None:
+                self._scan_arith_expansion(end_a)
+            elif (end_c := self._match_prefix("$(", self.pos)) is not None:
+                self._parse_cmd_subst(end_c)
+            elif (end_p := self._match_prefix("${", self.pos)) is not None:
+                self._scan_param_expansion(end_p, in_double_quotes=True)
+            elif ch == "`":
+                self._parse_backtick_subst(in_double_quotes=False)
             else:
-                if c == "\\" and k + 1 < limit:
-                    k += 2
-                    continue
-                if q is None and c == "'":
-                    q = "'"
-                    k += 1
-                    continue
-                if c == '"':
-                    q = None if q == '"' else '"'
-                    k += 1
-                    continue
-                if expr.startswith("$(", k) and not expr.startswith("$((", k):
-                    ep = _find_matching_paren(expr, k + 2)
-                    if ep < 0:
-                        errors.append("unclosed $(...) command substitution")
-                        return False
-                    out_nested.append(expr[k + 2 : ep])
-                    k = ep + 1
-                    continue
-                if c == "`":
-                    eb = expr.find("`", k + 1)
-                    if eb < 0:
-                        errors.append("unclosed backtick command substitution")
-                        return False
-                    out_nested.append(expr[k + 1 : eb])
-                    k = eb + 1
-                    continue
-                k += 1
+                self.pos += 1
+
+    def _peek_reserved_word_span(self) -> tuple[str, int] | None:
+        self._skip_horiz_ws_and_comment()
+        if self.pos >= self.n:
+            return None
+        ch = self.src[self.pos]
+        if ch in SHELL_METACHARS or ch in ("'", '"', "\\", "#", "$", "`"):
+            return None
+        chars: list[str] = []
+        end = self.pos
+        while end < self.n:
+            c = self.src[end]
+            if c == "\\" and end + 1 < self.n and self.src[end + 1] == "\n":
+                end += 2
+                continue
+            if c in SHELL_METACHARS:
+                break
+            if c in ("'", '"', "\\", "$", "`"):
+                return None
+            chars.append(c)
+            end += 1
+        return ("".join(chars), end) if chars else None
+
+    def _peek_reserved_word(self) -> str | None:
+        span = self._peek_reserved_word_span()
+        return span[0] if span is not None else None
+
+    def _consume_reserved_word(self, expected: str) -> bool:
+        span = self._peek_reserved_word_span()
+        if span is not None and span[0] == expected:
+            self.pos = span[1]
+            return True
+        return False
+
+    def _read_single_quoted(self, out_chars: list[str]) -> bool:
+        self.pos += 1
+        end_sq = self.src.find("'", self.pos)
+        if end_sq < 0:
+            self.errors.append("unclosed quote \"'\" in shell script")
+            self.pos = self.n
+            return False
+        out_chars.append(self.src[self.pos : end_sq])
+        self.pos = end_sq + 1
         return True
 
-    def _parse_segment(seg_text: str, initial_prev_op: str | None = None) -> None:
-        joined_chars: list[str] = []
-        q: str | None = None
-        i = 0
-        n = len(seg_text)
-        while i < n:
-            ch = seg_text[i]
-            if q == "'":
-                joined_chars.append(ch)
-                if ch == "'":
-                    q = None
-                i += 1
+    def _read_double_quoted(self, out_chars: list[str]) -> bool:
+        self.pos += 1
+        while self.pos < self.n and not self.errors:
+            ch = self.src[self.pos]
+            if ch == '"':
+                self.pos += 1
+                return True
+            if ch == "\\":
+                if self.pos + 1 >= self.n:
+                    self.errors.append("unclosed quote '\"' in shell script")
+                    self.pos = self.n
+                    return False
+                nxt = self.src[self.pos + 1]
+                if nxt == "\n":
+                    self.pos += 2
+                elif nxt in ('"', "\\", "$", "`"):
+                    out_chars.append(nxt)
+                    self.pos += 2
+                else:
+                    out_chars.append("\\")
+                    out_chars.append(nxt)
+                    self.pos += 2
+            elif (end_a := self._match_prefix("$((", self.pos)) is not None:
+                self._scan_arith_expansion(end_a)
+                out_chars.append("__ARITH__")
+            elif (end_c := self._match_prefix("$(", self.pos)) is not None:
+                self._parse_cmd_subst(end_c)
+                out_chars.append("__CMD_SUBST__")
+            elif (end_p := self._match_prefix("${", self.pos)) is not None:
+                start_pe = self.pos
+                self._scan_param_expansion(end_p, in_double_quotes=True)
+                out_chars.append(self.src[start_pe : self.pos].replace("\\\n", ""))
+            elif ch == "`":
+                self._parse_backtick_subst(in_double_quotes=True)
+                out_chars.append("__CMD_SUBST__")
             else:
-                if ch == "\\" and i + 1 < n and seg_text[i + 1] == "\n":
-                    i += 2
-                    continue
-                if (
-                    ch == "\\"
-                    and i + 2 < n
-                    and seg_text[i + 1] == "\r"
-                    and seg_text[i + 2] == "\n"
-                ):
-                    i += 3
-                    continue
-                if q == '"':
-                    if ch == "\\" and i + 1 < n:
-                        joined_chars.append(ch)
-                        joined_chars.append(seg_text[i + 1])
-                        i += 2
-                    else:
-                        joined_chars.append(ch)
-                        if ch == '"':
-                            q = None
-                        i += 1
-                else:
-                    if ch == "\\" and i + 1 < n:
-                        joined_chars.append(ch)
-                        joined_chars.append(seg_text[i + 1])
-                        i += 2
-                    elif ch in ("'", '"'):
-                        q = ch
-                        joined_chars.append(ch)
-                        i += 1
-                    else:
-                        joined_chars.append(ch)
-                        i += 1
-        if q is not None:
-            errors.append(f"unclosed quote {q!r} in shell script")
+                out_chars.append(ch)
+                self.pos += 1
+        if not self.errors:
+            self.errors.append("unclosed quote '\"' in shell script")
+        return False
+
+    def _scan_param_expansion(self, after_open: int, *, in_double_quotes: bool) -> None:
+        if self.depth >= SHELL_MAX_NESTING_DEPTH:
+            self.errors.append("shell script exceeds maximum nesting depth")
             return
-
-        s = "".join(joined_chars)
-        nested_scripts: list[str] = []
-        nested_subshells: list[tuple[str, str | None]] = []
-        cur: list[str] = []
-        prev_op: str | None = initial_prev_op
-
-        def _flush(next_op: str | None) -> None:
-            nonlocal prev_op
-            raw_cmd = "".join(cur).strip()
-            cur.clear()
-            op_for_this = prev_op
-            prev_op = next_op
-            if not raw_cmd:
-                return
-            try:
-                toks = shlex.split(raw_cmd, posix=True)
-            except ValueError as exc:
-                errors.append(f"shell parse error in {raw_cmd!r}: {exc}")
-                return
-            if toks:
-                results.append((toks, op_for_this))
-
-        i = 0
-        n = len(s)
-        q = None
-        while i < n:
-            ch = s[i]
-            if q == "'":
-                cur.append(ch)
-                if ch == "'":
-                    q = None
-                i += 1
-                continue
-            if q == '"':
-                if ch == "\\" and i + 1 < n:
-                    cur.append(ch)
-                    cur.append(s[i + 1])
-                    i += 2
-                    continue
-                if s.startswith("$(", i) and not s.startswith("$((", i):
-                    end_p = _find_matching_paren(s, i + 2)
-                    if end_p < 0:
-                        errors.append("unclosed $(...) command substitution")
+        self.depth += 1
+        try:
+            self.pos = after_open
+            saw_crossed_brace = False
+            while self.pos < self.n and not self.errors:
+                ch = self.src[self.pos]
+                if ch == "}":
+                    if saw_crossed_brace:
+                        self.dq_param_diverged_closed = True
+                    self.pos += 1
+                    return
+                if ch == "\\":
+                    if self.pos + 1 >= self.n:
+                        self.errors.append("unclosed '${...}' parameter expansion")
+                        self.pos = self.n
                         return
-                    nested_scripts.append(s[i + 2 : end_p])
-                    cur.append("__CMD_SUBST__")
-                    i = end_p + 1
-                    continue
-                if ch == "`":
-                    end_bt = s.find("`", i + 1)
-                    if end_bt < 0:
-                        errors.append("unclosed backtick command substitution")
-                        return
-                    nested_scripts.append(s[i + 1 : end_bt])
-                    cur.append("__CMD_SUBST__")
-                    i = end_bt + 1
-                    continue
-                cur.append(ch)
-                if ch == '"':
-                    q = None
-                i += 1
-                continue
-
-            if ch == "\\" and i + 1 < n:
-                cur.append(ch)
-                cur.append(s[i + 1])
-                i += 2
-                continue
-            if ch in ("'", '"'):
-                q = ch
-                cur.append(ch)
-                i += 1
-                continue
-
-            if s.startswith("[[", i) and (i == 0 or s[i - 1] in " \t\n;(|&"):
-                k = i + 2
-                qq: str | None = None
-                found_close = False
-                while k < n:
-                    cc = s[k]
-                    if qq == "'":
-                        if cc == "'":
-                            qq = None
-                        k += 1
-                    elif qq == '"':
-                        if cc == "\\" and k + 1 < n:
-                            k += 2
+                    self.pos += 2
+                elif ch == "'":
+                    if in_double_quotes:
+                        self.saw_dq_param_squote = True
+                        if not self.dq_param_squote_quotes:
+                            self.pos += 1
                         else:
-                            if cc == '"':
-                                qq = None
-                            k += 1
+                            self.pos += 1
+                            crossed_brace = False
+                            closed_sq = False
+                            while self.pos < self.n and not self.errors:
+                                c = self.src[self.pos]
+                                if c == "'":
+                                    self.pos += 1
+                                    closed_sq = True
+                                    break
+                                if c == "}":
+                                    crossed_brace = True
+                                    self.pos += 1
+                                elif c == "\\" and self.pos + 1 < self.n:
+                                    if self.src[self.pos + 1] == "'":
+                                        self.pos += 1
+                                    else:
+                                        self.pos += 2
+                                elif (end_a := self._match_prefix("$((", self.pos)) is not None:
+                                    self._scan_arith_expansion(end_a)
+                                elif (end_c := self._match_prefix("$(", self.pos)) is not None:
+                                    self._parse_cmd_subst(end_c)
+                                elif (end_p := self._match_prefix("${", self.pos)) is not None:
+                                    self._scan_param_expansion(end_p, in_double_quotes=True)
+                                elif c == "`":
+                                    self._parse_backtick_subst(in_double_quotes=True)
+                                else:
+                                    self.pos += 1
+                            if not closed_sq:
+                                if not self.errors:
+                                    self.errors.append("unclosed quote \"'\" in '${...}'")
+                                return
+                            if crossed_brace:
+                                saw_crossed_brace = True
                     else:
-                        if cc == "\\" and k + 1 < n:
-                            k += 2
-                        elif cc in ("'", '"'):
-                            qq = cc
-                            k += 1
-                        elif s.startswith("]]", k):
-                            found_close = True
-                            break
-                        else:
-                            k += 1
-                if not found_close:
-                    errors.append("unclosed [[ conditional expression")
+                        self._read_single_quoted([])
+                elif ch == '"':
+                    self._read_double_quoted([])
+                elif self._match_prefix("$'", self.pos) is not None:
+                    self.errors.append("unsupported ANSI-C $'...' quoting in workflow run script")
+                    self.pos = self.n
                     return
-                if not _collect_substs_in_expr(s[i + 2 : k], nested_scripts):
+                elif self._match_prefix('$"', self.pos) is not None:
+                    self.errors.append('unsupported locale $"..." quoting in workflow run script')
+                    self.pos = self.n
                     return
-                cur.append("__DOUBLE_BRACKET__ ")
-                i = k + 2
-                continue
+                elif (end_a := self._match_prefix("$((", self.pos)) is not None:
+                    self._scan_arith_expansion(end_a)
+                elif (end_c := self._match_prefix("$(", self.pos)) is not None:
+                    self._parse_cmd_subst(end_c)
+                elif (end_p := self._match_prefix("${", self.pos)) is not None:
+                    self._scan_param_expansion(end_p, in_double_quotes=in_double_quotes)
+                elif ch == "`":
+                    self._parse_backtick_subst(in_double_quotes=in_double_quotes)
+                else:
+                    self.pos += 1
+            if not self.errors:
+                self.errors.append("unclosed '${...}' parameter expansion")
+        finally:
+            self.depth -= 1
 
-            if s.startswith("$(", i) and not s.startswith("$((", i):
-                end_p = _find_matching_paren(s, i + 2)
-                if end_p < 0:
-                    errors.append("unclosed $(...) command substitution")
-                    return
-                nested_scripts.append(s[i + 2 : end_p])
-                cur.append("__CMD_SUBST__")
-                i = end_p + 1
-                continue
+    def _scan_arith_inner(self, *, allow_backtrack: bool) -> bool:
+        """Scan arithmetic expression after '((' until matching '))'.
 
-            if s.startswith("<(", i) or s.startswith(">(", i):
-                end_p = _find_matching_paren(s, i + 2)
-                if end_p < 0:
-                    errors.append("unclosed process substitution")
-                    return
-                nested_scripts.append(s[i + 2 : end_p])
-                cur.append("__PROC_SUBST__")
-                i = end_p + 1
-                continue
+        Returns True if closed cleanly with '))', False if it should backtrack to
+        nested subshell / command-substitution syntax (or on error).
+        """
+        paren_depth = 0
+        while self.pos < self.n and not self.errors:
+            ch = self.src[self.pos]
+            if ch == "\\":
+                if self.pos + 1 >= self.n:
+                    self.errors.append("unclosed arithmetic expression")
+                    self.pos = self.n
+                    return False
+                self.pos += 2
+            elif ch == '"':
+                self._read_double_quoted([])
+            elif ch == "'":
+                if allow_backtrack and paren_depth == 0:
+                    return False
+                self._read_single_quoted([])
+            elif self._match_prefix("$'", self.pos) is not None:
+                self.errors.append("unsupported ANSI-C $'...' quoting in workflow run script")
+                self.pos = self.n
+                return False
+            elif self._match_prefix('$"', self.pos) is not None:
+                self.errors.append('unsupported locale $"..." quoting in workflow run script')
+                self.pos = self.n
+                return False
+            elif (end_a := self._match_prefix("$((", self.pos)) is not None:
+                self._scan_arith_expansion(end_a)
+            elif (end_c := self._match_prefix("$(", self.pos)) is not None:
+                self._parse_cmd_subst(end_c)
+            elif (end_p := self._match_prefix("${", self.pos)) is not None:
+                self._scan_param_expansion(end_p, in_double_quotes=False)
+            elif ch == "`":
+                self._parse_backtick_subst(in_double_quotes=False)
+            elif ch == "(":
+                paren_depth += 1
+                self.pos += 1
+            elif ch == ")":
+                if paren_depth > 0:
+                    paren_depth -= 1
+                    self.pos += 1
+                elif (end_close := self._match_prefix("))", self.pos)) is not None:
+                    self.pos = end_close
+                    return True
+                elif allow_backtrack:
+                    return False
+                else:
+                    self.errors.append("unclosed arithmetic expression")
+                    return False
+            elif ch == ";" and allow_backtrack and paren_depth == 0:
+                return False
+            else:
+                self.pos += 1
+        if not self.errors:
+            self.errors.append("unclosed arithmetic expression")
+        return False
 
-            if ch == "`":
-                end_bt = s.find("`", i + 1)
-                if end_bt < 0:
-                    errors.append("unclosed backtick command substitution")
-                    return
-                nested_scripts.append(s[i + 1 : end_bt])
-                cur.append("__CMD_SUBST__")
-                i = end_bt + 1
-                continue
-
-            if ch == "(":
-                prev_ch = cur[-1] if cur else ""
-                if prev_ch == "=":
-                    end_p = _find_matching_paren(s, i + 1)
-                    if end_p < 0:
-                        errors.append("unclosed '(' in array assignment")
-                        return
-                    if not _collect_substs_in_expr(s[i + 1 : end_p], nested_scripts):
-                        return
-                    cur.append("__ARRAY_INIT__")
-                    i = end_p + 1
-                    continue
-                end_p = _find_matching_paren(s, i + 1)
-                if end_p < 0:
-                    errors.append("unclosed '(' subshell")
-                    return
-                sub_op = prev_op if not "".join(cur).strip() else None
-                _flush("(")
-                nested_subshells.append((s[i + 1 : end_p], sub_op))
-                i = end_p + 1
-                continue
-
-            if ch == ")":
-                errors.append("unmatched ')' in shell script")
+    def _scan_arith_expansion(self, after_open: int) -> None:
+        if self.depth >= SHELL_MAX_NESTING_DEPTH:
+            self.errors.append("shell script exceeds maximum nesting depth")
+            return
+        self.depth += 1
+        try:
+            snap = self._snapshot()
+            self.pos = after_open
+            if self._scan_arith_inner(allow_backtrack=True):
                 return
+            if self.errors:
+                return
+            self._restore(snap)
+            end_c = self._match_prefix("$(", self.pos)
+            if end_c is None:
+                self.errors.append("unclosed '$((...))' arithmetic expansion")
+                return
+            self._parse_cmd_subst(end_c)
+        finally:
+            self.depth -= 1
 
-            if ch == "\n":
-                _flush("\n")
-                i += 1
-                continue
-            if ch == ";":
-                if s.startswith(";;", i):
-                    _flush(";;")
-                    i += 2
+    def _parse_backtick_subst(self, *, in_double_quotes: bool) -> None:
+        if self.depth >= SHELL_MAX_NESTING_DEPTH:
+            self.errors.append("shell script exceeds maximum nesting depth")
+            return
+        self.pos += 1
+        inner_chars: list[str] = []
+        while self.pos < self.n:
+            ch = self.src[self.pos]
+            if ch == "\\":
+                if self.pos + 1 >= self.n:
+                    self.errors.append("unclosed backtick command substitution")
+                    self.pos = self.n
+                    return
+                nxt = self.src[self.pos + 1]
+                if nxt == "\n":
+                    self.pos += 2
+                elif nxt in ("$", "`", "\\") or (in_double_quotes and nxt == '"'):
+                    inner_chars.append(nxt)
+                    self.pos += 2
                 else:
-                    _flush(";")
-                    i += 1
+                    inner_chars.append("\\")
+                    inner_chars.append(nxt)
+                    self.pos += 2
+            elif ch == "`":
+                self.pos += 1
+                child = _ShellParser(
+                    "".join(inner_chars),
+                    depth=self.depth + 1,
+                    dq_param_squote_quotes=self.dq_param_squote_quotes,
+                )
+                child.parse()
+                self._merge_child(child)
+                return
+            else:
+                inner_chars.append(ch)
+                self.pos += 1
+        self.errors.append("unclosed backtick command substitution")
+
+    def _parse_cmd_subst(self, after_open: int) -> None:
+        if self.depth >= SHELL_MAX_NESTING_DEPTH:
+            self.errors.append("shell script exceeds maximum nesting depth")
+            return
+        self.depth += 1
+        saved_heredocs = self.pending_heredocs
+        saved_scope = self._guard_scope
+        saved_cond = self._in_cond_depth
+        self.pending_heredocs = []
+        self._guard_scope = "ineligible"
+        self._in_cond_depth = 0
+        try:
+            self.pos = after_open
+            self._parse_list(stop_tokens=frozenset(), stop_at_rparen=True)
+            if self.errors:
+                return
+            self._skip_newlines()
+            if self.pos >= self.n or self.src[self.pos] != ")":
+                self.errors.append("unclosed $(...) command substitution")
+                return
+            if self.pending_heredocs:
+                self.errors.append(
+                    f"unterminated heredoc waiting for {self.pending_heredocs[0].delim!r}"
+                )
+                return
+            self.pos += 1
+        finally:
+            self.pending_heredocs = saved_heredocs
+            self._guard_scope = saved_scope
+            self._in_cond_depth = saved_cond
+            self.depth -= 1
+
+    def _parse_proc_subst(self, after_open: int) -> None:
+        if self.depth >= SHELL_MAX_NESTING_DEPTH:
+            self.errors.append("shell script exceeds maximum nesting depth")
+            return
+        self.depth += 1
+        saved_heredocs = self.pending_heredocs
+        saved_scope = self._guard_scope
+        saved_cond = self._in_cond_depth
+        self.pending_heredocs = []
+        self._guard_scope = "ineligible"
+        self._in_cond_depth = 0
+        try:
+            self.pos = after_open
+            self._parse_list(stop_tokens=frozenset(), stop_at_rparen=True)
+            if self.errors:
+                return
+            self._skip_newlines()
+            if self.pos >= self.n or self.src[self.pos] != ")":
+                self.errors.append("unclosed process substitution")
+                return
+            if self.pending_heredocs:
+                self.errors.append(
+                    f"unterminated heredoc waiting for {self.pending_heredocs[0].delim!r}"
+                )
+                return
+            self.pos += 1
+        finally:
+            self.pending_heredocs = saved_heredocs
+            self._guard_scope = saved_scope
+            self._in_cond_depth = saved_cond
+            self.depth -= 1
+
+    def _parse_array_initializer(self) -> None:
+        if self.depth >= SHELL_MAX_NESTING_DEPTH:
+            self.errors.append("shell script exceeds maximum nesting depth")
+            return
+        self.depth += 1
+        try:
+            self.pos += 1
+            while self.pos < self.n and not self.errors:
+                self._skip_newlines()
+                if self.pos >= self.n:
+                    self.errors.append("unclosed '(' in array assignment")
+                    return
+                if self.src[self.pos] == ")":
+                    self.pos += 1
+                    return
+                before = self.pos
+                self._read_word(allow_array_init=False)
+                if self.pos == before and not self.errors:
+                    self.errors.append("unexpected token in array assignment")
+                    return
+            if not self.errors:
+                self.errors.append("unclosed '(' in array assignment")
+        finally:
+            self.depth -= 1
+
+    def _read_word(self, *, allow_array_init: bool = False) -> _ShellWord | None:
+        self._skip_horiz_ws()
+        if self.pos >= self.n or self.errors:
+            return None
+        ch0 = self.src[self.pos]
+        if ch0 == "#" or (
+            ch0 in SHELL_METACHARS
+            and self._match_prefix("<(", self.pos) is None
+            and self._match_prefix(">(", self.pos) is None
+        ):
+            return None
+
+        start = self.pos
+        out_chars: list[str] = []
+        quoted = False
+        has_subst = False
+        is_assignment = False
+
+        while self.pos < self.n and not self.errors:
+            ch = self.src[self.pos]
+            if (end_ps := self._match_prefix("<(", self.pos)) is not None or (
+                end_ps := self._match_prefix(">(", self.pos)
+            ) is not None:
+                has_subst = True
+                self._parse_proc_subst(end_ps)
+                out_chars.append("__PROC_SUBST__")
                 continue
-            if s.startswith("&&", i):
-                _flush("&&")
-                i += 2
+            if (
+                allow_array_init
+                and is_assignment
+                and ch == "("
+                and out_chars
+                and out_chars[-1] == "="
+            ):
+                self._parse_array_initializer()
+                out_chars.append("__ARRAY_INIT__")
                 continue
-            if s.startswith("||", i):
-                _flush("||")
-                i += 2
-                continue
-            if ch == "|":
-                if s.startswith("|&", i):
-                    _flush("|&")
-                    i += 2
+            if ch in SHELL_METACHARS:
+                break
+            if ch == "\\":
+                if self.pos + 1 >= self.n:
+                    self.errors.append("trailing backslash escape at end of shell script")
+                    self.pos += 1
+                    return None
+                nxt = self.src[self.pos + 1]
+                if nxt == "\n":
+                    self.pos += 2
                 else:
-                    _flush("|")
-                    i += 1
-                continue
-            if ch == "&":
-                prev_ch = s[i - 1] if i > 0 else ""
-                next_ch = s[i + 1] if i + 1 < n else ""
-                if prev_ch in (">", "<") or next_ch == ">":
-                    cur.append(ch)
-                    i += 1
+                    quoted = True
+                    out_chars.append(nxt)
+                    self.pos += 2
+            elif ch == "'":
+                quoted = True
+                self._read_single_quoted(out_chars)
+            elif ch == '"':
+                quoted = True
+                self._read_double_quoted(out_chars)
+            elif ch == "$":
+                if self._match_prefix("$'", self.pos) is not None:
+                    self.errors.append("unsupported ANSI-C $'...' quoting in workflow run script")
+                    self.pos = self.n
+                    return None
+                if self._match_prefix('$"', self.pos) is not None:
+                    self.errors.append('unsupported locale $"..." quoting in workflow run script')
+                    self.pos = self.n
+                    return None
+                if (end_a := self._match_prefix("$((", self.pos)) is not None:
+                    has_subst = True
+                    self._scan_arith_expansion(end_a)
+                    out_chars.append("__ARITH__")
+                elif (end_c := self._match_prefix("$(", self.pos)) is not None:
+                    has_subst = True
+                    self._parse_cmd_subst(end_c)
+                    out_chars.append("__CMD_SUBST__")
+                elif (end_p := self._match_prefix("${", self.pos)) is not None:
+                    start_pe = self.pos
+                    self._scan_param_expansion(end_p, in_double_quotes=False)
+                    out_chars.append(self.src[start_pe : self.pos].replace("\\\n", ""))
                 else:
-                    _flush("&")
-                    i += 1
+                    out_chars.append("$")
+                    self.pos += 1
+            elif ch == "`":
+                has_subst = True
+                self._parse_backtick_subst(in_double_quotes=False)
+                out_chars.append("__CMD_SUBST__")
+            else:
+                if (
+                    ch == "="
+                    and not is_assignment
+                    and not quoted
+                    and not has_subst
+                    and ASSIGN_PREFIX_RE.match("".join(out_chars))
+                ):
+                    is_assignment = True
+                out_chars.append(ch)
+                self.pos += 1
+
+        if self.errors:
+            return None
+        return _ShellWord(
+            text="".join(out_chars),
+            raw=self.src[start : self.pos],
+            quoted=quoted,
+            has_subst=has_subst,
+            is_assignment=is_assignment,
+        )
+
+    def _parse_heredoc_delimiter(self, *, strip_tabs: bool) -> str | None:
+        self._skip_horiz_ws()
+        if self.pos >= self.n or self.src[self.pos] in "\n;&|()<>#":
+            self.errors.append("missing or malformed heredoc delimiter")
+            return None
+        delim_chars: list[str] = []
+        is_quoted = False
+        saw_any = False
+        while self.pos < self.n and not self.errors:
+            ch = self.src[self.pos]
+            if ch in SHELL_METACHARS:
+                break
+            saw_any = True
+            if ch == "'":
+                is_quoted = True
+                if not self._read_single_quoted(delim_chars):
+                    return None
+            elif ch == '"':
+                is_quoted = True
+                self.pos += 1
+                closed_dq = False
+                while self.pos < self.n:
+                    c = self.src[self.pos]
+                    if c == '"':
+                        self.pos += 1
+                        closed_dq = True
+                        break
+                    if c == "\\" and self.pos + 1 < self.n:
+                        nxt = self.src[self.pos + 1]
+                        if nxt == "\n":
+                            self.pos += 2
+                        elif nxt in ('"', "\\", "$", "`"):
+                            delim_chars.append(nxt)
+                            self.pos += 2
+                        else:
+                            delim_chars.append("\\")
+                            delim_chars.append(nxt)
+                            self.pos += 2
+                    else:
+                        delim_chars.append(c)
+                        self.pos += 1
+                if not closed_dq:
+                    self.errors.append("unclosed quote '\"' in heredoc delimiter")
+                    return None
+            elif ch == "\\":
+                if self.pos + 1 >= self.n:
+                    self.errors.append("trailing backslash in heredoc delimiter")
+                    self.pos += 1
+                    return None
+                nxt = self.src[self.pos + 1]
+                if nxt == "\n":
+                    self.pos += 2
+                else:
+                    is_quoted = True
+                    delim_chars.append(nxt)
+                    self.pos += 2
+            elif self._match_prefix("$'", self.pos) is not None:
+                self.errors.append("unsupported ANSI-C $'...' quoting in workflow run script")
+                self.pos = self.n
+                return None
+            elif self._match_prefix('$"', self.pos) is not None:
+                self.errors.append('unsupported locale $"..." quoting in workflow run script')
+                self.pos = self.n
+                return None
+            elif ch in ("$", "`"):
+                self.errors.append("unsupported expansion character in heredoc delimiter")
+                return None
+            else:
+                delim_chars.append(ch)
+                self.pos += 1
+        delim = "".join(delim_chars)
+        if not saw_any or not delim:
+            self.errors.append("missing or empty heredoc delimiter")
+            return None
+        self.pending_heredocs.append(
+            _PendingHeredoc(strip_tabs=strip_tabs, delim=delim, is_quoted=is_quoted)
+        )
+        return delim
+
+    def _try_parse_redirection(self) -> _ShellRedirection | None:
+        self._skip_horiz_ws()
+        if self.pos >= self.n or self.errors:
+            return None
+        scan = self.pos
+        fd = ""
+        if self.src[scan].isdigit():
+            digits: list[str] = []
+            d_end = scan
+            while d_end < self.n:
+                if self.src[d_end].isdigit():
+                    digits.append(self.src[d_end])
+                    d_end += 1
+                elif (
+                    self.src[d_end] == "\\"
+                    and d_end + 1 < self.n
+                    and self.src[d_end + 1] == "\n"
+                ):
+                    d_end += 2
+                else:
+                    break
+            if (
+                d_end < self.n
+                and self.src[d_end] in ("<", ">")
+                and self._match_prefix("<(", d_end) is None
+                and self._match_prefix(">(", d_end) is None
+            ):
+                fd = "".join(digits)
+                scan = d_end
+            else:
+                return None
+        elif self.src[scan] == "{":
+            p = scan + 1
+            while p + 1 < self.n and self.src[p] == "\\" and self.src[p + 1] == "\n":
+                p += 2
+            if p < self.n and self.src[p].isascii() and (self.src[p].isalpha() or self.src[p] == "_"):
+                fd_chars: list[str] = ["{", self.src[p]]
+                p += 1
+                while p < self.n:
+                    if p + 1 < self.n and self.src[p] == "\\" and self.src[p + 1] == "\n":
+                        p += 2
+                        continue
+                    c = self.src[p]
+                    if c.isascii() and (c.isalnum() or c == "_"):
+                        fd_chars.append(c)
+                        p += 1
+                    else:
+                        break
+                dynamic_subscript = False
+                subscript_ok = True
+                if p < self.n and self.src[p] == "[":
+                    fd_chars.append("[")
+                    p += 1
+                    bracket_depth = 1
+                    sub_len = 0
+                    while p < self.n and bracket_depth > 0:
+                        if p + 1 < self.n and self.src[p] == "\\" and self.src[p + 1] == "\n":
+                            p += 2
+                            continue
+                        c = self.src[p]
+                        if c == "\n":
+                            subscript_ok = False
+                            break
+                        if c in ("$", "`", "'", '"'):
+                            dynamic_subscript = True
+                        if c == "[":
+                            bracket_depth += 1
+                        elif c == "]":
+                            bracket_depth -= 1
+                        fd_chars.append(c)
+                        p += 1
+                        if bracket_depth > 0:
+                            sub_len += 1
+                    if bracket_depth != 0 or sub_len == 0:
+                        subscript_ok = False
+                    while p + 1 < self.n and self.src[p] == "\\" and self.src[p + 1] == "\n":
+                        p += 2
+                if subscript_ok and p < self.n and self.src[p] == "}":
+                    fd_chars.append("}")
+                    after_fd = p + 1
+                    while (
+                        after_fd + 1 < self.n
+                        and self.src[after_fd] == "\\"
+                        and self.src[after_fd + 1] == "\n"
+                    ):
+                        after_fd += 2
+                    if (
+                        after_fd < self.n
+                        and self.src[after_fd] in ("<", ">")
+                        and self._match_prefix("<(", after_fd) is None
+                        and self._match_prefix(">(", after_fd) is None
+                    ):
+                        if dynamic_subscript:
+                            self.errors.append(
+                                "unsupported dynamic named-FD subscript in workflow run script"
+                            )
+                            return None
+                        fd = "".join(fd_chars)
+                        scan = after_fd
+                    else:
+                        return None
+                else:
+                    return None
+            else:
+                return None
+
+        op = ""
+        after_op = scan
+        if not fd and (end_op := self._match_prefix("&>>", scan)) is not None:
+            op, after_op = "&>>", end_op
+        elif not fd and (end_op := self._match_prefix("&>", scan)) is not None:
+            op, after_op = "&>", end_op
+        elif (end_op := self._match_prefix("<<<", scan)) is not None:
+            op, after_op = "<<<", end_op
+        elif (end_op := self._match_prefix("<<-", scan)) is not None:
+            op, after_op = "<<-", end_op
+        elif (end_op := self._match_prefix("<<", scan)) is not None:
+            op, after_op = "<<", end_op
+        elif (end_op := self._match_prefix(">>", scan)) is not None:
+            op, after_op = ">>", end_op
+        elif (end_op := self._match_prefix(">|", scan)) is not None:
+            op, after_op = ">|", end_op
+        elif (end_op := self._match_prefix("<>", scan)) is not None:
+            op, after_op = "<>", end_op
+        elif (end_op := self._match_prefix("<&", scan)) is not None:
+            op, after_op = "<&", end_op
+        elif (end_op := self._match_prefix(">&", scan)) is not None:
+            op, after_op = ">&", end_op
+        elif self.src[scan] == "<" and self._match_prefix("<(", scan) is None:
+            op, after_op = "<", scan + 1
+        elif self.src[scan] == ">" and self._match_prefix(">(", scan) is None:
+            op, after_op = ">", scan + 1
+        else:
+            return None
+
+        self.pos = after_op
+        if op in ("<<", "<<-"):
+            delim = self._parse_heredoc_delimiter(strip_tabs=(op == "<<-"))
+            if delim is None:
+                return None
+            return _ShellRedirection(fd=fd, op=op, target=delim)
+
+        target_word = self._read_word(allow_array_init=False)
+        if target_word is None:
+            if not self.errors:
+                self.errors.append(f"missing target after redirection {op!r}")
+            return None
+        return _ShellRedirection(fd=fd, op=op, target=target_word.text)
+
+    def _parse_trailing_redirections(self) -> list[_ShellRedirection]:
+        redirs: list[_ShellRedirection] = []
+        while not self.errors:
+            redir = self._try_parse_redirection()
+            if redir is None:
+                break
+            redirs.append(redir)
+        return redirs
+
+    def _parse_double_bracket(self, after_open: int, prev_op: str | None) -> _BlockInfo:
+        cmd_start = len(self.commands)
+        self.pos = after_open
+        tokens: list[str] = ["[["]
+        after_regex = False
+
+        while self.pos < self.n and not self.errors:
+            self._skip_horiz_ws_and_comment()
+            if self.pos < self.n and self.src[self.pos] == "\n":
+                self.pos += 1
+                self._drain_pending_heredocs()
+                continue
+            if self.pos >= self.n:
+                self.errors.append("unclosed '[[' conditional expression")
+                return _BlockInfo(
+                    [], [], cmd_start, len(self.commands), rhs_kind="dbl_bracket", stmt_count=1
+                )
+            end_close = self._match_prefix("]]", self.pos)
+            if end_close is not None and self._is_word_boundary(end_close):
+                self.pos = end_close
+                tokens.append("]]")
+                redirs = self._parse_trailing_redirections()
+                idx = len(self.commands)
+                self.commands.append(
+                    _ShellCommand(
+                        words=tuple(tokens),
+                        assignments=(),
+                        redirections=tuple(redirs),
+                        prev_op=prev_op,
+                        is_dbl_bracket=True,
+                    )
+                )
+                return _BlockInfo(
+                    [idx],
+                    [idx],
+                    cmd_start,
+                    len(self.commands),
+                    rhs_kind="dbl_bracket",
+                    stmt_count=1,
+                    terminal_unconditional=False,
+                )
+
+            if not after_regex:
+                if self.src[self.pos] in ("(", ")"):
+                    tokens.append(self.src[self.pos])
+                    self.pos += 1
+                    continue
+                if (end_op := self._match_prefix("&&", self.pos)) is not None:
+                    tokens.append("&&")
+                    self.pos = end_op
+                    continue
+                if (end_op := self._match_prefix("||", self.pos)) is not None:
+                    tokens.append("||")
+                    self.pos = end_op
+                    continue
+            elif self.src[self.pos] == ")":
+                tokens.append(")")
+                self.pos += 1
+                after_regex = False
                 continue
 
-            cur.append(ch)
-            i += 1
+            before = self.pos
+            out_chars: list[str] = []
+            regex_paren_depth = 0
+            while self.pos < self.n and not self.errors:
+                ch = self.src[self.pos]
+                if after_regex:
+                    if regex_paren_depth == 0:
+                        if ch in (" ", "\t", "\n", ")"):
+                            break
+                        if (
+                            self._match_prefix("&&", self.pos) is not None
+                            or self._match_prefix("||", self.pos) is not None
+                        ):
+                            break
+                    elif ch == "\n":
+                        out_chars.append(ch)
+                        self.pos += 1
+                        self._drain_pending_heredocs()
+                        continue
+                else:
+                    if ch in (" ", "\t", "\n", "(", ")"):
+                        break
+                    if (
+                        self._match_prefix("&&", self.pos) is not None
+                        or self._match_prefix("||", self.pos) is not None
+                    ):
+                        break
 
-        _flush(None)
-        for sub in nested_scripts:
-            _parse_segment(sub)
-        for sub_text, sub_op in nested_subshells:
-            _parse_segment(sub_text, sub_op)
+                if ch == "\\":
+                    if self.pos + 1 >= self.n:
+                        self.errors.append("unclosed '[[' conditional expression")
+                        self.pos = self.n
+                        return _BlockInfo(
+                            [],
+                            [],
+                            cmd_start,
+                            len(self.commands),
+                            rhs_kind="dbl_bracket",
+                            stmt_count=1,
+                        )
+                    nxt = self.src[self.pos + 1]
+                    if nxt == "\n":
+                        self.pos += 2
+                    else:
+                        out_chars.append(nxt)
+                        self.pos += 2
+                elif ch == "'":
+                    self._read_single_quoted(out_chars)
+                elif ch == '"':
+                    self._read_double_quoted(out_chars)
+                elif ch == "$":
+                    if self._match_prefix("$'", self.pos) is not None:
+                        self.errors.append(
+                            "unsupported ANSI-C $'...' quoting in workflow run script"
+                        )
+                        self.pos = self.n
+                        return _BlockInfo(
+                            [],
+                            [],
+                            cmd_start,
+                            len(self.commands),
+                            rhs_kind="dbl_bracket",
+                            stmt_count=1,
+                        )
+                    if self._match_prefix('$"', self.pos) is not None:
+                        self.errors.append(
+                            'unsupported locale $"..." quoting in workflow run script'
+                        )
+                        self.pos = self.n
+                        return _BlockInfo(
+                            [],
+                            [],
+                            cmd_start,
+                            len(self.commands),
+                            rhs_kind="dbl_bracket",
+                            stmt_count=1,
+                        )
+                    if (end_a := self._match_prefix("$((", self.pos)) is not None:
+                        self._scan_arith_expansion(end_a)
+                        out_chars.append("__ARITH__")
+                    elif (end_cmd := self._match_prefix("$(", self.pos)) is not None:
+                        self._parse_cmd_subst(end_cmd)
+                        out_chars.append("__CMD_SUBST__")
+                    elif (end_p := self._match_prefix("${", self.pos)) is not None:
+                        start_pe = self.pos
+                        self._scan_param_expansion(end_p, in_double_quotes=False)
+                        out_chars.append(self.src[start_pe : self.pos].replace("\\\n", ""))
+                    else:
+                        out_chars.append("$")
+                        self.pos += 1
+                elif ch == "`":
+                    self._parse_backtick_subst(in_double_quotes=False)
+                    out_chars.append("__CMD_SUBST__")
+                elif after_regex and ch == "(":
+                    regex_paren_depth += 1
+                    out_chars.append("(")
+                    self.pos += 1
+                elif after_regex and ch == ")":
+                    regex_paren_depth -= 1
+                    out_chars.append(")")
+                    self.pos += 1
+                else:
+                    out_chars.append(ch)
+                    self.pos += 1
+            if after_regex and regex_paren_depth > 0 and not self.errors:
+                self.errors.append("unclosed '(' in '[[' regex")
+                return _BlockInfo(
+                    [], [], cmd_start, len(self.commands), rhs_kind="dbl_bracket", stmt_count=1
+                )
+            if self.pos == before and not self.errors:
+                self.errors.append("unclosed '[[' conditional expression")
+                return _BlockInfo(
+                    [], [], cmd_start, len(self.commands), rhs_kind="dbl_bracket", stmt_count=1
+                )
+            tok = "".join(out_chars)
+            tokens.append(tok)
+            after_regex = tok == "=~"
 
-    _parse_segment(clean_script)
-    return results, errors
+        if not self.errors:
+            self.errors.append("unclosed '[[' conditional expression")
+        return _BlockInfo(
+            [], [], cmd_start, len(self.commands), rhs_kind="dbl_bracket", stmt_count=1
+        )
+
+    def _parse_if(self, after_open: int) -> _BlockInfo:
+        cmd_start = len(self.commands)
+        terminal_cmds: list[int] = []
+        self.pos = after_open
+        entry_scope = self._guard_scope
+        is_first_branch = True
+        try:
+            while not self.errors:
+                self._guard_scope = "ineligible"
+                self._in_cond_depth += 1
+                try:
+                    cond_info = self._parse_list(stop_tokens=frozenset({"then"}))
+                finally:
+                    self._in_cond_depth -= 1
+                if self.errors:
+                    return _BlockInfo(
+                        [],
+                        [],
+                        cmd_start,
+                        len(self.commands),
+                        rhs_kind="compound_other",
+                        stmt_count=1,
+                    )
+                if not self._consume_reserved_word("then"):
+                    self.errors.append("missing 'then' in 'if' statement")
+                    return _BlockInfo(
+                        [],
+                        [],
+                        cmd_start,
+                        len(self.commands),
+                        rhs_kind="compound_other",
+                        stmt_count=1,
+                    )
+                if (
+                    is_first_branch
+                    and entry_scope == "top"
+                    and len(cond_info.direct_cmds) == 1
+                    and _is_test_prerelease_not_true(self.commands[cond_info.direct_cmds[0]])
+                ):
+                    self._guard_scope = "prerelease_then"
+                else:
+                    self._guard_scope = "ineligible"
+                body_info = self._parse_list(stop_tokens=frozenset({"elif", "else", "fi"}))
+                if self.errors:
+                    return _BlockInfo(
+                        [],
+                        [],
+                        cmd_start,
+                        len(self.commands),
+                        rhs_kind="compound_other",
+                        stmt_count=1,
+                    )
+                branch_eligible = is_first_branch and entry_scope in ("top", "prerelease_then")
+                self.if_branches.append(
+                    _IfBranch(
+                        condition_cmds=tuple(cond_info.direct_cmds),
+                        direct_body_cmds=tuple(body_info.direct_cmds),
+                        body_cmd_start=body_info.cmd_start,
+                        body_cmd_end=body_info.cmd_end,
+                        guard_eligible=branch_eligible,
+                    )
+                )
+                terminal_cmds.extend(body_info.terminal_cmds)
+                if self._consume_reserved_word("elif"):
+                    is_first_branch = False
+                    continue
+                if self._consume_reserved_word("else"):
+                    self._guard_scope = "ineligible"
+                    else_info = self._parse_list(stop_tokens=frozenset({"fi"}))
+                    terminal_cmds.extend(else_info.terminal_cmds)
+                if not self._consume_reserved_word("fi"):
+                    if not self.errors:
+                        self.errors.append("unclosed 'if' statement (missing 'fi')")
+                    return _BlockInfo(
+                        [],
+                        [],
+                        cmd_start,
+                        len(self.commands),
+                        rhs_kind="compound_other",
+                        stmt_count=1,
+                    )
+                self._parse_trailing_redirections()
+                return _BlockInfo(
+                    [],
+                    terminal_cmds,
+                    cmd_start,
+                    len(self.commands),
+                    rhs_kind="compound_other",
+                    stmt_count=1,
+                    terminal_unconditional=False,
+                )
+            return _BlockInfo(
+                [], [], cmd_start, len(self.commands), rhs_kind="compound_other", stmt_count=1
+            )
+        finally:
+            self._guard_scope = entry_scope
+
+    def _parse_for(self, after_open: int) -> _BlockInfo:
+        cmd_start = len(self.commands)
+        self.pos = after_open
+        saved_scope = self._guard_scope
+        self._guard_scope = "ineligible"
+        try:
+            self._skip_horiz_ws()
+            if (end_dp := self._match_prefix("((", self.pos)) is not None:
+                self.pos = end_dp
+                if not self._scan_arith_inner(allow_backtrack=False):
+                    return _BlockInfo(
+                        [],
+                        [],
+                        cmd_start,
+                        len(self.commands),
+                        rhs_kind="compound_other",
+                        stmt_count=1,
+                    )
+                self._skip_horiz_ws_and_comment()
+                if self.pos < self.n and self.src[self.pos] == ";":
+                    self.pos += 1
+                self._skip_newlines()
+            else:
+                var_word = self._read_word(allow_array_init=False)
+                if var_word is None:
+                    if not self.errors:
+                        self.errors.append("missing loop variable in 'for' loop")
+                    return _BlockInfo(
+                        [],
+                        [],
+                        cmd_start,
+                        len(self.commands),
+                        rhs_kind="compound_other",
+                        stmt_count=1,
+                    )
+                self._skip_newlines()
+                if self._consume_reserved_word("in"):
+                    while self.pos < self.n and not self.errors:
+                        self._skip_horiz_ws_and_comment()
+                        if self.pos >= self.n or self.src[self.pos] in ("\n", ";"):
+                            break
+                        before = self.pos
+                        word = self._read_word(allow_array_init=False)
+                        if word is None or self.pos == before:
+                            if not self.errors:
+                                self.errors.append("unexpected token in 'for ... in' list")
+                            return _BlockInfo(
+                                [],
+                                [],
+                                cmd_start,
+                                len(self.commands),
+                                rhs_kind="compound_other",
+                                stmt_count=1,
+                            )
+                    if self.pos < self.n and self.src[self.pos] == ";":
+                        self.pos += 1
+                    self._skip_newlines()
+                else:
+                    if self.pos < self.n and self.src[self.pos] == ";":
+                        self.pos += 1
+                    self._skip_newlines()
+            if not self._consume_reserved_word("do"):
+                if not self.errors:
+                    self.errors.append("missing 'do' in 'for' loop")
+                return _BlockInfo(
+                    [], [], cmd_start, len(self.commands), rhs_kind="compound_other", stmt_count=1
+                )
+            body_info = self._parse_list(stop_tokens=frozenset({"done"}))
+            if not self.errors and not self._consume_reserved_word("done"):
+                self.errors.append("unclosed 'for' loop (missing 'done')")
+                return _BlockInfo(
+                    [], [], cmd_start, len(self.commands), rhs_kind="compound_other", stmt_count=1
+                )
+            self._parse_trailing_redirections()
+            return _BlockInfo(
+                [],
+                body_info.terminal_cmds,
+                cmd_start,
+                len(self.commands),
+                rhs_kind="compound_other",
+                stmt_count=1,
+                terminal_unconditional=False,
+            )
+        finally:
+            self._guard_scope = saved_scope
+
+    def _parse_while_until(self, kw: str, after_open: int) -> _BlockInfo:
+        cmd_start = len(self.commands)
+        self.pos = after_open
+        saved_scope = self._guard_scope
+        self._guard_scope = "ineligible"
+        try:
+            self._in_cond_depth += 1
+            try:
+                self._parse_list(stop_tokens=frozenset({"do"}))
+            finally:
+                self._in_cond_depth -= 1
+            if self.errors:
+                return _BlockInfo(
+                    [], [], cmd_start, len(self.commands), rhs_kind="compound_other", stmt_count=1
+                )
+            if not self._consume_reserved_word("do"):
+                self.errors.append(f"missing 'do' in '{kw}' loop")
+                return _BlockInfo(
+                    [], [], cmd_start, len(self.commands), rhs_kind="compound_other", stmt_count=1
+                )
+            body_info = self._parse_list(stop_tokens=frozenset({"done"}))
+            if not self.errors and not self._consume_reserved_word("done"):
+                self.errors.append(f"unclosed '{kw}' loop (missing 'done')")
+                return _BlockInfo(
+                    [], [], cmd_start, len(self.commands), rhs_kind="compound_other", stmt_count=1
+                )
+            self._parse_trailing_redirections()
+            return _BlockInfo(
+                [],
+                body_info.terminal_cmds,
+                cmd_start,
+                len(self.commands),
+                rhs_kind="compound_other",
+                stmt_count=1,
+                terminal_unconditional=False,
+            )
+        finally:
+            self._guard_scope = saved_scope
+
+    def _parse_case(self, after_open: int) -> _BlockInfo:
+        cmd_start = len(self.commands)
+        terminal_cmds: list[int] = []
+        self.pos = after_open
+        saved_scope = self._guard_scope
+        self._guard_scope = "ineligible"
+        try:
+            subj = self._read_word(allow_array_init=False)
+            if subj is None:
+                if not self.errors:
+                    self.errors.append("missing subject word in 'case' statement")
+                return _BlockInfo(
+                    [], [], cmd_start, len(self.commands), rhs_kind="compound_other", stmt_count=1
+                )
+            self._skip_newlines()
+            if not self._consume_reserved_word("in"):
+                self.errors.append("missing 'in' in 'case' statement")
+                return _BlockInfo(
+                    [], [], cmd_start, len(self.commands), rhs_kind="compound_other", stmt_count=1
+                )
+            while not self.errors:
+                self._skip_newlines()
+                if self._consume_reserved_word("esac"):
+                    self._parse_trailing_redirections()
+                    return _BlockInfo(
+                        [],
+                        terminal_cmds,
+                        cmd_start,
+                        len(self.commands),
+                        rhs_kind="compound_other",
+                        stmt_count=1,
+                        terminal_unconditional=False,
+                    )
+                if self.pos >= self.n:
+                    self.errors.append("unclosed 'case' statement (missing 'esac')")
+                    return _BlockInfo(
+                        [],
+                        [],
+                        cmd_start,
+                        len(self.commands),
+                        rhs_kind="compound_other",
+                        stmt_count=1,
+                    )
+                if self.src[self.pos] == "(":
+                    self.pos += 1
+                while not self.errors:
+                    self._skip_horiz_ws()
+                    pat = self._read_word(allow_array_init=False)
+                    if pat is None:
+                        if not self.errors:
+                            self.errors.append("malformed pattern in 'case' statement")
+                        return _BlockInfo(
+                            [],
+                            [],
+                            cmd_start,
+                            len(self.commands),
+                            rhs_kind="compound_other",
+                            stmt_count=1,
+                        )
+                    self._skip_horiz_ws()
+                    if self.pos < self.n and self.src[self.pos] == "|":
+                        self.pos += 1
+                        continue
+                    if self.pos < self.n and self.src[self.pos] == ")":
+                        self.pos += 1
+                        break
+                    self.errors.append("malformed pattern in 'case' statement")
+                    return _BlockInfo(
+                        [],
+                        [],
+                        cmd_start,
+                        len(self.commands),
+                        rhs_kind="compound_other",
+                        stmt_count=1,
+                    )
+                arm_info = self._parse_list(
+                    stop_tokens=frozenset({"esac"}),
+                    stop_at_case_delim=True,
+                )
+                terminal_cmds.extend(arm_info.terminal_cmds)
+                if self.errors:
+                    return _BlockInfo(
+                        [],
+                        [],
+                        cmd_start,
+                        len(self.commands),
+                        rhs_kind="compound_other",
+                        stmt_count=1,
+                    )
+                self._skip_horiz_ws_and_comment()
+                if (end_cd := self._match_case_delim()) is not None:
+                    self.pos = end_cd
+                elif self._peek_reserved_word() == "esac":
+                    continue
+                else:
+                    self.errors.append("missing ';;' or 'esac' in 'case' arm")
+                    return _BlockInfo(
+                        [],
+                        [],
+                        cmd_start,
+                        len(self.commands),
+                        rhs_kind="compound_other",
+                        stmt_count=1,
+                    )
+            return _BlockInfo(
+                [], [], cmd_start, len(self.commands), rhs_kind="compound_other", stmt_count=1
+            )
+        finally:
+            self._guard_scope = saved_scope
+
+    def _parse_subshell(self) -> _BlockInfo:
+        cmd_start = len(self.commands)
+        self.pos += 1
+        saved_scope = self._guard_scope
+        self._guard_scope = "ineligible"
+        try:
+            inner = self._parse_list(stop_tokens=frozenset(), stop_at_rparen=True)
+            if self.errors:
+                return _BlockInfo(
+                    [], [], cmd_start, len(self.commands), rhs_kind="subshell", stmt_count=0
+                )
+            self._skip_newlines()
+            if self.pos >= self.n or self.src[self.pos] != ")":
+                self.errors.append("unclosed '(' subshell")
+                return _BlockInfo(
+                    [], [], cmd_start, len(self.commands), rhs_kind="subshell", stmt_count=0
+                )
+            self.pos += 1
+            self._parse_trailing_redirections()
+            return _BlockInfo(
+                [],
+                inner.terminal_cmds,
+                cmd_start,
+                len(self.commands),
+                rhs_kind="subshell",
+                stmt_count=inner.stmt_count,
+                terminal_unconditional=inner.terminal_unconditional,
+            )
+        finally:
+            self._guard_scope = saved_scope
+
+    def _parse_brace_group(self, after_open: int) -> _BlockInfo:
+        cmd_start = len(self.commands)
+        self.pos = after_open
+        inner = self._parse_list(stop_tokens=frozenset({"}"}))
+        if self.errors:
+            return _BlockInfo([], [], cmd_start, len(self.commands), rhs_kind="group", stmt_count=0)
+        if not self._consume_reserved_word("}"):
+            self.errors.append("unclosed '{' brace group")
+            return _BlockInfo([], [], cmd_start, len(self.commands), rhs_kind="group", stmt_count=0)
+        self._parse_trailing_redirections()
+        return _BlockInfo(
+            inner.direct_cmds,
+            inner.terminal_cmds,
+            cmd_start,
+            len(self.commands),
+            rhs_kind="group",
+            stmt_count=inner.stmt_count,
+            terminal_unconditional=inner.terminal_unconditional,
+        )
+
+    def _parse_arith_or_subshell(self, after_open: int) -> _BlockInfo:
+        cmd_start = len(self.commands)
+        snap = self._snapshot()
+        self.pos = after_open
+        if self._scan_arith_inner(allow_backtrack=True):
+            self._parse_trailing_redirections()
+            return _BlockInfo(
+                [],
+                [],
+                cmd_start,
+                len(self.commands),
+                rhs_kind="arith",
+                stmt_count=1,
+                terminal_unconditional=False,
+            )
+        if self.errors:
+            return _BlockInfo([], [], cmd_start, len(self.commands), rhs_kind="arith", stmt_count=1)
+        self._restore(snap)
+        return self._parse_subshell()
+
+    def _parse_function_body(self) -> _BlockInfo:
+        cmd_start = len(self.commands)
+        saved_scope = self._guard_scope
+        saved_cond = self._in_cond_depth
+        self._guard_scope = "ineligible"
+        self._in_cond_depth = 0
+        try:
+            self._skip_newlines()
+            body = self._parse_command(prev_op=None)
+            return _BlockInfo(
+                [],
+                [],
+                cmd_start,
+                body.cmd_end,
+                rhs_kind="compound_other",
+                stmt_count=1,
+                terminal_unconditional=False,
+            )
+        finally:
+            self._guard_scope = saved_scope
+            self._in_cond_depth = saved_cond
+
+    def _parse_command(self, prev_op: str | None) -> _BlockInfo:
+        if self.depth >= SHELL_MAX_NESTING_DEPTH:
+            self.errors.append("shell script exceeds maximum nesting depth")
+            return _BlockInfo([], [], len(self.commands), len(self.commands))
+        self.depth += 1
+        try:
+            self._skip_horiz_ws_and_comment()
+            cmd_start = len(self.commands)
+            if self.pos >= self.n or self.errors:
+                return _BlockInfo([], [], cmd_start, cmd_start)
+
+            if (end_dp := self._match_prefix("((", self.pos)) is not None:
+                return self._parse_arith_or_subshell(end_dp)
+            if self.src[self.pos] == "(":
+                return self._parse_subshell()
+
+            kw_span = self._peek_reserved_word_span()
+            if kw_span is not None:
+                kw, kw_end = kw_span
+                if kw == "{":
+                    return self._parse_brace_group(kw_end)
+                if kw == "[[":
+                    return self._parse_double_bracket(kw_end, prev_op)
+                if kw == "if":
+                    return self._parse_if(kw_end)
+                if kw == "for":
+                    return self._parse_for(kw_end)
+                if kw in ("while", "until"):
+                    return self._parse_while_until(kw, kw_end)
+                if kw == "case":
+                    return self._parse_case(kw_end)
+                if kw == "function":
+                    self.pos = kw_end
+                    fname = self._read_word(allow_array_init=False)
+                    if fname is None:
+                        if not self.errors:
+                            self.errors.append("missing function name after 'function'")
+                        return _BlockInfo([], [], cmd_start, len(self.commands))
+                    self._skip_horiz_ws()
+                    if self.pos < self.n and self.src[self.pos] == "(":
+                        self.pos += 1
+                        self._skip_horiz_ws()
+                        if self.pos >= self.n or self.src[self.pos] != ")":
+                            self.errors.append("malformed function header '()'")
+                            return _BlockInfo([], [], cmd_start, len(self.commands))
+                        self.pos += 1
+                    return self._parse_function_body()
+
+            words: list[str] = []
+            first_word_quoted = False
+            assignments: list[str] = []
+            redirs: list[_ShellRedirection] = []
+            while self.pos < self.n and not self.errors:
+                self._skip_horiz_ws_and_comment()
+                if self.pos >= self.n:
+                    break
+                ch = self.src[self.pos]
+                if ch in ("\n", ";", "&", "|", ")"):
+                    if ch == "&" and (
+                        self._match_prefix("&>", self.pos) is not None
+                        or self._match_prefix("&>>", self.pos) is not None
+                    ):
+                        pass
+                    else:
+                        break
+                if ch == "(":
+                    if (
+                        len(words) == 1
+                        and not first_word_quoted
+                        and not assignments
+                        and not redirs
+                        and SHELL_FUNC_NAME_RE.match(words[0])
+                    ):
+                        scan = self.pos + 1
+                        while scan < self.n:
+                            if self.src[scan] in (" ", "\t"):
+                                scan += 1
+                            elif (
+                                self.src[scan] == "\\"
+                                and scan + 1 < self.n
+                                and self.src[scan + 1] == "\n"
+                            ):
+                                scan += 2
+                            else:
+                                break
+                        if scan < self.n and self.src[scan] == ")":
+                            self.pos = scan + 1
+                            return self._parse_function_body()
+                    self.errors.append(
+                        f"unexpected '(' in shell command near {self.src[self.pos : self.pos + 16]!r}"
+                    )
+                    return _BlockInfo([], [], cmd_start, len(self.commands))
+
+                before = self.pos
+                redir = self._try_parse_redirection()
+                if redir is not None:
+                    redirs.append(redir)
+                    continue
+                if self.errors:
+                    return _BlockInfo([], [], cmd_start, len(self.commands))
+                word = self._read_word(allow_array_init=(not words))
+                if word is None:
+                    if self.pos == before:
+                        break
+                    return _BlockInfo([], [], cmd_start, len(self.commands))
+                if not words and word.is_assignment:
+                    assignments.append(word.text)
+                else:
+                    if not words:
+                        first_word_quoted = word.quoted or word.has_subst
+                    words.append(word.text)
+
+            if not words and not assignments and not redirs:
+                return _BlockInfo(
+                    [],
+                    [],
+                    cmd_start,
+                    len(self.commands),
+                    rhs_kind="empty",
+                    stmt_count=0,
+                    terminal_unconditional=False,
+                )
+            idx = len(self.commands)
+            self.commands.append(
+                _ShellCommand(
+                    words=tuple(words),
+                    assignments=tuple(assignments),
+                    redirections=tuple(redirs),
+                    prev_op=prev_op,
+                )
+            )
+            return _BlockInfo(
+                [idx],
+                [idx],
+                cmd_start,
+                len(self.commands),
+                rhs_kind="simple",
+                stmt_count=1,
+                terminal_unconditional=True,
+            )
+        finally:
+            self.depth -= 1
+
+    def _parse_pipeline(self, prev_op: str | None) -> _BlockInfo:
+        self._skip_horiz_ws_and_comment()
+        cmd_start = len(self.commands)
+        if_start = len(self.if_branches)
+        and_start = len(self.and_chains)
+        negated = False
+        is_coproc = False
+        while not self.errors:
+            kw_span = self._peek_reserved_word_span()
+            if kw_span is None:
+                break
+            kw, kw_end = kw_span
+            if kw == "!":
+                self.pos = kw_end
+                negated = not negated
+                self._skip_horiz_ws_and_comment()
+            elif kw == "time":
+                time_snap = self._snapshot()
+                self.pos = kw_end
+                self._skip_horiz_ws_and_comment()
+                if (end_p := self._match_prefix("-p", self.pos)) is not None and (
+                    self._is_word_boundary(end_p)
+                ):
+                    self.pos = end_p
+                    self._skip_horiz_ws_and_comment()
+                if (end_dd := self._match_prefix("--", self.pos)) is not None and (
+                    self._is_word_boundary(end_dd)
+                ):
+                    self.pos = end_dd
+                    self._skip_horiz_ws_and_comment()
+                elif self.pos < self.n and self.src[self.pos] == "-":
+                    self._restore(time_snap)
+                    break
+            elif kw == "coproc":
+                is_coproc = True
+                self.pos = kw_end
+                self._skip_horiz_ws_and_comment()
+                name_snap = self._snapshot()
+                name_span = self._peek_reserved_word_span()
+                if name_span is not None and name_span[0] not in (
+                    "{",
+                    "[[",
+                    "if",
+                    "for",
+                    "while",
+                    "until",
+                    "case",
+                ):
+                    self.pos = name_span[1]
+                    self._skip_horiz_ws_and_comment()
+                    next_kw = self._peek_reserved_word()
+                    if not (
+                        (self.pos < self.n and self.src[self.pos] == "(")
+                        or next_kw in ("{", "[[", "if", "for", "while", "until", "case")
+                    ):
+                        self._restore(name_snap)
+            else:
+                break
+
+        saved_scope = self._guard_scope
+        if is_coproc:
+            self._guard_scope = "ineligible"
+        try:
+            first = self._parse_command(prev_op)
+        finally:
+            self._guard_scope = saved_scope
+        if self.errors:
+            return _BlockInfo([], [], cmd_start, len(self.commands))
+        last = first
+        direct_cmds = list(first.direct_cmds)
+        is_piped = False
+        while not self.errors:
+            self._skip_horiz_ws_and_comment()
+            pipe_op: str | None = None
+            after_pipe = self.pos
+            if (end_pe := self._match_prefix("|&", self.pos)) is not None:
+                pipe_op, after_pipe = "|&", end_pe
+            elif (
+                self.pos < self.n
+                and self.src[self.pos] == "|"
+                and self._match_prefix("||", self.pos) is None
+            ):
+                pipe_op, after_pipe = "|", self.pos + 1
+            if pipe_op is None:
+                break
+            is_piped = True
+            self.pos = after_pipe
+            self._skip_newlines()
+            before = self.pos
+            saved_pipe_scope = self._guard_scope
+            self._guard_scope = "ineligible"
+            try:
+                stage = self._parse_command(pipe_op)
+            finally:
+                self._guard_scope = saved_pipe_scope
+            if self.pos == before and not self.errors:
+                self.errors.append(f"missing command after {pipe_op!r} operator")
+                return _BlockInfo([], [], cmd_start, len(self.commands))
+            last = stage
+
+        if is_piped:
+            self._mark_piped(cmd_start, len(self.commands))
+            self._strip_guard_eligibility(if_start, and_start)
+            direct_cmds = []
+        if is_coproc:
+            self._strip_guard_eligibility(if_start, and_start)
+            direct_cmds = []
+        if negated:
+            self._mark_negated(last.terminal_cmds)
+            self._strip_guard_eligibility(if_start, and_start)
+
+        rhs_kind = "coproc" if is_coproc else ("pipeline" if is_piped else first.rhs_kind)
+        stmt_count = 1 if (is_coproc or is_piped) else first.stmt_count
+        term_uncond = False if is_coproc else last.terminal_unconditional
+        term_cmds = [] if is_coproc else last.terminal_cmds
+        return _BlockInfo(
+            direct_cmds,
+            term_cmds,
+            cmd_start,
+            len(self.commands),
+            rhs_kind=rhs_kind,
+            stmt_count=stmt_count,
+            terminal_unconditional=term_uncond,
+            negated=negated,
+            piped=is_piped,
+        )
+
+    def _parse_and_or(self, prev_op: str | None) -> _BlockInfo:
+        cmd_start = len(self.commands)
+        entry_scope = self._guard_scope
+        first = self._parse_pipeline(prev_op)
+        if self.errors:
+            return _BlockInfo([], [], cmd_start, len(self.commands))
+        direct_cmds = list(first.direct_cmds)
+        terminal_cmds = list(first.terminal_cmds)
+        terminal_unconditional = first.terminal_unconditional
+        and_chain: list[int] = list(first.direct_cmds) if len(first.direct_cmds) == 1 else []
+        and_chain_eligible = (
+            entry_scope in ("top", "prerelease_then")
+            and prev_op in (None, "\n", ";")
+            and not first.piped
+        )
+
+        while not self.errors:
+            self._skip_horiz_ws_and_comment()
+            if (end_op := self._match_prefix("&&", self.pos)) is not None:
+                op = "&&"
+            elif (end_op := self._match_prefix("||", self.pos)) is not None:
+                op = "||"
+            else:
+                break
+            self.pos = end_op
+            self._skip_newlines()
+            before = self.pos
+            saved_scope = self._guard_scope
+            self._guard_scope = "ineligible"
+            try:
+                rhs = self._parse_pipeline(op)
+            finally:
+                self._guard_scope = saved_scope
+            if self.pos == before and not self.errors:
+                self.errors.append(f"missing command after {op!r} operator")
+                return _BlockInfo([], [], cmd_start, len(self.commands))
+            if op == "||":
+                self._mark_or_fallback(rhs)
+                self.or_fallbacks.append(
+                    _OrFallback(
+                        cmd_start=rhs.cmd_start,
+                        cmd_end=rhs.cmd_end,
+                        terminal_cmds=tuple(rhs.terminal_cmds),
+                        in_condition=(self._in_cond_depth > 0),
+                        negated=rhs.negated,
+                        piped=rhs.piped,
+                        rhs_kind=rhs.rhs_kind,
+                        stmt_count=rhs.stmt_count,
+                        terminal_unconditional=rhs.terminal_unconditional,
+                    )
+                )
+                if len(and_chain) >= 2:
+                    self.and_chains.append(
+                        _AndChain(cmds=tuple(and_chain), guard_eligible=and_chain_eligible)
+                    )
+                and_chain = list(rhs.direct_cmds) if len(rhs.direct_cmds) == 1 else []
+                and_chain_eligible = False
+                terminal_cmds.extend(rhs.terminal_cmds)
+                terminal_unconditional = terminal_unconditional and rhs.terminal_unconditional
+            else:
+                if and_chain and len(rhs.direct_cmds) == 1 and not rhs.piped:
+                    and_chain.append(rhs.direct_cmds[0])
+                else:
+                    if len(and_chain) >= 2:
+                        self.and_chains.append(
+                            _AndChain(cmds=tuple(and_chain), guard_eligible=and_chain_eligible)
+                        )
+                    and_chain = []
+                    and_chain_eligible = False
+                terminal_cmds = list(rhs.terminal_cmds)
+                terminal_unconditional = rhs.terminal_unconditional
+            direct_cmds.extend(rhs.direct_cmds)
+
+        if len(and_chain) >= 2:
+            self.and_chains.append(
+                _AndChain(cmds=tuple(and_chain), guard_eligible=and_chain_eligible)
+            )
+        return _BlockInfo(
+            direct_cmds,
+            terminal_cmds,
+            cmd_start,
+            len(self.commands),
+            rhs_kind=first.rhs_kind,
+            stmt_count=1,
+            terminal_unconditional=terminal_unconditional,
+            negated=first.negated,
+            piped=first.piped,
+        )
+
+    def _parse_list(
+        self,
+        *,
+        stop_tokens: frozenset[str],
+        stop_at_rparen: bool = False,
+        stop_at_case_delim: bool = False,
+    ) -> _BlockInfo:
+        cmd_start = len(self.commands)
+        direct_cmds: list[int] = []
+        terminal_cmds: list[int] = []
+        terminal_unconditional = False
+        stmt_count = 0
+        prev_op: str | None = None
+        entry_scope = self._guard_scope
+        terminated = False
+
+        try:
+            while not self.errors:
+                self._skip_newlines()
+                if self.pos >= self.n or self.errors:
+                    break
+                if stop_at_rparen and self.src[self.pos] == ")":
+                    break
+                if stop_at_case_delim and self._match_case_delim() is not None:
+                    break
+                kw = self._peek_reserved_word()
+                if kw is not None and kw in stop_tokens:
+                    break
+                if kw in ("then", "elif", "else", "fi", "do", "done", "esac", "}"):
+                    self.errors.append(f"unexpected reserved word {kw!r} in shell script")
+                    break
+                if self.src[self.pos] == ")":
+                    self.errors.append("unmatched ')' in shell script")
+                    break
+                if self._match_case_delim() is not None:
+                    self.errors.append("unexpected case terminator in shell script")
+                    break
+                if (
+                    self._match_prefix("&&", self.pos) is not None
+                    or self._match_prefix("||", self.pos) is not None
+                    or self._match_prefix("|&", self.pos) is not None
+                    or self.src[self.pos] in (";", "|", "&")
+                ):
+                    if (
+                        self._match_prefix("&>", self.pos) is not None
+                        or self._match_prefix("&>>", self.pos) is not None
+                    ):
+                        pass
+                    else:
+                        snippet = self.src[self.pos : self.pos + 2]
+                        self.errors.append(f"unexpected shell operator {snippet!r}")
+                        break
+
+                if terminated:
+                    self._guard_scope = "ineligible"
+                if_start = len(self.if_branches)
+                and_start = len(self.and_chains)
+                before = self.pos
+                item = self._parse_and_or(prev_op)
+                if self.errors:
+                    break
+                if self.pos == before:
+                    snippet = self.src[self.pos : self.pos + 20]
+                    self.errors.append(f"unexpected shell token near {snippet!r}")
+                    break
+                stmt_count += 1
+
+                self._skip_horiz_ws_and_comment()
+                is_background = (
+                    self.pos < self.n
+                    and self.src[self.pos] == "&"
+                    and self._match_prefix("&&", self.pos) is None
+                    and self._match_prefix("&>", self.pos) is None
+                    and self._match_prefix("&>>", self.pos) is None
+                )
+                if is_background:
+                    self._strip_guard_eligibility(if_start, and_start)
+                    terminal_cmds = []
+                    terminal_unconditional = False
+                else:
+                    direct_cmds.extend(item.direct_cmds)
+                    terminal_cmds = list(item.terminal_cmds)
+                    terminal_unconditional = item.terminal_unconditional
+                    if any(
+                        self.commands[cidx].prev_op in (None, "\n", ";")
+                        and _is_unconditional_terminating_cmd(self.commands[cidx])
+                        for cidx in item.direct_cmds
+                    ):
+                        terminated = True
+
+                if self.pos >= self.n:
+                    break
+                if stop_at_rparen and self.src[self.pos] == ")":
+                    break
+                if stop_at_case_delim and self._match_case_delim() is not None:
+                    break
+                if self._match_case_delim() is not None:
+                    self.errors.append("unexpected case terminator in shell script")
+                    break
+                if self.src[self.pos] == ";":
+                    self.pos += 1
+                    prev_op = ";"
+                elif is_background:
+                    self.pos += 1
+                    prev_op = "&"
+                elif self.src[self.pos] == "\n":
+                    self.pos += 1
+                    self._drain_pending_heredocs()
+                    prev_op = "\n"
+                else:
+                    next_kw = self._peek_reserved_word()
+                    if next_kw is not None and next_kw in stop_tokens:
+                        break
+                    if self.src[self.pos] == ")":
+                        self.errors.append("unmatched ')' in shell script")
+                    else:
+                        snippet = self.src[self.pos : self.pos + 20]
+                        self.errors.append(f"unexpected shell token near {snippet!r}")
+                    break
+
+            return _BlockInfo(
+                direct_cmds,
+                terminal_cmds,
+                cmd_start,
+                len(self.commands),
+                stmt_count=stmt_count,
+                terminal_unconditional=terminal_unconditional,
+            )
+        finally:
+            self._guard_scope = entry_scope
 
 
-def _unwrap_command_tokens(tokens: list[str]) -> list[str]:
-    """Strip leading shell keywords, VAR=VALUE assignments, and command wrappers."""
+def _parse_shell_script_detail(script: str) -> _ParsedShellScript:
+    """Parse a workflow shell script with the single unified recursive-descent parser."""
+    return _ShellParser(script).parse()
+
+
+def _parse_shell_script(script: str) -> tuple[list[_ShellCommand], list[str]]:
+    """Parse a workflow shell script into structured commands and fail-closed errors."""
+    parsed = _parse_shell_script_detail(script)
+    return list(parsed.commands), list(parsed.errors)
+
+
+def _strip_heredocs_and_comments(script: str) -> tuple[str, list[str]]:
+    """Return active (non-comment, non-heredoc) source and parse errors via the unified parser."""
+    parsed = _parse_shell_script_detail(script)
+    return parsed.active_source, list(parsed.errors)
+
+
+def _skip_wrapper_options(
+    tokens: list[str],
+    idx: int,
+    *,
+    short_arg_opts: frozenset[str] = frozenset(),
+    long_arg_opts: frozenset[str] = frozenset(),
+    allow_env_assigns: bool = False,
+    allow_bare_dash_flag: bool = False,
+    fail_short_opts: frozenset[str] = frozenset(),
+    fail_long_opts: frozenset[str] = frozenset(),
+    wrapper_name: str = "",
+    extra_errors: list[str] | None = None,
+) -> int:
+    """Advance past wrapper options (including separate option arguments) to wrapped command."""
+    n = len(tokens)
+    while idx < n:
+        tok = tokens[idx]
+        if tok == "--":
+            idx += 1
+            break
+        if allow_env_assigns and ENV_ASSIGN_RE.match(tok):
+            idx += 1
+            continue
+        if tok == "-":
+            if allow_bare_dash_flag:
+                idx += 1
+                continue
+            break
+        if not tok.startswith("-"):
+            break
+        if tok.startswith("--"):
+            opt_name = tok.split("=", 1)[0]
+            if opt_name in fail_long_opts and extra_errors is not None:
+                extra_errors.append(
+                    f"prohibited {wrapper_name} {opt_name} option in workflow run script"
+                )
+            if "=" not in tok and opt_name in long_arg_opts:
+                idx = min(idx + 2, n)
+            else:
+                idx += 1
+            continue
+        consumed_extra = False
+        for pos in range(1, len(tok)):
+            ch = tok[pos]
+            if ch in fail_short_opts and extra_errors is not None:
+                extra_errors.append(
+                    f"prohibited {wrapper_name} -{ch} option in workflow run script"
+                )
+            if ch in short_arg_opts:
+                if pos + 1 == len(tok):
+                    idx = min(idx + 2, n)
+                    consumed_extra = True
+                break
+        if not consumed_extra:
+            idx += 1
+    if allow_env_assigns:
+        while idx < n and ENV_ASSIGN_RE.match(tokens[idx]):
+            idx += 1
+    return idx
+
+
+def _wrapper_has_flag(
+    tokens: list[str],
+    start_idx: int,
+    *,
+    short_flags: frozenset[str] = frozenset(),
+    long_flags: frozenset[str] = frozenset(),
+    short_arg_opts: frozenset[str] = frozenset(),
+    long_arg_opts: frozenset[str] = frozenset(),
+) -> bool:
+    """Return True if a wrapper receives any short_flags/long_flags before '--' or command."""
+    idx = start_idx
+    n = len(tokens)
+    while idx < n:
+        tok = tokens[idx]
+        if tok in ("--", "-") or not tok.startswith("-"):
+            return False
+        if tok.startswith("--"):
+            opt_name = tok.split("=", 1)[0]
+            if opt_name in long_flags:
+                return True
+            if "=" not in tok and opt_name in long_arg_opts:
+                idx = min(idx + 2, n)
+            else:
+                idx += 1
+            continue
+        consumed_extra = False
+        for pos in range(1, len(tok)):
+            ch = tok[pos]
+            if ch in short_flags:
+                return True
+            if ch in short_arg_opts:
+                if pos + 1 == len(tok):
+                    idx = min(idx + 2, n)
+                    consumed_extra = True
+                break
+        if not consumed_extra:
+            idx += 1
+    return False
+
+
+def _chrt_requires_priority(tokens: list[str], start_idx: int) -> bool:
+    """Return True if chrt's active policy requires a priority positional argument."""
+    short_arg_opts = frozenset({"T", "P", "D"})
+    long_arg_opts = frozenset({"--sched-runtime", "--sched-period", "--sched-deadline"})
+    optional_prio_short = frozenset({"b", "d", "e", "i", "o"})
+    required_prio_short = frozenset({"f", "r"})
+    optional_prio_long = frozenset({"--batch", "--deadline", "--ext", "--idle", "--other"})
+    required_prio_long = frozenset({"--fifo", "--rr"})
+    requires_prio = True
+    idx = start_idx
+    n = len(tokens)
+    while idx < n:
+        tok = tokens[idx]
+        if tok in ("--", "-") or not tok.startswith("-"):
+            break
+        if tok.startswith("--"):
+            opt_name = tok.split("=", 1)[0]
+            if opt_name in optional_prio_long:
+                requires_prio = False
+            elif opt_name in required_prio_long:
+                requires_prio = True
+            if "=" not in tok and opt_name in long_arg_opts:
+                idx = min(idx + 2, n)
+            else:
+                idx += 1
+            continue
+        consumed_extra = False
+        for pos in range(1, len(tok)):
+            ch = tok[pos]
+            if ch in optional_prio_short:
+                requires_prio = False
+            elif ch in required_prio_short:
+                requires_prio = True
+            if ch in short_arg_opts:
+                if pos + 1 == len(tok):
+                    idx = min(idx + 2, n)
+                    consumed_extra = True
+                break
+        if not consumed_extra:
+            idx += 1
+    return requires_prio
+
+
+def _shell_has_dash_c_flag(args: list[str]) -> bool:
+    """Return True if a POSIX shell receives -c/+c (including clustered short flags)."""
+    idx = 0
+    n = len(args)
+    while idx < n:
+        tok = args[idx]
+        if tok in ("--", "-", "+") or not tok.startswith(("-", "+")):
+            return False
+        if tok.startswith("--"):
+            opt_name = tok.split("=", 1)[0]
+            if "=" not in tok and opt_name in ("--rcfile", "--init-file"):
+                idx += 2
+            else:
+                idx += 1
+            continue
+        extra_args = 0
+        for ch in tok[1:]:
+            if ch == "c":
+                return True
+            if ch in ("o", "O"):
+                extra_args += 1
+        idx += 1 + extra_args
+    return False
+
+
+def _command_has_lookup_flag(tokens: list[str], start_idx: int) -> bool:
+    """Return True if 'command' receives -v or -V before '--' or command word."""
+    for tok in tokens[start_idx:]:
+        if tok == "--" or not tok.startswith("-") or tok == "-":
+            return False
+        if tok.startswith("--"):
+            continue
+        if "v" in tok[1:] or "V" in tok[1:]:
+            return True
+    return False
+
+
+def _unwrap_command_tokens(
+    tokens: list[str],
+    extra_errors: list[str] | None = None,
+) -> list[str]:
+    """Unwrap leading VAR=VAL assignments and command wrappers with option-argument arities."""
     idx = 0
     n = len(tokens)
     while idx < n:
         tok = tokens[idx]
-        if tok in SHELL_LEADING_KEYWORDS or ENV_ASSIGN_RE.match(tok):
+        if ENV_ASSIGN_RE.match(tok):
             idx += 1
             continue
         base = tok.rsplit("/", 1)[-1].lower()
-        if base in SHELL_WRAPPERS:
-            idx += 1
-            while idx < n and (tokens[idx].startswith("-") or ENV_ASSIGN_RE.match(tokens[idx])):
-                idx += 1
+        if base == "builtin":
+            idx = _skip_wrapper_options(tokens, idx + 1)
             continue
         if base == "command":
-            if idx + 1 < n and tokens[idx + 1] in ("-v", "-V"):
+            if _command_has_lookup_flag(tokens, idx + 1):
                 break
-            idx += 1
-            while idx < n and tokens[idx].startswith("-"):
+            idx = _skip_wrapper_options(tokens, idx + 1)
+            continue
+        if base == "exec":
+            idx = _skip_wrapper_options(
+                tokens,
+                idx + 1,
+                short_arg_opts=frozenset({"a"}),
+            )
+            continue
+        if base == "nohup":
+            idx = _skip_wrapper_options(tokens, idx + 1)
+            continue
+        if base == "env":
+            idx = _skip_wrapper_options(
+                tokens,
+                idx + 1,
+                short_arg_opts=frozenset({"u", "C", "a", "P", "S"}),
+                long_arg_opts=frozenset({"--unset", "--chdir", "--argv0", "--split-string"}),
+                allow_env_assigns=True,
+                allow_bare_dash_flag=True,
+                fail_short_opts=frozenset({"S"}),
+                fail_long_opts=frozenset({"--split-string"}),
+                wrapper_name="env",
+                extra_errors=extra_errors,
+            )
+            continue
+        if base == "nice":
+            idx = _skip_wrapper_options(
+                tokens,
+                idx + 1,
+                short_arg_opts=frozenset({"n"}),
+                long_arg_opts=frozenset({"--adjustment"}),
+            )
+            continue
+        if base == "sudo":
+            idx = _skip_wrapper_options(
+                tokens,
+                idx + 1,
+                short_arg_opts=frozenset(
+                    {"u", "g", "C", "h", "p", "r", "t", "U", "T", "D", "R", "d"}
+                ),
+                long_arg_opts=frozenset(
+                    {
+                        "--user",
+                        "--group",
+                        "--close-from",
+                        "--host",
+                        "--prompt",
+                        "--role",
+                        "--type",
+                        "--other-user",
+                        "--command-timeout",
+                        "--chdir",
+                        "--chroot",
+                    }
+                ),
+                allow_env_assigns=True,
+            )
+            continue
+        if base == "timeout":
+            idx = _skip_wrapper_options(
+                tokens,
+                idx + 1,
+                short_arg_opts=frozenset({"k", "s"}),
+                long_arg_opts=frozenset({"--kill-after", "--signal"}),
+            )
+            if idx < n:
                 idx += 1
+            continue
+        if base == "stdbuf":
+            idx = _skip_wrapper_options(
+                tokens,
+                idx + 1,
+                short_arg_opts=frozenset({"i", "o", "e"}),
+                long_arg_opts=frozenset({"--input", "--output", "--error"}),
+            )
+            continue
+        if base == "time":
+            idx = _skip_wrapper_options(
+                tokens,
+                idx + 1,
+                short_arg_opts=frozenset({"f", "o"}),
+                long_arg_opts=frozenset({"--format", "--output"}),
+            )
+            continue
+        if base == "setsid":
+            idx = _skip_wrapper_options(tokens, idx + 1)
+            continue
+        if base == "ionice":
+            ionice_short_arg = frozenset({"c", "n", "p", "P", "u"})
+            ionice_long_arg = frozenset(
+                {"--class", "--classdata", "--pid", "--pgid", "--uid"}
+            )
+            if _wrapper_has_flag(
+                tokens,
+                idx + 1,
+                short_flags=frozenset({"p", "P", "u"}),
+                long_flags=frozenset({"--pid", "--pgid", "--uid"}),
+                short_arg_opts=ionice_short_arg,
+                long_arg_opts=ionice_long_arg,
+            ):
+                break
+            idx = _skip_wrapper_options(
+                tokens,
+                idx + 1,
+                short_arg_opts=ionice_short_arg,
+                long_arg_opts=ionice_long_arg,
+            )
+            continue
+        if base == "taskset":
+            if _wrapper_has_flag(
+                tokens,
+                idx + 1,
+                short_flags=frozenset({"p"}),
+                long_flags=frozenset({"--pid"}),
+            ):
+                break
+            idx = _skip_wrapper_options(tokens, idx + 1)
+            if idx < n:
+                idx += 1
+            continue
+        if base == "chrt":
+            chrt_short_arg = frozenset({"T", "P", "D"})
+            chrt_long_arg = frozenset(
+                {"--sched-runtime", "--sched-period", "--sched-deadline"}
+            )
+            if _wrapper_has_flag(
+                tokens,
+                idx + 1,
+                short_flags=frozenset({"p"}),
+                long_flags=frozenset({"--pid"}),
+                short_arg_opts=chrt_short_arg,
+                long_arg_opts=chrt_long_arg,
+            ):
+                break
+            req_prio = _chrt_requires_priority(tokens, idx + 1)
+            idx = _skip_wrapper_options(
+                tokens,
+                idx + 1,
+                short_arg_opts=chrt_short_arg,
+                long_arg_opts=chrt_long_arg,
+            )
+            if idx < n and (
+                req_prio or (tokens[idx].isascii() and tokens[idx].isdigit())
+            ):
+                idx += 1
+            continue
+        if base == "unshare":
+            idx = _skip_wrapper_options(
+                tokens,
+                idx + 1,
+                short_arg_opts=frozenset({"l", "R", "w", "S", "G"}),
+                long_arg_opts=frozenset(
+                    {
+                        "--load-interp",
+                        "--propagation",
+                        "--root",
+                        "--wd",
+                        "--setuid",
+                        "--setgid",
+                        "--map-user",
+                        "--map-group",
+                        "--map-users",
+                        "--map-groups",
+                        "--owner",
+                        "--setgroups",
+                        "--monotonic",
+                        "--boottime",
+                    }
+                ),
+            )
             continue
         break
     return tokens[idx:]
@@ -920,22 +3085,282 @@ def _audit_editable_pip_install(prefix: str, args: list[str]) -> list[str]:
     return errors
 
 
-def _audit_run_script(rel: str, job_id: str, step_label: str, script: str) -> list[str]:
+def _classify_exit_or_return_args(args: list[str]) -> tuple[str, str | None]:
+    """Classify exit/return arguments into ('bare'|'zero'|'nonzero'|'invalid', display_arg)."""
+    rem = args[1:] if args and args[0] == "--" else args
+    if not rem:
+        return "bare", None
+    if len(rem) > 1:
+        return "invalid", " ".join(rem)
+    raw = rem[0]
+    stripped = raw.strip(" \t\r\n\v\f")
+    if not DEC_INT_RE.match(stripped):
+        return "invalid", raw
+    if int(stripped, 10) % 256 == 0:
+        return "zero", stripped
+    return "nonzero", stripped
+
+
+def _is_exec_command_replacement(words: tuple[str, ...]) -> bool:
+    """Return True when raw command words invoke 'exec <cmd>' rather than bare redirection."""
+    idx = 0
+    n = len(words)
+    word_list = list(words)
+    while idx < n and ENV_ASSIGN_RE.match(words[idx]):
+        idx += 1
+    while idx < n:
+        base = words[idx].rsplit("/", 1)[-1].lower()
+        if base == "builtin":
+            idx = _skip_wrapper_options(word_list, idx + 1)
+            continue
+        if base == "command" and not _command_has_lookup_flag(word_list, idx + 1):
+            idx = _skip_wrapper_options(word_list, idx + 1)
+            continue
+        if base == "exec":
+            after = _skip_wrapper_options(
+                word_list, idx + 1, short_arg_opts=frozenset({"a"})
+            )
+            return after < n
+        return False
+    return False
+
+
+def _is_unconditional_terminating_cmd(cmd: _ShellCommand) -> bool:
+    if cmd.is_dbl_bracket or cmd.piped or not cmd.words:
+        return False
+    if _is_exec_command_replacement(cmd.words):
+        return True
+    unwrapped = _unwrap_command_tokens(list(cmd.words))
+    if not unwrapped:
+        return False
+    exe_norm, _ = _normalize_exe_name(unwrapped[0])
+    return exe_norm in ("exit", "return")
+
+
+def _is_prior_guard_disqualifier(cmd: _ShellCommand) -> bool:
+    """Return True if a command before exit 1 in a guard body may exit 0, return, or exec."""
+    if cmd.is_dbl_bracket or not cmd.words:
+        return False
+    if _is_exec_command_replacement(cmd.words):
+        return True
+    unwrapped = _unwrap_command_tokens(list(cmd.words))
+    if not unwrapped:
+        return False
+    exe_norm, _ = _normalize_exe_name(unwrapped[0])
+    if exe_norm in ("return", "trap", "eval", "source", "."):
+        return True
+    if exe_norm == "exit":
+        kind, _ = _classify_exit_or_return_args(unwrapped[1:])
+        return kind != "nonzero"
+    return False
+
+
+def _is_nonzero_exit_cmd(cmd: _ShellCommand) -> bool:
+    if cmd.is_dbl_bracket or cmd.negated or cmd.piped or not cmd.words:
+        return False
+    unwrapped = _unwrap_command_tokens(list(cmd.words))
+    if not unwrapped:
+        return False
+    exe_norm, _ = _normalize_exe_name(unwrapped[0])
+    if exe_norm != "exit":
+        return False
+    kind, _ = _classify_exit_or_return_args(unwrapped[1:])
+    return kind == "nonzero"
+
+
+def _parsed_mentions_text(parsed: _ParsedShellScript, needle: str) -> bool:
+    for cmd in parsed.commands:
+        if any(needle in w for w in cmd.words):
+            return True
+        if any(needle in a for a in cmd.assignments):
+            return True
+        if any(needle in r.target for r in cmd.redirections):
+            return True
+    return False
+
+
+def _audit_or_fallback(
+    prefix: str,
+    parsed: _ParsedShellScript,
+    fb: _OrFallback,
+) -> list[str]:
     errors: list[str] = []
-    prefix = f"{rel} ({job_id} -> {step_label})"
-    clean_script, heredoc_errors = _strip_heredocs_and_comments(script)
-    for herr in heredoc_errors:
-        errors.append(f"{prefix}: {herr}")
-    parsed_cmds, parse_errors = _extract_shell_commands(clean_script)
-    for perr in parse_errors:
+    term_set = set(fb.terminal_cmds)
+
+    for idx in range(fb.cmd_start, fb.cmd_end):
+        if idx in term_set:
+            continue
+        cmd_obj = parsed.commands[idx]
+        if cmd_obj.is_dbl_bracket or not cmd_obj.words:
+            continue
+        if not fb.in_condition and _is_exec_command_replacement(cmd_obj.words):
+            errors.append(
+                f"{prefix}: prohibited 'exec' in '||' fallback before terminal exit"
+            )
+            continue
+        unwrapped = _unwrap_command_tokens(list(cmd_obj.words))
+        if not unwrapped:
+            continue
+        exe_norm, _ = _normalize_exe_name(unwrapped[0])
+        if not fb.in_condition and exe_norm in ("trap", "eval", "source", "."):
+            errors.append(
+                f"{prefix}: prohibited '{exe_norm}' in '||' fallback before terminal exit"
+            )
+            continue
+        if exe_norm in ("exit", "return"):
+            kind, disp = _classify_exit_or_return_args(unwrapped[1:])
+            if kind == "zero":
+                errors.append(
+                    f"{prefix}: prohibited '|| {exe_norm} {disp}' error suppression"
+                )
+            elif not fb.in_condition and kind != "nonzero":
+                errors.append(
+                    f"{prefix}: prohibited '|| {exe_norm}' with non-nonzero status "
+                    f"before terminal exit"
+                )
+
+    if fb.in_condition:
+        for tidx in fb.terminal_cmds:
+            tcmd = parsed.commands[tidx]
+            if tcmd.is_dbl_bracket or not tcmd.words:
+                continue
+            unwrapped = _unwrap_command_tokens(list(tcmd.words))
+            if not unwrapped:
+                continue
+            exe_norm, _ = _normalize_exe_name(unwrapped[0])
+            if exe_norm in ("true", ":"):
+                errors.append(f"{prefix}: prohibited '|| {exe_norm}' error suppression")
+            elif (tcmd.negated or fb.negated) and exe_norm == "false":
+                errors.append(f"{prefix}: prohibited '|| ! false' error suppression")
+            elif exe_norm in ("exit", "return"):
+                kind, disp = _classify_exit_or_return_args(unwrapped[1:])
+                if kind == "zero":
+                    errors.append(
+                        f"{prefix}: prohibited '|| {exe_norm} {disp}' error suppression"
+                    )
+        return errors
+
+    if fb.piped:
+        errors.append(
+            f"{prefix}: prohibited piped '||' fallback "
+            f"(only unpiped non-zero exit/return, false, or sole bare exit is allowed)"
+        )
+        return errors
+
+    if fb.rhs_kind not in ("simple", "group", "subshell"):
+        errors.append(
+            f"{prefix}: prohibited '||' fallback ({fb.rhs_kind}) "
+            f"(closed allowlist permits only non-zero exit/return, false, or sole bare exit)"
+        )
+        return errors
+
+    if not fb.terminal_cmds or not fb.terminal_unconditional:
+        errors.append(
+            f"{prefix}: prohibited non-terminating '||' fallback "
+            f"(must end unconditionally with non-zero exit/return, false, or sole bare exit)"
+        )
+        return errors
+
+    sole_command_rhs = (
+        fb.stmt_count == 1
+        and fb.cmd_end - fb.cmd_start == 1
+        and len(fb.terminal_cmds) == 1
+    )
+
+    for tidx in fb.terminal_cmds:
+        tcmd = parsed.commands[tidx]
+        if tcmd.is_dbl_bracket:
+            errors.append(f"{prefix}: prohibited '|| [[ ... ]]' error suppression")
+            continue
+        if not tcmd.words:
+            errors.append(
+                f"{prefix}: prohibited '|| <assignment/redirection>' error suppression"
+            )
+            continue
+        if tcmd.piped:
+            errors.append(f"{prefix}: prohibited piped terminal command in '||' fallback")
+            continue
+        unwrapped = _unwrap_command_tokens(list(tcmd.words))
+        if not unwrapped:
+            errors.append(f"{prefix}: prohibited empty command in '||' fallback")
+            continue
+        exe_norm, _ = _normalize_exe_name(unwrapped[0])
+        is_neg = tcmd.negated or fb.negated
+
+        if exe_norm in ("true", ":"):
+            errors.append(f"{prefix}: prohibited '|| {exe_norm}' error suppression")
+            continue
+        if is_neg and exe_norm == "false":
+            errors.append(f"{prefix}: prohibited '|| ! false' error suppression")
+            continue
+        if is_neg:
+            errors.append(
+                f"{prefix}: prohibited negated '||' fallback '! {' '.join(unwrapped)}'"
+            )
+            continue
+        if exe_norm == "false":
+            continue
+        if exe_norm in ("exit", "return"):
+            kind, disp = _classify_exit_or_return_args(unwrapped[1:])
+            if kind == "nonzero":
+                continue
+            if kind == "zero":
+                errors.append(
+                    f"{prefix}: prohibited '|| {exe_norm} {disp}' error suppression"
+                )
+                continue
+            if (
+                kind == "bare"
+                and exe_norm == "exit"
+                and sole_command_rhs
+                and not tcmd.assignments
+            ):
+                continue
+            errors.append(
+                f"{prefix}: prohibited '|| {exe_norm}' fallback "
+                f"(must pass explicit non-zero integer or be sole-command bare exit)"
+            )
+            continue
+        errors.append(
+            f"{prefix}: prohibited '|| {exe_norm}' fallback "
+            f"(closed allowlist permits only non-zero exit/return, false, or sole bare exit)"
+        )
+    return errors
+
+
+def _audit_parsed_shell_script(prefix: str, parsed: _ParsedShellScript) -> list[str]:
+    errors: list[str] = []
+    for perr in parsed.errors:
         errors.append(f"{prefix}: {perr}")
 
-    for raw_tokens, prev_op in parsed_cmds:
-        cmd = _unwrap_command_tokens(raw_tokens)
+    for fb in parsed.or_fallbacks:
+        errors.extend(_audit_or_fallback(prefix, parsed, fb))
+
+    for shell_cmd in parsed.commands:
+        if shell_cmd.is_dbl_bracket or not shell_cmd.words:
+            continue
+        wrapper_errs: list[str] = []
+        cmd = _unwrap_command_tokens(list(shell_cmd.words), extra_errors=wrapper_errs)
+        for werr in wrapper_errs:
+            errors.append(f"{prefix}: {werr}")
         if not cmd:
             continue
 
         exe_norm, _ = _normalize_exe_name(cmd[0])
+        if exe_norm == "eval":
+            errors.append(
+                f"{prefix}: prohibited dynamic shell execution 'eval' in workflow run script"
+            )
+        elif exe_norm in ("source", "."):
+            errors.append(
+                f"{prefix}: prohibited dynamic shell sourcing {exe_norm!r} "
+                f"in workflow run script"
+            )
+        elif exe_norm in SHELL_INTERPRETER_EXES and _shell_has_dash_c_flag(cmd[1:]):
+            errors.append(
+                f"{prefix}: prohibited dynamic shell invocation '{exe_norm} -c' "
+                f"in workflow run script"
+            )
         if exe_norm in ("command", "which"):
             for arg in cmd[1:]:
                 arg_norm, _ = _normalize_exe_name(arg)
@@ -944,9 +3369,6 @@ def _audit_run_script(rel: str, job_id: str, step_label: str, script: str) -> li
                         f"{prefix}: prohibited dynamic python lookup {' '.join(cmd)!r} "
                         f"(bind steps.<id>.outputs.python-path via env)"
                     )
-
-        if prev_op == "||" and exe_norm in ("true", ":"):
-            errors.append(f"{prefix}: prohibited '|| {exe_norm}' error suppression")
 
         pip_args = _extract_pip_install_args(cmd)
         if pip_args is not None:
@@ -990,6 +3412,40 @@ def _audit_run_script(rel: str, job_id: str, step_label: str, script: str) -> li
     return errors
 
 
+def _audit_run_script(rel: str, job_id: str, step_label: str, script: str) -> list[str]:
+    prefix = f"{rel} ({job_id} -> {step_label})"
+    parsed = _parse_shell_script_detail(script)
+    errors = _audit_parsed_shell_script(prefix, parsed)
+    if parsed.saw_dq_param_squote:
+        bash_parsed = _ShellParser(script, dq_param_squote_quotes=True).parse()
+        if bash_parsed.dq_param_diverged_closed:
+            seen = set(errors)
+            for err in _audit_parsed_shell_script(prefix, bash_parsed):
+                if err not in seen:
+                    seen.add(err)
+                    errors.append(err)
+    return errors
+
+
+def _has_py_bin_shell_assignment(parsed: _ParsedShellScript) -> bool:
+    for shell_cmd in parsed.commands:
+        if any(PY_BIN_ASSIGN_RE.match(assign) for assign in shell_cmd.assignments):
+            return True
+        if not shell_cmd.words:
+            continue
+        cmd = _unwrap_command_tokens(list(shell_cmd.words))
+        if not cmd:
+            continue
+        exe_norm, _ = _normalize_exe_name(cmd[0])
+        if exe_norm in SHELL_DECL_BUILTINS and any(
+            PY_BIN_ASSIGN_RE.match(arg) for arg in cmd[1:]
+        ):
+            return True
+        if exe_norm == "read" and "PY_BIN" in cmd[1:]:
+            return True
+    return False
+
+
 def _audit_smoke_test_artifacts_job(rel: str, jobs: dict[object, object]) -> list[str]:
     errors: list[str] = []
     smoke_job = jobs.get("smoke-test-artifacts")
@@ -1017,10 +3473,10 @@ def _audit_smoke_test_artifacts_job(rel: str, jobs: dict[object, object]) -> lis
         run_val = step.get("run")
         if not isinstance(run_val, str):
             continue
-        clean_run, _ = _strip_heredocs_and_comments(run_val)
-        if "PY_BIN" not in clean_run:
+        parsed_run = _parse_shell_script_detail(run_val)
+        if not _parsed_mentions_text(parsed_run, "PY_BIN"):
             continue
-        if re.search(r"(?:^|[;\s])PY_BIN=", clean_run):
+        if _has_py_bin_shell_assignment(parsed_run):
             errors.append(
                 f"{rel} (smoke-test-artifacts): prohibited shell assignment to PY_BIN "
                 f"(bind steps.<id>.outputs.python-path via env)"
@@ -1052,7 +3508,7 @@ def _audit_smoke_test_artifacts_job(rel: str, jobs: dict[object, object]) -> lis
 
 
 def _audit_gpg_loopback_commands(
-    parsed_cmds: list[tuple[list[str], str | None]],
+    parsed_cmds: tuple[_ShellCommand, ...] | list[_ShellCommand],
 ) -> tuple[int, int, int, bool]:
     """
     Count gpg --import, --detach-sign, and --verify invocations in a step and verify
@@ -1064,8 +3520,10 @@ def _audit_gpg_loopback_commands(
     verify_count = 0
     all_loopback_ok = True
 
-    for raw_tokens, _ in parsed_cmds:
-        cmd = _unwrap_command_tokens(raw_tokens)
+    for shell_cmd in parsed_cmds:
+        if shell_cmd.is_dbl_bracket or not shell_cmd.words:
+            continue
+        cmd = _unwrap_command_tokens(list(shell_cmd.words))
         if not cmd or not _is_gpg_exe(cmd[0]):
             continue
         args = cmd[1:]
@@ -1090,6 +3548,115 @@ def _audit_gpg_loopback_commands(
                 all_loopback_ok = False
 
     return import_count, sign_count, verify_count, all_loopback_ok
+
+
+def _test_expr_inner_tokens(cmd: _ShellCommand) -> list[str] | None:
+    """Extract inner tokens of '[ ... ]', 'test ...', or '[[ ... ]]' commands."""
+    unwrapped = _unwrap_command_tokens(list(cmd.words))
+    if not unwrapped:
+        return None
+    if unwrapped[0] == "[" and len(unwrapped) >= 2 and unwrapped[-1] == "]":
+        return unwrapped[1:-1]
+    if unwrapped[0] == "[[" and len(unwrapped) >= 2 and unwrapped[-1] == "]]":
+        return unwrapped[1:-1]
+    if unwrapped[0] == "test" and len(unwrapped) >= 2:
+        return unwrapped[1:]
+    return None
+
+
+def _is_test_prerelease_not_true(cmd: _ShellCommand) -> bool:
+    if cmd.negated:
+        return False
+    inner = _test_expr_inner_tokens(cmd)
+    return inner in (
+        ["$IS_PRERELEASE", "!=", "true"],
+        ["${IS_PRERELEASE}", "!=", "true"],
+    )
+
+
+def _is_test_nonempty_gpg_key(cmd: _ShellCommand) -> bool:
+    if cmd.negated:
+        return False
+    inner = _test_expr_inner_tokens(cmd)
+    return inner in (["-n", "$GPG_KEY"], ["-n", "${GPG_KEY}"])
+
+
+def _is_test_empty_gpg_key(cmd: _ShellCommand) -> bool:
+    if cmd.negated:
+        return False
+    inner = _test_expr_inner_tokens(cmd)
+    return inner in (["-z", "$GPG_KEY"], ["-z", "${GPG_KEY}"])
+
+
+def _is_test_missing_sha256sums_asc(cmd: _ShellCommand) -> bool:
+    inner = _test_expr_inner_tokens(cmd)
+    if inner is None:
+        return False
+    if cmd.negated:
+        return inner == ["-s", "release-assets/SHA256SUMS.asc"]
+    return inner == ["!", "-s", "release-assets/SHA256SUMS.asc"]
+
+
+def _matches_guard_condition(
+    cond_cmds: list[_ShellCommand],
+    target_pred: object,
+) -> bool:
+    if not callable(target_pred):
+        return False
+    if len(cond_cmds) == 1:
+        return bool(target_pred(cond_cmds[0]))
+    if len(cond_cmds) == 2 and cond_cmds[1].prev_op == "&&":
+        return (
+            _is_test_prerelease_not_true(cond_cmds[0]) and bool(target_pred(cond_cmds[1]))
+        ) or (bool(target_pred(cond_cmds[0])) and _is_test_prerelease_not_true(cond_cmds[1]))
+    return False
+
+
+def _has_scoped_exit_guard(parsed: _ParsedShellScript, target_pred: object) -> bool:
+    """Verify target_pred directly guards an unconditional non-zero exit in parent-shell scope."""
+    for branch in parsed.if_branches:
+        if not branch.guard_eligible:
+            continue
+        cond_cmds = [parsed.commands[i] for i in branch.condition_cmds]
+        if not _matches_guard_condition(cond_cmds, target_pred):
+            continue
+        exit_idx: int | None = None
+        for body_idx in branch.direct_body_cmds:
+            body_cmd = parsed.commands[body_idx]
+            if body_cmd.prev_op in (None, "\n", ";") and _is_nonzero_exit_cmd(body_cmd):
+                exit_idx = body_idx
+                break
+        if exit_idx is None:
+            continue
+        if any(
+            _is_prior_guard_disqualifier(parsed.commands[k])
+            for k in range(branch.body_cmd_start, exit_idx)
+        ):
+            continue
+        return True
+    for chain in parsed.and_chains:
+        if not chain.guard_eligible or len(chain.cmds) < 2:
+            continue
+        first_cmd = parsed.commands[chain.cmds[0]]
+        if first_cmd.prev_op not in (None, "\n", ";"):
+            continue
+        last_cmd = parsed.commands[chain.cmds[-1]]
+        if not _is_nonzero_exit_cmd(last_cmd):
+            continue
+        cond_cmds = [parsed.commands[i] for i in chain.cmds[:-1]]
+        if _matches_guard_condition(cond_cmds, target_pred):
+            return True
+    return False
+
+
+def _has_gpg_fallthrough_bug(parsed: _ParsedShellScript) -> bool:
+    for chain in parsed.and_chains:
+        for left_idx, right_idx in itertools.pairwise(chain.cmds):
+            if _is_test_prerelease_not_true(
+                parsed.commands[left_idx]
+            ) and _is_test_nonempty_gpg_key(parsed.commands[right_idx]):
+                return True
+    return False
 
 
 def _audit_release_workflow(
@@ -1128,10 +3695,13 @@ def _audit_release_workflow(
                 env_val = step.get("env")
                 env_str = str(env_val) if isinstance(env_val, dict) else ""
                 if isinstance(run_val, str):
-                    clean_run, ref_herrs = _strip_heredocs_and_comments(run_val)
-                    if not ref_herrs and (
-                        "github.ref_type" in clean_run
-                        or ("REF_TYPE" in clean_run and "github.ref_type" in env_str)
+                    parsed_ref = _parse_shell_script_detail(run_val)
+                    if not parsed_ref.errors and (
+                        _parsed_mentions_text(parsed_ref, "github.ref_type")
+                        or (
+                            _parsed_mentions_text(parsed_ref, "REF_TYPE")
+                            and "github.ref_type" in env_str
+                        )
                     ):
                         ref_validated_before_checkout = True
         if first_checkout is None or not ref_validated_before_checkout:
@@ -1153,26 +3723,17 @@ def _audit_release_workflow(
             env_val = step.get("env")
             if not isinstance(run_val, str):
                 continue
-            clean_run, herrs = _strip_heredocs_and_comments(run_val)
-            if herrs or "SHA256SUMS" not in clean_run:
-                continue
-            parsed_cmds, perrs = _extract_shell_commands(clean_run)
-            if perrs:
+            parsed_run = _parse_shell_script_detail(run_val)
+            if parsed_run.errors or not _parsed_mentions_text(parsed_run, "SHA256SUMS"):
                 continue
             env_map = env_val if isinstance(env_val, dict) else {}
             key_bound = "secrets.RELEASE_GPG_PRIVATE_KEY" in str(env_map.get("GPG_KEY", ""))
-            has_empty_key_fail = bool(
-                re.search(r'\[\s+-z\s+"\$GPG_KEY"\s*\]', clean_run)
-                and "exit 1" in clean_run
+            has_empty_key_fail = _has_scoped_exit_guard(parsed_run, _is_test_empty_gpg_key)
+            has_fallthrough_bug = _has_gpg_fallthrough_bug(parsed_run)
+            imp_cnt, sign_cnt, ver_cnt, loopback_ok = _audit_gpg_loopback_commands(
+                parsed_run.commands
             )
-            has_fallthrough_bug = bool(
-                re.search(
-                    r'\[\s+"\$IS_PRERELEASE"\s*!=\s*"true"\s*\]\s*&&\s*\[\s+-n\s+"\$GPG_KEY"\s*\]',
-                    clean_run,
-                )
-            )
-            imp_cnt, sign_cnt, ver_cnt, loopback_ok = _audit_gpg_loopback_commands(parsed_cmds)
-            has_asc_output = "release-assets/SHA256SUMS.asc" in clean_run
+            has_asc_output = _parsed_mentions_text(parsed_run, "release-assets/SHA256SUMS.asc")
             if (
                 key_bound
                 and has_empty_key_fail
@@ -1205,12 +3766,9 @@ def _audit_release_workflow(
                 continue
             run_val = step.get("run")
             if isinstance(run_val, str):
-                clean_run, asc_herrs = _strip_heredocs_and_comments(run_val)
-                if (
-                    not asc_herrs
-                    and "SHA256SUMS.asc" in clean_run
-                    and "! -s release-assets/SHA256SUMS.asc" in clean_run
-                    and "exit 1" in clean_run
+                parsed_asc = _parse_shell_script_detail(run_val)
+                if not parsed_asc.errors and _has_scoped_exit_guard(
+                    parsed_asc, _is_test_missing_sha256sums_asc
                 ):
                     has_asc_guard = True
             uses_val = step.get("uses")
@@ -1260,13 +3818,12 @@ def _audit_rehearsal_workflow(
         for step in sign_job["steps"]:
             if not isinstance(step, dict) or not isinstance(step.get("run"), str):
                 continue
-            clean_run, herrs = _strip_heredocs_and_comments(step["run"])
-            if herrs or "SHA256SUMS" not in clean_run:
+            parsed_run = _parse_shell_script_detail(step["run"])
+            if parsed_run.errors or not _parsed_mentions_text(parsed_run, "SHA256SUMS"):
                 continue
-            parsed_cmds, perrs = _extract_shell_commands(clean_run)
-            if perrs:
-                continue
-            imp_cnt, sign_cnt, ver_cnt, loopback_ok = _audit_gpg_loopback_commands(parsed_cmds)
+            imp_cnt, sign_cnt, ver_cnt, loopback_ok = _audit_gpg_loopback_commands(
+                parsed_run.commands
+            )
             if imp_cnt >= 1 and sign_cnt >= 1 and ver_cnt >= 1 and loopback_ok:
                 has_rehearsal_gpg = True
         if not has_rehearsal_gpg:
@@ -1278,6 +3835,45 @@ def _audit_rehearsal_workflow(
     if "smoke-test-artifacts" in jobs:
         errors.extend(_audit_smoke_test_artifacts_job(rel, jobs))
     return errors
+
+
+def _extract_defaults_run_shell(
+    container: dict[object, object],
+    scope_label: str,
+) -> tuple[str | None, bool, list[str]]:
+    """Validate defaults.run.shell when present; return (valid_shell, was_specified, errors)."""
+    if "defaults" not in container or container["defaults"] is None:
+        return None, False, []
+    defaults = container["defaults"]
+    if not isinstance(defaults, dict):
+        return None, False, [f"{scope_label}: 'defaults' must be a mapping"]
+    if "run" not in defaults or defaults["run"] is None:
+        return None, False, []
+    run_defaults = defaults["run"]
+    if not isinstance(run_defaults, dict):
+        return None, False, [f"{scope_label}: 'defaults.run' must be a mapping"]
+    if "shell" not in run_defaults:
+        return None, False, []
+    shell_val = run_defaults["shell"]
+    if isinstance(shell_val, str) and shell_val in ALLOWED_WORKFLOW_SHELLS:
+        return shell_val, True, []
+    return (
+        None,
+        True,
+        [
+            (
+                f"{scope_label}: unsupported defaults.run.shell {shell_val!r} "
+                f"(must be 'bash')"
+            )
+        ],
+    )
+
+
+def _runs_on_requires_explicit_shell(runs_on: object) -> bool:
+    """Return True unless runs-on is a single known GitHub-hosted POSIX runner string."""
+    if not isinstance(runs_on, str) or "${{" in runs_on:
+        return True
+    return GITHUB_HOSTED_POSIX_RUNNER_RE.fullmatch(runs_on) is None
 
 
 def check_workflows(repo_root: pathlib.Path = REPO_ROOT) -> list[str]:
@@ -1308,6 +3904,11 @@ def check_workflows(repo_root: pathlib.Path = REPO_ROOT) -> list[str]:
         if _contains_write_all(loaded):
             errors.append(f"{rel}: prohibited 'write-all' permission")
 
+        wf_default_shell, wf_shell_specified, wf_shell_errs = _extract_defaults_run_shell(
+            loaded, rel
+        )
+        errors.extend(wf_shell_errs)
+
         jobs = loaded.get("jobs")
         if not isinstance(jobs, dict) or not jobs:
             errors.append(f"{rel}: workflow must define a non-empty 'jobs' mapping")
@@ -1323,6 +3924,13 @@ def check_workflows(repo_root: pathlib.Path = REPO_ROOT) -> list[str]:
                 continue
             if job_obj.get("permissions") == "write-all":
                 errors.append(f"{rel} ({job_id}): prohibited 'write-all' job permission")
+
+            job_default_shell, job_shell_specified, job_shell_errs = _extract_defaults_run_shell(
+                job_obj, f"{rel} ({job_id})"
+            )
+            errors.extend(job_shell_errs)
+            inherited_specified = job_shell_specified or wf_shell_specified
+            inherited_shell = job_default_shell if job_shell_specified else wf_default_shell
 
             steps = job_obj.get("steps")
             if not isinstance(steps, list):
@@ -1364,9 +3972,38 @@ def check_workflows(repo_root: pathlib.Path = REPO_ROOT) -> list[str]:
                                     f"actions/checkout missing 'with.ref: ${{{{ github.sha }}}}'"
                                 )
 
-                run_val = step.get("run")
-                if isinstance(run_val, str):
-                    errors.extend(_audit_run_script(rel, job_id, step_label, run_val))
+                step_has_shell = "shell" in step
+                effective_shell: str | None = inherited_shell
+                if step_has_shell:
+                    raw_shell = step.get("shell")
+                    if isinstance(raw_shell, str) and raw_shell in ALLOWED_WORKFLOW_SHELLS:
+                        effective_shell = raw_shell
+                    else:
+                        effective_shell = None
+                        errors.append(
+                            f"{rel} ({job_id} -> {step_label}): unsupported shell "
+                            f"{raw_shell!r} (must be 'bash')"
+                        )
+
+                if "run" in step:
+                    run_val = step.get("run")
+                    if not isinstance(run_val, str):
+                        errors.append(
+                            f"{rel} ({job_id} -> {step_label}): 'run' must be a string"
+                        )
+                    else:
+                        if (
+                            effective_shell is None
+                            and not step_has_shell
+                            and not inherited_specified
+                            and _runs_on_requires_explicit_shell(job_obj.get("runs-on"))
+                        ):
+                            errors.append(
+                                f"{rel} ({job_id} -> {step_label}): explicit shell "
+                                f"('bash') required for runs-on "
+                                f"{job_obj.get('runs-on')!r}"
+                            )
+                        errors.extend(_audit_run_script(rel, job_id, step_label, run_val))
 
         if is_release_wf:
             errors.extend(_audit_release_workflow(rel, loaded, jobs))

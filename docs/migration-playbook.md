@@ -58,7 +58,7 @@ TLS gives the broadest immediate HNDL risk reduction without re-architecting app
 Do not wait until 2030 to test internal PKI issuance, verification, and wire sizing:
 
 1. Deploy an isolated test `ML-DSA-87` internal CA on any Linux VM or container with OpenSSL 3.5+/4.x using [init-mldsa-ca.sh](../lab/configs/mldsa-ca/init-mldsa-ca.sh).
-2. Test full 3-tier chain verification (`Root -> Intermediate -> Leaf`) with `pqcmap scan --probe-pqc --ca-bundle mldsa87-root.pem`.
+2. Test full 3-tier chain verification (`Root -> Intermediate -> Leaf`) with `pqcmap scan --probe-pqc --ca-bundle mldsa87-root.pem`. Because `--ca-bundle` replaces OS default roots by default, add `--system-roots` (`--ca-bundle mldsa87-root.pem --system-roots`) when scanning mixed public and private PKI fleets.
 3. Measure actual wire sizes: in the PQCMap lab, the 2 `ML-DSA-87` certs sent on the wire (leaf + intermediate) totaled `15,154 B` DER (**8.8× larger** than the 2-cert `1,731 B` `RSA-2048` chain), and the full 3-tier graded chain including the verified root CA totaled `22,666 B`—expect larger TLS `Certificate` flights and size proxy send buffers and load-balancer limits accordingly.
 
 ---
@@ -86,8 +86,11 @@ Upgrade to OpenSSH 9.9+ (10.x recommended; `OpenSSH_10.6p2` verified in the lab)
 
 | `middlebox_verdict` | Control Probe Status | Root Cause | Remediation |
 | :--- | :--- | :--- | :--- |
-| `middlebox_mtu_intolerance` | `timeout` / `reset` / `eof` | Firewall or VPN drops >1,500 B / fragmented ClientHello packets | Run [pmtu-check.sh](../lab/configs/reverse-proxy/pmtu-check.sh), verify ICMP Fragmentation Needed isn't dropped, enable `net.ipv4.tcp_mtu_probing=1`, upgrade tunnel MTU/MSS clamping |
+| `middlebox_mtu_intolerance` | `timeout` / `reset` / `eof` (confirmed after unpadded sanity probe) | Firewall or VPN drops >1,500 B / fragmented ClientHello packets | Run [pmtu-check.sh](../lab/configs/reverse-proxy/pmtu-check.sh), verify ICMP Fragmentation Needed isn't dropped, enable `net.ipv4.tcp_mtu_probing=1`, upgrade tunnel MTU/MSS clamping |
 | `pqc_codepoint_intolerance` | `server_hello` / `tls_alert` | DPI / IPS / TLS inspection appliance resets or rejects `0x11eb`/`0x11ec`/`0x11ed` group IDs | Upgrade DPI firmware to RFC/ML-KEM-aware release; bypass inspection temporarily only under compensating controls |
+| `stateful_ips_rate_limit` | `server_hello` / `tls_alert` on reverse-order padded probe, or unpadded sanity also fails | Stateful IPS / rate-limiter throttled rapid back-to-back handshakes rather than dropping large packets (Pass-1 classical readiness is preserved) | Lower `--rate`, keep `--per-host-concurrency 1`, raise `--verify-cooldown`, and re-scan with `--reverse-order-probe` to confirm |
+| `quic_udp_fragmentation_drop` | `timeout` / `reset` / `eof` on 2-datagram (`2,400 B`) classical QUIC Initial | Firewall or NAT drops multi-datagram UDP Initial flights (>1,200 B) for QUIC/HTTP3 PQC handshakes | Permit multi-datagram UDP `:443` Initial flows, check UDP PMTU/ICMPv6 Packet Too Big handling, and inspect stateful NAT session timers |
+| `quic_anti_amplification_stall` | *(server sent ServerHello / CRYPTO, then stalled)* | Server stayed within RFC 9000 §8.1 3× anti-amplification budget (e.g., dropped encrypted ACKs) while transmitting a large PQC cert chain (such as ~22 KB ML-DSA-87) | Verify bidirectional UDP path does not drop client Handshake/Initial ACK packets, consider RFC 9001 Retry address validation, or reduce intermediate chain size |
 | `pqc_rejected_tls_alert` | *(not needed)* | Server or terminator actively returned a TLS alert | Upgrade server TLS library (OpenSSL 3.5+/4.x or Go 1.24+/1.27) |
 | `downgrade_detected` | *(not needed)* | Pass 2 negotiated a lower TLS version than Pass 1 | Investigate inline TLS terminator or load-balancer policy forcing TLS 1.2 |
 

@@ -521,16 +521,20 @@ func runRawClientHelloProbe(dctx, parentCtx context.Context, dialCfg rawDialConf
 		res.DurationMS = time.Since(start).Milliseconds()
 		if wireguard.IsWireLimitErr(err) {
 			res.Status = "wire_limit_exceeded"
-		} else if dialCfg.classifyDialErr != nil {
-			if custom, _ := dialCfg.classifyDialErr(err); custom != "" {
-				res.Status = custom
+		} else if parentCtx.Err() != nil {
+			res.Status = "canceled"
+		} else {
+			if dialCfg.classifyDialErr != nil {
+				if custom, _ := dialCfg.classifyDialErr(err); custom != "" {
+					res.Status = custom
+				}
 			}
-		}
-		if res.Status == "" {
-			if parentCtx.Err() != nil {
-				res.Status = "canceled"
-			} else {
-				res.Status = classifyDialErr(err)
+			if res.Status == "" {
+				if errors.Is(dctx.Err(), context.DeadlineExceeded) {
+					res.Status = "dial_timeout"
+				} else {
+					res.Status = classifyDialErr(err)
+				}
 			}
 		}
 		res.Error = err.Error()
@@ -553,10 +557,14 @@ func runRawClientHelloProbe(dctx, parentCtx context.Context, dialCfg rawDialConf
 			res.Status = "wire_limit_exceeded"
 		} else if parentCtx.Err() != nil {
 			res.Status = "canceled"
+		} else if nWritten <= 0 {
+			if errors.Is(dctx.Err(), context.DeadlineExceeded) {
+				res.Status = "dial_timeout"
+			} else {
+				res.Status = classifyDialErr(err)
+			}
 		} else if errors.Is(dctx.Err(), context.DeadlineExceeded) {
 			res.Status = "timeout"
-		} else if nWritten == 0 {
-			res.Status = classifyDialErr(err)
 		} else {
 			res.Status = classifyNetErr(err)
 		}

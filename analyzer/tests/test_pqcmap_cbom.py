@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+import pqcmap_cbom
 from pqcmap_cbom.ast_plugin.callgraph import attach_call_chains
 from pqcmap_cbom.ast_plugin.python_ast import scan_python_bytes
 from pqcmap_cbom.ast_plugin.scanner import _walk_dir_fds, scan_repository
@@ -74,7 +75,7 @@ def _sample_record(
         "schema_version": "pqcmap.scan.v1",
         "scan_id": scan_id,
         "scanned_at": "2026-12-22T20:00:00Z",
-        "scanner_version": "0.1.0",
+        "scanner_version": pqcmap_cbom.__version__,
         "endpoint_key": endpoint_key,
         "target": {
             "host": host,

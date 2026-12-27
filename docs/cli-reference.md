@@ -21,9 +21,17 @@ pqcmap version
 
 ### Target Formats
 
-- Explicit scheme: `tls://host:port`, `ssh://host:port`
-- SNI override: `tls://192.0.2.10:8443@api.internal.example`
-- IPv6: `ssh://[2001:db8::1]:2222`
+- Explicit schemes (default port used when omitted):
+  - `tls://host` (`:443`/TCP)
+  - `ssh://host` (`:22`/TCP)
+  - `quic://host` (`:443`/UDP) and `h3://host` (`:443`/UDP; maps to `quic`)
+  - `smtp://host` (`:25`/TCP; zero-auth STARTTLS)
+  - `imap://host` (`:143`/TCP; zero-auth STARTTLS)
+  - `ldap://host` (`:389`/TCP; zero-auth STARTTLS)
+  - `postgres://host` / `postgresql://host` (`:5432`/TCP; SSLRequest; `postgresql` normalizes to `postgres`)
+- Default port auto-detection (bare `host:port` or CIDR): `25`/`587` → `smtp`, `143` → `imap`, `389` → `ldap`, `5432` → `postgres`, `22`/`2222` → SSH banner peek (falls back to `tls` on non-SSH response), all other ports → `tls`.
+- SNI override (allowed on all non-SSH schemes): `tls://192.0.2.10:8443@api.internal.example`
+- IPv6: `ssh://[2001:db8::1]:2222`, `quic://[2001:db8::1]:443`
 - Bare host/IP or CIDR: `192.0.2.0/28` (expanded across `--ports`, capped at `--max-targets`)
 - File or stdin: `-f targets.txt` or `-f -` (blank lines and `#` comments ignored)
 
@@ -32,22 +40,31 @@ pqcmap version
 | Flag | Default | Description |
 | :--- | :--- | :--- |
 | `--probe-pqc` | `false` | Run Pass-2 hybrid PQC probe and RFC 7685 middlebox disambiguation |
-| `--include-pem` | `false` | Include raw PEM certificate chains in NDJSON output |
+| `--include-pem` | `false` | Include raw PEM certificate chains in NDJSON output (mutually exclusive with `--redact`) |
 | `--rate` | `10` | Global probe rate limit in targets/sec (`0` disables pacing) |
 | `--concurrency` | `16` | Maximum concurrent scan workers |
 | `--per-host-concurrency` | `1` | Maximum concurrent probes per target host |
 | `--timeout` | `6s` | Maximum adaptive timeout per probe |
 | `--timeout-min` | `2s` | Minimum adaptive timeout per probe |
+| `--target-timeout` | `0` | Hard per-target wall-clock timeout across all passes (`0` = auto: `3× --timeout` with `--probe-pqc`, `2×` without) |
+| `--redact` | `false` | Deterministically pseudonymize identifying fields via keyed HMAC-SHA256 and strip PEM (mutually exclusive with `--include-pem`) |
+| `--redact-key` | `""` | Explicit HMAC-SHA256 redaction key (requires `--redact`; mutually exclusive with `--redact-key-file`) |
+| `--redact-key-file` | `""` | Regular file (`<= 4 KiB`, UTF-8) containing HMAC-SHA256 redaction key (requires `--redact`; mutually exclusive with `--redact-key`) |
+| `--reverse-order-probe` | `false` | Run reverse-order RFC 7685 verification on Pass-2 transport drops |
+| `--verify-cooldown` | `1s` | Cooldown before reverse-order RFC 7685 middlebox verification |
 | `--ports` | `"443,22"` | Comma-separated default ports for bare hosts/CIDRs |
 | `-f`, `--targets-file` | `""` | File containing targets (one per line, `'-'` for stdin) |
-| `--exclude` | *(none)* | Repeatable IP, CIDR, or host excluded before expansion |
+| `--exclude` | *(none)* | Repeatable IP, CIDR, or host excluded before expansion and at dial time |
 | `--max-targets` | `4096` | Maximum expanded target count before failing closed |
-| `--ca-bundle` | `""` | Custom PEM CA bundle for certificate chain verification |
+| `--ca-bundle` | *(none)* | Repeatable custom PEM CA bundle file or directory (`.pem`/`.crt`/`.cer`, `<= 16 MiB` / `256` files cumulative) for certificate chain verification; strictly replaces OS system roots unless `--system-roots` is set |
+| `--system-roots` | `false` | Merge OS system trust roots with `--ca-bundle` (default `false`: `--ca-bundle` strictly replaces system roots) |
 | `--scan-id` | *(auto)* | Explicit scan identifier (default: timestamp + random hex) |
 | `-o`, `--output` | `""` | Write scan output atomically to file instead of stdout (default NDJSON) |
 | `--format` | `"auto"` | Output format: `auto`, `table`, `json` (pretty-printed), or `ndjson`/`jsonl` (`auto` renders a readable table on interactive TTYs and NDJSON when piped or writing to `-o`) |
 | `--fail-on` | `"OFF"` | Exit `2` trigger (requires `--probe-pqc` for any value other than `OFF`): `OFF`, `NONE`, `BLOCKED_MIDDLEBOX`, `PARTIAL`, or `NON_CNSA2` (`NONE` fails if any endpoint grades `NONE`, `BLOCKED_MIDDLEBOX`, or `ERROR`) |
 | `--quiet` | `false` | Suppress summary diagnostics on stderr |
+
+**Environment variable (`pqcmap scan`):** `PQCMAP_REDACT_KEY` supplies the HMAC-SHA256 key when `--redact` is set and neither `--redact-key` nor `--redact-key-file` is passed (if none are set, a fresh 32-byte CSPRNG key is generated per run). Passing an empty `--redact-key=` or `--redact-key-file=` fails closed rather than falling back to `PQCMAP_REDACT_KEY`.
 
 ---
 
@@ -60,12 +77,14 @@ Global option: `--db <path>` (default: `pqcmap.duckdb`; use `:memory:` in epheme
 | `ingest-wire` | `<input\|-> [--replace]` | Validate and store `pqcmap.scan.v1` NDJSON snapshot |
 | `ingest-cbom` | `<input> [--import-id ID] [--replace]` | Ingest CycloneDX 1.6/1.7 CBOM (e.g., `cbomkit-theia`) |
 | `load-inventory` | `<input>` | Validate and replace YAML service inventory metadata (clears stale correlations/risks) |
-| `correlate` | `[--scan-id ID] [--crqc-horizon-year 2030]` | Run tiered wire-to-disk correlation and Mosca HNDL scoring |
+| `correlate` | `[--scan-id ID] [--crqc-horizon-year 2030] [--min-dormant-scans 2]` | Run tiered wire-to-disk correlation, EKU/CA-aware + multi-scan dormancy gating, and Mosca HNDL scoring |
 | `ast-scan` | `<repo> [--service NAME]` | Scan Python (`ast`) + Go/JS/TS/Java/C (`py-tree-sitter`) for weak crypto & call chains |
-| `diff` | `--base ID --new ID [-o PATH]` | Compare two scan snapshots for upgrades, regressions, cert rotations, and middlebox changes |
-| `export` | `[--scan-id ID] [--spec-version 1.7\|1.6] [--redact] [--redact-key KEY] [-o PATH]` | Emit schema-validated unified CycloneDX CBOM (`--redact-key` requires `--redact`) |
-| `report` | `[--scan-id ID] [--base-scan-id ID] [--format md\|html\|json] [--redact] [--redact-key KEY] [-o PATH]` | Render Markdown, standalone HTML dashboard, or JSON payload (`--redact-key` requires `--redact`) |
+| `diff` | `--base ID --new ID [--redact] [--redact-key KEY] [--redact-key-file FILE] [-o PATH]` | Compare two scan snapshots for upgrades, regressions, cert rotations, and middlebox changes |
+| `export` | `[--scan-id ID] [--spec-version 1.7\|1.6] [--redact] [--redact-key KEY] [--redact-key-file FILE] [-o PATH]` | Emit schema-validated unified CycloneDX CBOM |
+| `report` | `[--scan-id ID] [--base-scan-id ID] [--format md\|html\|json] [--redact] [--redact-key KEY] [--redact-key-file FILE] [-o PATH]` | Render Markdown, standalone dual-SHA-256-CSP HTML dashboard, or JSON payload |
 | `gate` | `[--scan-id ID] [--base-scan-id ID] --fail-on CRITICAL\|HIGH\|NON_CNSA2\|REGRESSION\|MIDDLEBOX\|SHADOW_CRYPTO` | Exit `2` when policy threshold is violated |
+
+**Redaction key rules (`diff`, `export`, `report`):** `--redact-key` and `--redact-key-file` require `--redact` and are mutually exclusive. When neither flag is passed with `--redact`, `pqcmap-cbom` reads `PQCMAP_REDACT_KEY` (or generates a fresh random 32-byte hex key if unset). Passing the same key to `pqcmap scan --redact` and `pqcmap-cbom` produces byte-for-bit matching HMAC-SHA256 tokens.
 
 ---
 

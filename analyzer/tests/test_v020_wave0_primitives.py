@@ -364,7 +364,8 @@ class TestDbSchemaMigrations:
         )
         con_old.execute(
             "INSERT INTO scans VALUES "
-            "('s1', '2026-01-01T00:00:00Z', '0.1.0', 'a.jsonl', '2026-01-01T00:00:00Z', '{}')"
+            "('s1', '2026-01-01T00:00:00Z', ?, 'a.jsonl', '2026-01-01T00:00:00Z', '{}')",
+            [pqcmap_cbom.__version__],
         )
         con_old.execute(
             "INSERT INTO wire_observations VALUES "
@@ -1105,7 +1106,8 @@ class TestRound1Wave0Gates:
             )
             con_old.execute(
                 "INSERT INTO scans VALUES "
-                "('s1', '2026-01-01T00:00:00Z', '0.1.0', 'a.jsonl', '2026-01-01T00:00:01Z', '{}')"
+                "('s1', '2026-01-01T00:00:00Z', ?, 'a.jsonl', '2026-01-01T00:00:01Z', '{}')",
+                [pqcmap_cbom.__version__],
             )
             con_old.execute(
                 "INSERT INTO wire_observations VALUES "
@@ -1620,3 +1622,1006 @@ class TestRound1Wave0Gates:
             red.text(payload)
             dt = time.perf_counter() - t0
             assert dt < 0.100, f"{label} 60 KiB too slow: {dt * 1000:.2f} ms"
+
+    def test_r4b_zone_and_port_range_parity(self) -> None:
+        """Verify R4B-01/R4B-02 bit-for-bit Go <-> Python parity and O(N) 60 KiB scaling."""
+        import hashlib
+        import time
+
+        red = Redactor("test-key-v020")
+
+        golden_vectors: list[tuple[str, str, str]] = [
+            (
+                "r4b01_zone_dash_v6",
+                "fe80::1%eth0-fe80::2",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082-2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r4b01_zone_under_v6",
+                "fe80::1%eth0_fe80::2",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082_2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r4b01_pct25_dash_pct25",
+                "fe80::1%25eth0-fe80::2%25eth1",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082-2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r4b01_zone_vlan_dash_v6",
+                "fe80::1%eth0.100-fe80::2%eth0.200",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082-2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r4b01_zone_dash_v4",
+                "fe80::1%eth0-10.20.30.40",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082-198.18.91.235",
+            ),
+            (
+                "r4b01_zone_under_v4",
+                "fe80::1%eth0_10.20.30.40",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082_198.18.91.235",
+            ),
+            (
+                "r4b01_zone_vlan_dash_v4",
+                "fe80::1%eth0.100-10.20.30.40",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082-198.18.91.235",
+            ),
+            (
+                "r4b01_zone_hyphen_dash_v6",
+                "fe80::1%br-lan-fe80::2%br-lan",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082-2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r4b01_zone_dash_v4_port",
+                "fe80::1%eth0-10.20.30.40:8080",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082-198.18.91.235:8080",
+            ),
+            (
+                "r4b01_zone_dash_v4_dash_v6",
+                "fe80::1%eth0-10.20.30.40-fe80::2",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082-198.18.91.235-"
+                "2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r4b01_zone_dash_8grp_v6",
+                "fe80::1%eth0-2001:4860:4860:1:2:3:4:8844",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082-2001:db8:7f7:3e38:55ec:fb37:9334:98fa",
+            ),
+            (
+                "r4b01_zone_under_dcolon",
+                "fe80::1%eth0_::1",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082_2001:db8:6c72:3506:43ee:43b3:cfaa:72b1",
+            ),
+            (
+                "r4b01_zone_under_bracket_v6",
+                "fe80::1%eth0_[fe80::2]",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082_[2001:db8:dc31:17b1:8190:854a:bd5f:325f]",
+            ),
+            (
+                "r4b01_zone_dot_fe80",
+                "fe80::1%eth0.fe80::2",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082.2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r4b01_zone_dot_2001",
+                "fe80::1%eth0.2001:4860::8888",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082.2001:db8:c7a1:9abd:4ebd:9c04:eb95:bafd",
+            ),
+            (
+                "r4b01_zone_dot_v4_no_leak",
+                "fe80::1%eth0.10.20.30.40",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082",
+            ),
+            (
+                "r4b01_zone_bracket_embed_v4",
+                "[fe80::1%eth0-10.20.30.40]",
+                "[2001:db8:6565:32d4:e733:8872:7ca9:7082-198.18.91.235]",
+            ),
+            (
+                "r4b01_zone_port_dash_v6",
+                "fe80::1%eth0.100:443-fe80::2%eth0.200:8443",
+                "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:443-"
+                "[2001:db8:dc31:17b1:8190:854a:bd5f:325f]:8443",
+            ),
+            (
+                "r4b01_pos_zone_vlan",
+                "fe80::1%eth0.100",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082",
+            ),
+            (
+                "r4b01_pos_zone_hyphen",
+                "fe80::1%br-lan",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082",
+            ),
+            (
+                "r4b01_pos_zone_hyphen_vlan",
+                "fe80::1%br-lan.100",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082",
+            ),
+            (
+                "r4b01_pos_zone_under",
+                "fe80::1%eth0_1",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082",
+            ),
+            (
+                "r4b01_pos_zone_pct25",
+                "fe80::1%25eth0",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082",
+            ),
+            (
+                "r4b02_bport_dash_8grp",
+                "[2001:4860:4860::8888]:443-2001:4860:4860:1:2:3:4:8844",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:443-"
+                "2001:db8:7f7:3e38:55ec:fb37:9334:98fa",
+            ),
+            (
+                "r4b02_uport_dash_8grp",
+                "2001:4860:4860:0:0:0:0:8888:443-2001:4860:4860:1:2:3:4:8844",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:443-"
+                "2001:db8:7f7:3e38:55ec:fb37:9334:98fa",
+            ),
+            (
+                "r4b02_uport_65535_dash_fe80",
+                "fe80::1:65535-fe80::2",
+                "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:65535-"
+                "2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r4b02_uport_65535_under_fe80",
+                "fe80::1:65535_fe80::2",
+                "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:65535_"
+                "2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r4b02_uport_8grp_dash_v4",
+                "2001:4860:4860:0:0:0:0:8888:443-10.20.30.40",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:443-198.18.91.235",
+            ),
+            (
+                "r4b02_bport_dash_v4",
+                "[2001:4860:4860::8888]:443-10.20.30.40",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:443-198.18.91.235",
+            ),
+            (
+                "r4b02_bport_under_bport",
+                "[2001:4860:4860::8888]:443_[2001:4860:4860::8844]:8443",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:443_"
+                "[2001:db8:bbdd:3b52:da21:8827:9f1b:40e1]:8443",
+            ),
+            (
+                "r4b02_bport_dash_bport",
+                "[2001:4860:4860::8888]:443-[2001:4860:4860::8844]:8443",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:443-"
+                "[2001:db8:bbdd:3b52:da21:8827:9f1b:40e1]:8443",
+            ),
+            (
+                "r4b02_bport_badport_dash_v4",
+                "[2001:4860:4860::8888]:dead-secretcorp-10.20.30.40",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-c310bf4043d7-198.18.91.235",
+            ),
+            (
+                "r4b02_bport_badport_dash_v6",
+                "[2001:4860:4860::8888]:dead-secretcorp-2001:4860:4860::8844",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-c310bf4043d7-"
+                "2001:db8:bbdd:3b52:da21:8827:9f1b:40e1",
+            ),
+            (
+                "r4b02_uport_badport_colon_v4",
+                "2001:4860:4860:0:0:0:0:8888:dead-secretcorp:10.20.30.40",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-c310bf4043d7:198.18.91.235",
+            ),
+            (
+                "r4b02_bport_colon_v6",
+                "[2001:4860:4860::8888]:2001:4860:4860:1:2:3:4:8844",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:2001:db8:7f7:3e38:55ec:fb37:9334:98fa",
+            ),
+            (
+                "r4b02_triple_chain",
+                "2001:4860:4860:0:0:0:0:8888:443-2001:4860:4860:0:0:0:0:8844:8443-10.20.30.40",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:443-"
+                "[2001:db8:bbdd:3b52:da21:8827:9f1b:40e1]:8443-198.18.91.235",
+            ),
+            (
+                "r4b02_invalid_5hex_dash_fe80",
+                "fe80::12345-fe80::2",
+                "fe80::12345-2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r4b02_pos_bport_bad",
+                "[2001:4860:4860::8888]:443-secretcorp",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-db18c524216a",
+            ),
+            (
+                "r4b02_pos_uport_bad_dash",
+                "2001:4860:4860::8888:dead-secretcorp",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-c310bf4043d7",
+            ),
+            (
+                "r4b02_pos_uport_bad_under",
+                "2001:4860:4860::8888:cafe_secret",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-276b9d0df1ee",
+            ),
+            (
+                "r4b02_pos_bport_bad_colon_err",
+                "[2001:4860:4860::8888]:badport:error",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-01d2cd76bba9:error",
+            ),
+        ]
+
+        for name, raw, expected in golden_vectors:
+            got = red.text(raw)
+            assert got == expected, f"{name}: got {got!r}, want {expected!r}"
+            assert red.text(got, scan_already_redacted=True) == got, f"{name}: 2-pass drift"
+
+        left_ips = [
+            "fe80::1%eth0",
+            "fe80::1%25eth0",
+            "fe80::1%eth0.100",
+            "fe80::1%br-lan",
+            "fe80::1%eth0_1",
+            "[2001:4860:4860::8888]:443",
+            "[fe80::1%eth0]:443",
+            "2001:4860:4860:0:0:0:0:8888:443",
+            "fe80::1:65535",
+            "2001:4860:4860::1:8888",
+        ]
+        seps = ("-", "_", "--", "__")
+        right_ips = [
+            "fe80::2",
+            "fe80::2%eth1",
+            "fe80::2%25eth1",
+            "2001:4860:4860:1:2:3:4:8844",
+            "2001:4860:4860::8844",
+            "[2001:4860:4860::8844]:8443",
+            "::1",
+            "10.20.30.40",
+            "10.20.30.40:8080",
+        ]
+        sensitive = ("fe80", "eth0", "eth1", "br-lan", "2001:4860", "8888", "8844", "10.20.30.40")
+        expected_digest = "935bea38d882fffa7b5ac5d41af3deec564116fd7184004ccd316bf16770204d"
+
+        hasher = hashlib.sha256()
+        for li in left_ips:
+            for sep in seps:
+                for ri in right_ips:
+                    raw = f"{li}{sep}{ri}"
+                    out = red.text(raw)
+                    for s in sensitive:
+                        if s in raw:
+                            assert s not in out, f"Leak '{s}' in {raw!r} -> {out!r}"
+                    assert red.text(out, scan_already_redacted=True) == out, (
+                        f"2-pass drift on {raw!r}"
+                    )
+                    hasher.update(f"{raw}\x00{out}\n".encode())
+        assert hasher.hexdigest() == expected_digest
+
+        red.text("warmup fe80::1:1-fe80::1:2")
+
+        for label, payload in (
+            ("v6_dash_60k_a", "fe80::1%eth0-" + "a" * 60000),
+            ("v6_dash_60k_a_colon", "[::1]:443-" + "a" * 60000),
+            ("v6_dash_repeat", "fe80::1%eth0-" * 4000),
+            ("v6_dash_repeat_bracket", "[::1]:443-" * 4000),
+            ("v6_dash_60k_a_trail", "fe80::1%eth0-" + "a" * 60000 + "::2"),
+            ("v6_dash_60k_bracket", "[::1]:443-[" + "a" * 60000),
+        ):
+            t0 = time.perf_counter()
+            out = red.text(payload)
+            dt = time.perf_counter() - t0
+            assert dt < 0.100, f"{label} 60 KiB too slow: {dt * 1000:.2f} ms"
+            if label == "v6_dash_repeat":
+                assert "fe80" not in out
+                assert "eth0" not in out
+            if label == "v6_dash_repeat_bracket":
+                assert "::1" not in out
+
+
+class TestRound6ColonAndPct25Parity:
+    def test_r5b_colon_and_pct25_parity(self) -> None:
+        import hashlib
+        import time
+
+        red = Redactor("test-key-v020")
+
+        # Part 1: Exact golden table
+        golden_vectors = [
+            (
+                "r5b01_zone_colon_v6",
+                "fe80::1%eth0:fe80::2",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082:2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r5b01_zone_colon_2001",
+                "fe80::1%eth0:2001:4860:4860::8888",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082:2001:db8:e412:66cc:d45a:695:421:75de",
+            ),
+            (
+                "r5b01_brlan_colon_brlan",
+                "fe80::1%br-lan:fe80::2%br-lan",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082:2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r5b01_eth0dst_colon_v6",
+                "fe80::1%eth0-dst:fe80::2",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082:2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r5b01_v4mapped_colon_v6",
+                "::ffff:10.20.30.40:fe80::2",
+                "2001:db8:2b38:bb6f:ec8a:7fa9:1e7e:cfc4:2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r5b01_uport65535_colon_v6",
+                "fe80::1:65535:fe80::2",
+                "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:65535:2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r5b01_zone_port_timeout",
+                "fe80::1%eth0:443:timeout",
+                "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:443:timeout",
+            ),
+            (
+                "r5b01_zone_port_eof",
+                "fe80::1%eth0:443:eof",
+                "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:443:eof",
+            ),
+            (
+                "r5b01_v4mapped_port_timeout",
+                "::ffff:10.20.30.40:443:timeout",
+                "[2001:db8:2b38:bb6f:ec8a:7fa9:1e7e:cfc4]:443:timeout",
+            ),
+            (
+                "r5b01_uport65535_timeout",
+                "fe80::1:65535:timeout",
+                "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:65535:timeout",
+            ),
+            (
+                "r5b01_zone_badport_timeout",
+                "fe80::1%eth0:badport:timeout",
+                "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:redacted-01d2cd76bba9:timeout",
+            ),
+            (
+                "r5b01_zone_vlan_colon_8grp",
+                "fe80::1%eth0.100:2001:4860:4860:1:2:3:4:8844",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082:2001:db8:7f7:3e38:55ec:fb37:9334:98fa",
+            ),
+            (
+                "r5b01_zone_vlan_port_colon_8grp",
+                "fe80::1%eth0.100:443:2001:4860:4860:1:2:3:4:8844",
+                "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:443:2001:db8:7f7:3e38:55ec:fb37:9334:98fa",
+            ),
+            (
+                "r5b01_zone_port_colon_8grp_port",
+                "fe80::1%eth0:443:2001:4860:4860:1:2:3:4:8844:8443",
+                "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:443:[2001:db8:7f7:3e38:55ec:fb37:9334:98fa]:8443",
+            ),
+            (
+                "r5b01_bport_colon_8grp_port",
+                "[2001:4860:4860::8888]:443:2001:4860:4860:1:2:3:4:8844:8443",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:443:[2001:db8:7f7:3e38:55ec:fb37:9334:98fa]:8443",
+            ),
+            (
+                "r5b01_bport_colon_8grp",
+                "[2001:4860:4860::8888]:443:2001:4860:4860:1:2:3:4:8844",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:443:2001:db8:7f7:3e38:55ec:fb37:9334:98fa",
+            ),
+            (
+                "r5b01_bport_colon_6grp_v4",
+                "[2001:4860:4860::8888]:443:2001:4860:4860:1:2:3:10.20.30.40",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:443:2001:db8:b44c:1555:7bd9:8b6d:abe3:7304",
+            ),
+            (
+                "r5b01_bport_colon_7grp_comp",
+                "[2001:4860:4860::8888]:443:fe80::1:2:3:4:5:6",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:443:2001:db8:d201:f983:d186:bca5:467b:ac0c",
+            ),
+            (
+                "r5b01_bport_colon_v6_unchanged",
+                "[2001:4860:4860::8888]:2001:4860:4860:1:2:3:4:8844",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:2001:db8:7f7:3e38:55ec:fb37:9334:98fa",
+            ),
+            (
+                "r5b01_neg_alnum_port_colon_443",
+                "fe80::1:8888g:443",
+                "fe80::1:8888g:443",
+            ),
+            (
+                "r5b01_neg_9grp_deadbeef",
+                "dead:beef:1:2:3:4:5:6:0::",
+                "dead:beef:1:2:3:4:5:6:0::",
+            ),
+            (
+                "r5b01_neg_10grp",
+                "1:2:3:4:5:6:7:8:9:10",
+                "1:2:3:4:5:6:7:8:9:10",
+            ),
+            (
+                "r5b02_bare_pct25",
+                "fe80::1%25",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082",
+            ),
+            (
+                "r5b02_bracket_pct25_port",
+                "[fe80::1%25]:443",
+                "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:443",
+            ),
+            (
+                "r5b02_2001_pct25",
+                "2001:4860:4860::8888%25",
+                "2001:db8:e412:66cc:d45a:695:421:75de",
+            ),
+            (
+                "r5b02_2001_pct25_port",
+                "2001:4860:4860::8888%25:443",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:443",
+            ),
+            (
+                "r5b02_pct25_pct_eth0",
+                "fe80::1%25%eth0",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082",
+            ),
+            (
+                "r5b02_bracket_pct25_pct_eth0_port",
+                "[fe80::1%25%eth0]:443",
+                "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:443",
+            ),
+            (
+                "r5b02_pct25_dash_v6",
+                "fe80::1%25-fe80::2",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082-2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r5b02_pct25_dash_v4",
+                "fe80::1%25-10.20.30.40",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082-198.18.91.235",
+            ),
+            (
+                "r5b02_pct25_under_bracket",
+                "fe80::1%25_[fe80::2]",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082_[2001:db8:dc31:17b1:8190:854a:bd5f:325f]",
+            ),
+            (
+                "r5b02_pct25_colon_v6",
+                "fe80::1%25:fe80::2",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082:2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r5b02_pct25_port_timeout",
+                "fe80::1%25:443:timeout",
+                "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:443:timeout",
+            ),
+            (
+                "r5b02_pct2525",
+                "fe80::1%2525",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082",
+            ),
+            (
+                "r5b02_pct25eth0",
+                "fe80::1%25eth0",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082",
+            ),
+            (
+                "r5b02_pct_eth0_pct20",
+                "fe80::1%eth0%201",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082",
+            ),
+            (
+                "r5b02_dbl_pct_eth0",
+                "fe80::1%%eth0",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082",
+            ),
+            (
+                "r5b02_uri_pct25",
+                "https://[fe80::1%25]:443/secret",
+                "https://[2001:db8:6565:32d4:e733:8872:7ca9:7082]:443/redacted/9920693ec054",
+            ),
+            (
+                "r5b02_uri_pct25_pct_eth0",
+                "https://[fe80::1%25%eth0]:443/secret",
+                "https://[2001:db8:6565:32d4:e733:8872:7ca9:7082]:443/redacted/9920693ec054",
+            ),
+            (
+                "r5b03_bport_bad_dot_digit",
+                "[2001:4860:4860::8888]:443-secretcorp.1",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-db18c524216a.1",
+            ),
+            (
+                "r5b03_bport_ver_tail",
+                "[2001:4860:4860::8888]:443.1",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:443.1",
+            ),
+            (
+                "r5b03_bport_v4_zero",
+                "[2001:4860:4860::8888]:0.20.30.40",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:198.19.8.86",
+            ),
+        ]
+
+        for name, raw, expected in golden_vectors:
+            got = red.text(raw)
+            assert got == expected, f"{name}: got {got!r}, want {expected!r}"
+            assert red.text(got, scan_already_redacted=True) == got, (
+                f"{name}: 2-pass drift"
+            )
+
+        # Part 2: Direct ipv6("%25") correlation & scan_already_redacted=True
+        base_v6 = red.ipv6("fe80::1")
+        pct25_inputs = [
+            "fe80::1%25",
+            "[fe80::1%25]",
+            "fe80::1%2525",
+            "fe80::1%25eth0",
+            "fe80::1%25%eth0",
+            "fe80::1%%eth0",
+            "fe80::1%eth0%201",
+        ]
+        for s in pct25_inputs:
+            assert red.ipv6(s) == base_v6, f"ipv6({s!r}) != base"
+            assert red.ip(s) == base_v6, f"ip({s!r}) != base"
+
+        scan_input = "2001:db8::1%25"
+        expected_scan = "2001:db8:4a46:6c3:472a:d627:3bae:2b2d"
+        pass1 = red.text(scan_input, scan_already_redacted=True)
+        assert pass1 == expected_scan, f"pass1 mismatch: {pass1!r}"
+        pass2 = red.text(pass1, scan_already_redacted=True)
+        assert pass2 == pass1, "2-pass drift on scan_already_redacted"
+        assert red.ip_for_scan(scan_input, scan_already_redacted=True) == expected_scan
+
+        # Part 3: Shared 180-case colon-delimited Cartesian parity corpus
+        left_ips = [
+            "fe80::1%eth0",
+            "fe80::1%25",
+            "fe80::1%25eth0",
+            "fe80::1%25%eth0",
+            "fe80::1%br-lan",
+            "fe80::1%eth0-dst",
+            "fe80::1%eth0.100",
+            "fe80::1%cafe",
+            "::ffff:10.20.30.40",
+            "fe80::1:65535",
+            "fe80::1%eth0:443",
+            "fe80::1%25:443",
+            "::ffff:10.20.30.40:443",
+            "[2001:4860:4860::8888]:443",
+            "[fe80::1%25]:443",
+        ]
+        right_items = [
+            "fe80::2",
+            "fe80::2%br-lan",
+            "fe80::2%25",
+            "fe80::2%25%eth1",
+            "2001:4860:4860::8888",
+            "2001:4860:4860:1:2:3:4:8844",
+            "2001:4860:4860:1:2:3:4:8844:8443",
+            "[2001:4860:4860::8844]:8443",
+            "::ffff:192.168.1.1",
+            "10.20.30.40",
+            "timeout",
+            "eof",
+        ]
+        sensitive = (
+            "fe80",
+            "eth0",
+            "eth1",
+            "br-lan",
+            "dst",
+            "2001:4860",
+            "8888",
+            "8844",
+            "10.20.30.40",
+            "192.168.1.1",
+            "%25",
+            "ffff",
+        )
+        expected_digest = "3a090f0a865891cc27e846a41c92a657a33178c9e30bb49afa1ccca414200e8d"
+
+        hasher = hashlib.sha256()
+        for li in left_ips:
+            for ri in right_items:
+                raw = f"{li}:{ri}"
+                out = red.text(raw)
+                for s in sensitive:
+                    if s in raw:
+                        assert s not in out, f"Leak '{s}' in {raw!r} -> {out!r}"
+                assert red.text(out, scan_already_redacted=True) == out, (
+                    f"2-pass drift on {raw!r}"
+                )
+                hasher.update(f"{raw}\x00{out}\n".encode())
+        assert hasher.hexdigest() == expected_digest
+
+        # Part 4: 60 KiB O(N) scaling guards
+        red.text("warmup fe80::1:1-fe80::1:2")
+
+        payloads = [
+            ("pct_60k", "fe80::1" + "%" * 60000, ("fe80",)),
+            (
+                "zone_pct_60k",
+                "fe80::1%eth0" + "%" * 60000,
+                ("fe80", "eth0"),
+            ),
+            (
+                "colon_zone_pairs",
+                "fe80::1%eth0:" * 4000,
+                ("fe80", "eth0"),
+            ),
+            (
+                "colon_pct25_pairs",
+                "fe80::1%25:" * 4500,
+                ("fe80", "%25"),
+            ),
+            (
+                "colon_bport_8grp",
+                "[2001:4860:4860::8888]:443:" * 2200,
+                ("2001:4860", "8888"),
+            ),
+            (
+                "colon_65535_pairs",
+                "fe80::1:65535:" * 4000,
+                ("fe80",),
+            ),
+            (
+                "colon_9grp_overlong",
+                "443:2001:4860:4860:1:2:3:4:8844:" * 1800,
+                (),
+            ),
+        ]
+
+        for label, payload, sensitive_check in payloads:
+            t0 = time.perf_counter()
+            out = red.text(payload)
+            dt = time.perf_counter() - t0
+            assert dt < 0.100, f"{label} 60 KiB too slow: {dt * 1000:.2f} ms"
+            for s in sensitive_check:
+                assert s not in out, f"Leak '{s}' in {label}"
+
+
+class TestRound6BParity:
+    """Round 6B: zone, percent, bracket, and overlong IPv6 parity gates."""
+
+    def test_r6b_parity(self) -> None:
+        import hashlib
+        import time
+
+        red = Redactor("test-key-v020")
+
+        # Part 1: Exact golden table (41 vectors)
+        golden_vectors: list[tuple[str, str, str]] = [
+            (
+                "r6b01_zone_under_1_comp7",
+                "fe80::1%eth0_1:fe80::1:2:3:4:5:6",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082"
+                ":2001:db8:d201:f983:d186:bca5:467b:ac0c",
+            ),
+            (
+                "r6b01_zone_br1_8grp_port",
+                "fe80::1%br-1:2a00:1450:4001:1:2:3:4:200e:8443",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082"
+                ":[2001:db8:81a1:eba0:77de:18ff:8c86:e624]:8443",
+            ),
+            (
+                "r6b01_zone_under_1_6grp_v4",
+                "fe80::1%eth0_1:2a00:1450:4001:1:2:3:10.20.30.40",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082"
+                ":2001:db8:1e77:c64e:78be:2374:4e54:ec8a",
+            ),
+            (
+                "r6b01_zone_under_1_8grp",
+                "fe80::1%eth0_1:2a00:1450:4001:1:2:3:4:8844",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082"
+                ":2001:db8:8801:bb79:fdea:dd9e:eef8:9229",
+            ),
+            (
+                "r6b01_zone_under_1_port_comp6",
+                "fe80::1%eth0_1:443:fe80::1:2:3:4:5",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082"
+                ":2001:db8:8bf4:ead8:8f0:cc1:c984:b489",
+            ),
+            (
+                "r6b01_zone_dot_emptyport_overlong",
+                "fe80::1%eth0.100::1:2:3:4:5:6:7",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082::1:2:3:4:5:6:7",
+            ),
+            (
+                "r6b01_zone_pct_1_comp7",
+                "fe80::1%eth0%1:fe80::1:2:3:4:5:6",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082"
+                ":2001:db8:d201:f983:d186:bca5:467b:ac0c",
+            ),
+            (
+                "r6b01_bport_node1_comp7",
+                "[2001:4860:4860::8888]:node-1:fe80::1:2:3:4:5:6",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-bc2cf00c0a8a"
+                ":2001:db8:d201:f983:d186:bca5:467b:ac0c",
+            ),
+            (
+                "r6b01_bport_node1_8grp_port",
+                "[2001:4860:4860::8888]:node-1:2a00:1450:4001:1:2:3:4:200e:8443",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-bc2cf00c0a8a"
+                ":[2001:db8:81a1:eba0:77de:18ff:8c86:e624]:8443",
+            ),
+            (
+                "r6b01_bport_node1_8grp",
+                "[2001:4860:4860::8888]:node-1:2a00:1450:4001:1:2:3:4:8844",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-bc2cf00c0a8a"
+                ":2001:db8:8801:bb79:fdea:dd9e:eef8:9229",
+            ),
+            (
+                "r6b01_bport_443_1_comp7",
+                "[2001:4860:4860::8888]:443-1:fe80::1:2:3:4:5:6",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-c1471582ff3b"
+                ":2001:db8:d201:f983:d186:bca5:467b:ac0c",
+            ),
+            (
+                "r6b01_bport_443_1_8grp_port",
+                "[2001:4860:4860::8888]:443-1:2a00:1450:4001:1:2:3:4:200e:8443",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-c1471582ff3b"
+                ":[2001:db8:81a1:eba0:77de:18ff:8c86:e624]:8443",
+            ),
+            (
+                "r6b01_preserve_zone_dash_8grp",
+                "fe80::1%eth0-2001:4860:4860:1:2:3:4:8844",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082"
+                "-2001:db8:7f7:3e38:55ec:fb37:9334:98fa",
+            ),
+            (
+                "r6b02_bracket_tcolon_hex",
+                "[2001:4860:4860::8888]:::abcd:ef01:2345:6789",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]"
+                ":2001:db8:93c9:9c11:58ed:ad6a:c7c4:2a6f",
+            ),
+            (
+                "r6b02_bracket_tcolon_v4map",
+                "[2001:4860:4860::8888]:::ffff:10.20.30.40",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]"
+                ":2001:db8:2b38:bb6f:ec8a:7fa9:1e7e:cfc4",
+            ),
+            (
+                "r6b02_bracket_tcolon_loopback",
+                "[2001:4860:4860::8888]:::1",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]"
+                ":2001:db8:6c72:3506:43ee:43b3:cfaa:72b1",
+            ),
+            (
+                "r6b02_zone_under_tcolon_hex",
+                "fe80::1%eth0_:::abcd:ef01:2345:6789",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082"
+                ":2001:db8:93c9:9c11:58ed:ad6a:c7c4:2a6f",
+            ),
+            (
+                "r6b02_neg_pos0_tcolon_v4",
+                ":::10.20.30.40",
+                "2001:db8:c0eb:33f7:2fbc:f2c7:defd:b810:198.18.91.235",
+            ),
+            (
+                "r6b02_neg_fe80_qcolon_v4",
+                "fe80::::10.20.30.40",
+                "fe80::::198.18.91.235",
+            ),
+            (
+                "r6b02_neg_bracket_qcolon_1",
+                "[2001:4860:4860::8888]::::1",
+                "[2001:db8:e412:66cc:d45a:695:421:75de]::::1",
+            ),
+            (
+                "r6b03_zone_port_dot1",
+                "fe80::1%eth0:443.1",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082:443.1",
+            ),
+            (
+                "r6b03_zone_badport_dot1",
+                "fe80::1%eth0:443-secretcorp.1",
+                "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:redacted-db18c524216a.1",
+            ),
+            (
+                "r6b03_pct25_port_dot1",
+                "fe80::1%25:443.1",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082:443.1",
+            ),
+            (
+                "r6b03_v4map_port_dot1",
+                "::ffff:10.20.30.40:443.1",
+                "2001:db8:2b38:bb6f:ec8a:7fa9:1e7e:cfc4:443.1",
+            ),
+            (
+                "r6b03_v4map_badport_dot1",
+                "::ffff:10.20.30.40:443-secretcorp.1",
+                "[2001:db8:2b38:bb6f:ec8a:7fa9:1e7e:cfc4]:redacted-db18c524216a.1",
+            ),
+            (
+                "r6b03_neg_bare_port_dot1",
+                "2001:4860:4860::8888:12345.1",
+                "2001:4860:4860::8888:12345.1",
+            ),
+            (
+                "r6b03_neg_bare_3grp_dot1",
+                "fe80::1:2:123.1",
+                "fe80::1:2:123.1",
+            ),
+            (
+                "r6b03_neg_v4map_5octet",
+                "::ffff:10.20.30.40.50",
+                "::ffff:10.20.30.40.50",
+            ),
+            (
+                "r6b04_zone_pct_8grp",
+                "fe80::1%eth0%2001:4860:4860:1:2:3:4:8844",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082"
+                "%2001:db8:7f7:3e38:55ec:fb37:9334:98fa",
+            ),
+            (
+                "r6b04_pct25_pct_8grp",
+                "fe80::1%25%2001:4860:4860:1:2:3:4:8844",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082"
+                "%2001:db8:7f7:3e38:55ec:fb37:9334:98fa",
+            ),
+            (
+                "r6b04_pct25_pct_fe80",
+                "fe80::1%25%fe80::2",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082"
+                "%2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r6b04_zone_pct_fe80",
+                "fe80::1%eth0%fe80::2",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082"
+                "%2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r6b04_bare_pct_8grp",
+                "fe80::1%2001:4860:4860:1:2:3:4:8844",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082"
+                "%2001:db8:7f7:3e38:55ec:fb37:9334:98fa",
+            ),
+            (
+                "r6b04_bare_pct_fe80",
+                "fe80::1%fe80::2",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082"
+                "%2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r6b04_dblpct_fe80",
+                "fe80::1%%fe80::2",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082"
+                "%%2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r6b04_zone_dblpct_8grp",
+                "fe80::1%eth0%%2001:4860:4860:1:2:3:4:8844",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082"
+                "%%2001:db8:7f7:3e38:55ec:fb37:9334:98fa",
+            ),
+            (
+                "r6b04_preserve_pct25_pct_eth0",
+                "fe80::1%25%eth0",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082",
+            ),
+            (
+                "r6b04_preserve_dblpct_eth0",
+                "fe80::1%%eth0",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082",
+            ),
+            (
+                "r6b04_preserve_eth0_pct201",
+                "fe80::1%eth0%201",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082",
+            ),
+            (
+                "r6b04_preserve_cafe_colon_fe80",
+                "fe80::1%cafe:fe80::2",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082"
+                ":2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+            (
+                "r6b04_preserve_pct25_colon_fe80",
+                "fe80::1%25:fe80::2",
+                "2001:db8:6565:32d4:e733:8872:7ca9:7082"
+                ":2001:db8:dc31:17b1:8190:854a:bd5f:325f",
+            ),
+        ]
+
+        for label, raw, expected in golden_vectors:
+            out = red.text(raw)
+            assert out == expected, f"{label}: {raw!r} -> {out!r} != {expected!r}"
+            pass2 = red.text(out, scan_already_redacted=True)
+            assert pass2 == expected, f"{label} 2-pass drift: {out!r} -> {pass2!r}"
+
+        # Part 2: Explicit IPv6 correlation assertions for R6B-02
+        assert red.ipv6("::ffff:10.20.30.40") in red.text(
+            "[2001:4860:4860::8888]:::ffff:10.20.30.40"
+        )
+        assert red.ipv6("::1") in red.text("[2001:4860:4860::8888]:::1")
+        assert red.ipv6("::abcd:ef01:2345:6789") in red.text(
+            "[2001:4860:4860::8888]:::abcd:ef01:2345:6789"
+        )
+        assert red.ipv6("::abcd:ef01:2345:6789") in red.text(
+            "fe80::1%eth0_:::abcd:ef01:2345:6789"
+        )
+
+        # Part 3: Shared 126-case Cartesian parity corpus
+        left_ips = [
+            "fe80::1%eth0_1",
+            "fe80::1%br-1",
+            "fe80::1%eth0",
+            "fe80::1%25",
+            "::ffff:10.20.30.40",
+            "[2001:4860:4860::8888]:node-1",
+            "[2001:4860:4860::8888]",
+        ]
+        seps = [":", "%", "%%"]
+        right_ips = [
+            "fe80::2",
+            "fe80::1:2:3:4:5:6",
+            "2a00:1450:4001:1:2:3:4:200e:8443",
+            "2a00:1450:4001:1:2:3:10.20.30.40",
+            "2a00:1450:4001:1:2:3:4:8844",
+            "443:fe80::1:2:3:4:5",
+        ]
+        sensitive = (
+            "fe80",
+            "eth0",
+            "br-1",
+            "2a00",
+            "1450",
+            "4001",
+            "200e",
+            "10.20.30.40",
+            "8844",
+            "node-1",
+            "%25",
+            "ffff",
+        )
+        expected_digest = "a74a95bdb6565942d11df97b46b05927c7dcbebf56ebe2c41fb40a0191aea144"
+
+        hasher = hashlib.sha256()
+        for li in left_ips:
+            for sep in seps:
+                for ri in right_ips:
+                    raw = f"{li}{sep}{ri}"
+                    out = red.text(raw)
+                    for s in sensitive:
+                        if s in raw:
+                            assert s not in out, f"Leak '{s}' in {raw!r} -> {out!r}"
+                    assert red.text(out, scan_already_redacted=True) == out, (
+                        f"2-pass drift on {raw!r}"
+                    )
+                    hasher.update(f"{raw}\x00{out}\n".encode())
+        assert hasher.hexdigest() == expected_digest
+
+        # Part 4: 60 KiB O(N) scaling guards (< 0.100s each after warmup)
+        red.text("warmup fe80::1:1-fe80::1:2")
+
+        payloads = [
+            (
+                "r6b01_zone_overlong_60k",
+                "fe80::1%eth0_1:2a00:1450:4001:1:2:3:4:200e:8443 " * 1300,
+                ("fe80", "eth0", "2a00", "200e"),
+            ),
+            (
+                "r6b02_bracket_tcolon_60k",
+                "[2001:4860:4860::8888]:::abcd:ef01:2345:6789 " * 1350,
+                ("2001:4860", "8888", "abcd", "ef01"),
+            ),
+            (
+                "r6b03_zone_dot1_60k",
+                "fe80::1%eth0:443-secretcorp-" + ("a" * 60000) + ".1",
+                ("fe80", "eth0", "secretcorp"),
+            ),
+            (
+                "r6b04_pct25_pct_8grp_60k",
+                "fe80::1%25%2001:4860:4860:1:2:3:4:8844 " * 1550,
+                ("fe80", "%25", "2001:4860", "8844"),
+            ),
+            (
+                "r6b04_pct_filler_60k",
+                "fe80::1%25%" + ("a" * 60000) + "%fe80::2",
+                ("fe80", "%25"),
+            ),
+        ]
+
+        for label, payload, sensitive_check in payloads:
+            t0 = time.perf_counter()
+            out = red.text(payload)
+            dt = time.perf_counter() - t0
+            assert dt < 0.100, f"{label} 60 KiB too slow: {dt * 1000:.2f} ms"
+            for s in sensitive_check:
+                assert s not in out, f"Leak '{s}' in {label}"

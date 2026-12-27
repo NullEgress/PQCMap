@@ -1108,3 +1108,479 @@ func TestRound3GoPythonParityAndScaling(t *testing.T) {
 		}
 	}
 }
+
+func TestRound5ZoneAndPortRangeParity(t *testing.T) {
+	r, err := New(testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Exact golden table asserting r.Text(tc.in) == tc.want AND r.redactText(tc.want, true) == tc.want.
+	goldenVectors := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"r4b01_zone_dash_v6", "fe80::1%eth0-fe80::2", "2001:db8:6565:32d4:e733:8872:7ca9:7082-2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r4b01_zone_under_v6", "fe80::1%eth0_fe80::2", "2001:db8:6565:32d4:e733:8872:7ca9:7082_2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r4b01_pct25_dash_pct25", "fe80::1%25eth0-fe80::2%25eth1", "2001:db8:6565:32d4:e733:8872:7ca9:7082-2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r4b01_zone_vlan_dash_v6", "fe80::1%eth0.100-fe80::2%eth0.200", "2001:db8:6565:32d4:e733:8872:7ca9:7082-2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r4b01_zone_dash_v4", "fe80::1%eth0-10.20.30.40", "2001:db8:6565:32d4:e733:8872:7ca9:7082-198.18.91.235"},
+		{"r4b01_zone_under_v4", "fe80::1%eth0_10.20.30.40", "2001:db8:6565:32d4:e733:8872:7ca9:7082_198.18.91.235"},
+		{"r4b01_zone_vlan_dash_v4", "fe80::1%eth0.100-10.20.30.40", "2001:db8:6565:32d4:e733:8872:7ca9:7082-198.18.91.235"},
+		{"r4b01_zone_hyphen_dash_v6", "fe80::1%br-lan-fe80::2%br-lan", "2001:db8:6565:32d4:e733:8872:7ca9:7082-2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r4b01_zone_dash_v4_port", "fe80::1%eth0-10.20.30.40:8080", "2001:db8:6565:32d4:e733:8872:7ca9:7082-198.18.91.235:8080"},
+		{"r4b01_zone_dash_v4_dash_v6", "fe80::1%eth0-10.20.30.40-fe80::2", "2001:db8:6565:32d4:e733:8872:7ca9:7082-198.18.91.235-2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r4b01_zone_dash_8grp_v6", "fe80::1%eth0-2001:4860:4860:1:2:3:4:8844", "2001:db8:6565:32d4:e733:8872:7ca9:7082-2001:db8:7f7:3e38:55ec:fb37:9334:98fa"},
+		{"r4b01_zone_under_dcolon", "fe80::1%eth0_::1", "2001:db8:6565:32d4:e733:8872:7ca9:7082_2001:db8:6c72:3506:43ee:43b3:cfaa:72b1"},
+		{"r4b01_zone_under_bracket_v6", "fe80::1%eth0_[fe80::2]", "2001:db8:6565:32d4:e733:8872:7ca9:7082_[2001:db8:dc31:17b1:8190:854a:bd5f:325f]"},
+		{"r4b01_zone_dot_fe80", "fe80::1%eth0.fe80::2", "2001:db8:6565:32d4:e733:8872:7ca9:7082.2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r4b01_zone_dot_2001", "fe80::1%eth0.2001:4860::8888", "2001:db8:6565:32d4:e733:8872:7ca9:7082.2001:db8:c7a1:9abd:4ebd:9c04:eb95:bafd"},
+		{"r4b01_zone_dot_v4_no_leak", "fe80::1%eth0.10.20.30.40", "2001:db8:6565:32d4:e733:8872:7ca9:7082"},
+		{"r4b01_zone_bracket_embed_v4", "[fe80::1%eth0-10.20.30.40]", "[2001:db8:6565:32d4:e733:8872:7ca9:7082-198.18.91.235]"},
+		{"r4b01_zone_port_dash_v6", "fe80::1%eth0.100:443-fe80::2%eth0.200:8443", "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:443-[2001:db8:dc31:17b1:8190:854a:bd5f:325f]:8443"},
+		{"r4b01_pos_zone_vlan", "fe80::1%eth0.100", "2001:db8:6565:32d4:e733:8872:7ca9:7082"},
+		{"r4b01_pos_zone_hyphen", "fe80::1%br-lan", "2001:db8:6565:32d4:e733:8872:7ca9:7082"},
+		{"r4b01_pos_zone_hyphen_vlan", "fe80::1%br-lan.100", "2001:db8:6565:32d4:e733:8872:7ca9:7082"},
+		{"r4b01_pos_zone_under", "fe80::1%eth0_1", "2001:db8:6565:32d4:e733:8872:7ca9:7082"},
+		{"r4b01_pos_zone_pct25", "fe80::1%25eth0", "2001:db8:6565:32d4:e733:8872:7ca9:7082"},
+		{"r4b02_bport_dash_8grp", "[2001:4860:4860::8888]:443-2001:4860:4860:1:2:3:4:8844", "[2001:db8:e412:66cc:d45a:695:421:75de]:443-2001:db8:7f7:3e38:55ec:fb37:9334:98fa"},
+		{"r4b02_uport_dash_8grp", "2001:4860:4860:0:0:0:0:8888:443-2001:4860:4860:1:2:3:4:8844", "[2001:db8:e412:66cc:d45a:695:421:75de]:443-2001:db8:7f7:3e38:55ec:fb37:9334:98fa"},
+		{"r4b02_uport_65535_dash_fe80", "fe80::1:65535-fe80::2", "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:65535-2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r4b02_uport_65535_under_fe80", "fe80::1:65535_fe80::2", "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:65535_2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r4b02_uport_8grp_dash_v4", "2001:4860:4860:0:0:0:0:8888:443-10.20.30.40", "[2001:db8:e412:66cc:d45a:695:421:75de]:443-198.18.91.235"},
+		{"r4b02_bport_dash_v4", "[2001:4860:4860::8888]:443-10.20.30.40", "[2001:db8:e412:66cc:d45a:695:421:75de]:443-198.18.91.235"},
+		{"r4b02_bport_under_bport", "[2001:4860:4860::8888]:443_[2001:4860:4860::8844]:8443", "[2001:db8:e412:66cc:d45a:695:421:75de]:443_[2001:db8:bbdd:3b52:da21:8827:9f1b:40e1]:8443"},
+		{"r4b02_bport_dash_bport", "[2001:4860:4860::8888]:443-[2001:4860:4860::8844]:8443", "[2001:db8:e412:66cc:d45a:695:421:75de]:443-[2001:db8:bbdd:3b52:da21:8827:9f1b:40e1]:8443"},
+		{"r4b02_bport_badport_dash_v4", "[2001:4860:4860::8888]:dead-secretcorp-10.20.30.40", "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-c310bf4043d7-198.18.91.235"},
+		{"r4b02_bport_badport_dash_v6", "[2001:4860:4860::8888]:dead-secretcorp-2001:4860:4860::8844", "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-c310bf4043d7-2001:db8:bbdd:3b52:da21:8827:9f1b:40e1"},
+		{"r4b02_uport_badport_colon_v4", "2001:4860:4860:0:0:0:0:8888:dead-secretcorp:10.20.30.40", "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-c310bf4043d7:198.18.91.235"},
+		{"r4b02_bport_colon_v6", "[2001:4860:4860::8888]:2001:4860:4860:1:2:3:4:8844", "[2001:db8:e412:66cc:d45a:695:421:75de]:2001:db8:7f7:3e38:55ec:fb37:9334:98fa"},
+		{"r4b02_triple_chain", "2001:4860:4860:0:0:0:0:8888:443-2001:4860:4860:0:0:0:0:8844:8443-10.20.30.40", "[2001:db8:e412:66cc:d45a:695:421:75de]:443-[2001:db8:bbdd:3b52:da21:8827:9f1b:40e1]:8443-198.18.91.235"},
+		{"r4b02_invalid_5hex_dash_fe80", "fe80::12345-fe80::2", "fe80::12345-2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r4b02_pos_bport_bad", "[2001:4860:4860::8888]:443-secretcorp", "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-db18c524216a"},
+		{"r4b02_pos_uport_bad_dash", "2001:4860:4860::8888:dead-secretcorp", "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-c310bf4043d7"},
+		{"r4b02_pos_uport_bad_under", "2001:4860:4860::8888:cafe_secret", "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-276b9d0df1ee"},
+		{"r4b02_pos_bport_bad_colon_err", "[2001:4860:4860::8888]:badport:error", "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-01d2cd76bba9:error"},
+	}
+
+	for _, tc := range goldenVectors {
+		got := r.Text(tc.in)
+		if got != tc.want {
+			t.Errorf("%s: Text(%q)\n  got:  %q\n  want: %q", tc.name, tc.in, got, tc.want)
+		}
+		pass2 := r.redactText(tc.want, true)
+		if pass2 != tc.want {
+			t.Errorf("%s: alreadyRedacted drift:\n  pass1: %q\n  pass2: %q", tc.name, tc.want, pass2)
+		}
+	}
+
+	// 2. Combinatorial Cartesian product: leftIPs x seps x rightIPs = 360 cases.
+	leftIPs := []string{
+		"fe80::1%eth0", "fe80::1%25eth0", "fe80::1%eth0.100", "fe80::1%br-lan", "fe80::1%eth0_1",
+		"[2001:4860:4860::8888]:443", "[fe80::1%eth0]:443", "2001:4860:4860:0:0:0:0:8888:443", "fe80::1:65535", "2001:4860:4860::1:8888",
+	}
+	seps := []string{"-", "_", "--", "__"}
+	rightIPs := []string{
+		"fe80::2", "fe80::2%eth1", "fe80::2%25eth1", "2001:4860:4860:1:2:3:4:8844", "2001:4860:4860::8844",
+		"[2001:4860:4860::8844]:8443", "::1", "10.20.30.40", "10.20.30.40:8080",
+	}
+
+	// Zero-leak check patterns.
+	leakPatterns := []string{"fe80", "eth0", "eth1", "br-lan", "2001:4860", "8888", "8844", "10.20.30.40"}
+
+	h := sha256.New()
+	for _, li := range leftIPs {
+		for _, sep := range seps {
+			for _, ri := range rightIPs {
+				raw := li + sep + ri
+				out := r.Text(raw)
+
+				// Assert zero raw leaks.
+				for _, pat := range leakPatterns {
+					if strings.Contains(raw, pat) && strings.Contains(out, pat) {
+						t.Fatalf("Combinatorial case leaked %q in raw %q -> out %q", pat, raw, out)
+					}
+				}
+
+				// Assert 2-pass idempotency.
+				pass2 := r.redactText(out, true)
+				if pass2 != out {
+					t.Fatalf("Combinatorial case idempotency failure on %q:\n  out:  %q\n  pass2: %q", raw, out, pass2)
+				}
+
+				_, _ = h.Write([]byte(raw + "\x00" + out + "\n"))
+			}
+		}
+	}
+	const expectedDigest = "935bea38d882fffa7b5ac5d41af3deec564116fd7184004ccd316bf16770204d"
+	if hexDigest := hex.EncodeToString(h.Sum(nil)); hexDigest != expectedDigest {
+		t.Fatalf("Combinatorial 360-case SHA-256 mismatch:\n  got:  %s\n  want: %s", hexDigest, expectedDigest)
+	}
+
+	// 3. 60 KiB O(N) scaling guards.
+	scalingPayloads := []struct {
+		name    string
+		payload string
+		leaks   []string
+	}{
+		{"v6_zone_60k_a", "fe80::1%eth0-" + strings.Repeat("a", 60000), nil},
+		{"v6_bracket_60k_a", "[::1]:443-" + strings.Repeat("a", 60000), nil},
+		{"v6_zone_repeat", strings.Repeat("fe80::1%eth0-", 4000), []string{"fe80", "eth0"}},
+		{"v6_bracket_repeat", strings.Repeat("[::1]:443-", 4000), []string{"::1"}},
+		{"v6_zone_60k_a_tail", "fe80::1%eth0-" + strings.Repeat("a", 60000) + "::2", nil},
+		{"v6_bracket_60k_a_open", "[::1]:443-[" + strings.Repeat("a", 60000), nil},
+	}
+
+	// Warmup call to avoid cold-start bias.
+	_ = r.Text("fe80::1%eth0-" + strings.Repeat("a", 1000))
+
+	for _, sp := range scalingPayloads {
+		start := time.Now()
+		out := r.Text(sp.payload)
+		d := time.Since(start)
+		if d >= 100*time.Millisecond {
+			t.Fatalf("Text() on 60 KiB %s took %v (expected < 100ms)", sp.name, d)
+		}
+		for _, leak := range sp.leaks {
+			if strings.Contains(out, leak) {
+				t.Fatalf("Text() on %s leaked %q in %q", sp.name, leak, out)
+			}
+		}
+	}
+}
+
+func TestRound6ColonAndPct25Parity(t *testing.T) {
+	r, err := New(testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Exact golden table for colon-delimited IPv6, zones, and %25.
+	goldenVectors := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"r5b01_zone_colon_v6", "fe80::1%eth0:fe80::2", "2001:db8:6565:32d4:e733:8872:7ca9:7082:2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r5b01_zone_colon_2001", "fe80::1%eth0:2001:4860:4860::8888", "2001:db8:6565:32d4:e733:8872:7ca9:7082:2001:db8:e412:66cc:d45a:695:421:75de"},
+		{"r5b01_brlan_colon_brlan", "fe80::1%br-lan:fe80::2%br-lan", "2001:db8:6565:32d4:e733:8872:7ca9:7082:2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r5b01_eth0dst_colon_v6", "fe80::1%eth0-dst:fe80::2", "2001:db8:6565:32d4:e733:8872:7ca9:7082:2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r5b01_v4mapped_colon_v6", "::ffff:10.20.30.40:fe80::2", "2001:db8:2b38:bb6f:ec8a:7fa9:1e7e:cfc4:2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r5b01_uport65535_colon_v6", "fe80::1:65535:fe80::2", "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:65535:2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r5b01_zone_port_timeout", "fe80::1%eth0:443:timeout", "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:443:timeout"},
+		{"r5b01_zone_port_eof", "fe80::1%eth0:443:eof", "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:443:eof"},
+		{"r5b01_v4mapped_port_timeout", "::ffff:10.20.30.40:443:timeout", "[2001:db8:2b38:bb6f:ec8a:7fa9:1e7e:cfc4]:443:timeout"},
+		{"r5b01_uport65535_timeout", "fe80::1:65535:timeout", "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:65535:timeout"},
+		{"r5b01_zone_badport_timeout", "fe80::1%eth0:badport:timeout", "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:redacted-01d2cd76bba9:timeout"},
+		{"r5b01_zone_vlan_colon_8grp", "fe80::1%eth0.100:2001:4860:4860:1:2:3:4:8844", "2001:db8:6565:32d4:e733:8872:7ca9:7082:2001:db8:7f7:3e38:55ec:fb37:9334:98fa"},
+		{"r5b01_zone_vlan_port_colon_8grp", "fe80::1%eth0.100:443:2001:4860:4860:1:2:3:4:8844", "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:443:2001:db8:7f7:3e38:55ec:fb37:9334:98fa"},
+		{"r5b01_zone_port_colon_8grp_port", "fe80::1%eth0:443:2001:4860:4860:1:2:3:4:8844:8443", "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:443:[2001:db8:7f7:3e38:55ec:fb37:9334:98fa]:8443"},
+		{"r5b01_bport_colon_8grp_port", "[2001:4860:4860::8888]:443:2001:4860:4860:1:2:3:4:8844:8443", "[2001:db8:e412:66cc:d45a:695:421:75de]:443:[2001:db8:7f7:3e38:55ec:fb37:9334:98fa]:8443"},
+		{"r5b01_bport_colon_8grp", "[2001:4860:4860::8888]:443:2001:4860:4860:1:2:3:4:8844", "[2001:db8:e412:66cc:d45a:695:421:75de]:443:2001:db8:7f7:3e38:55ec:fb37:9334:98fa"},
+		{"r5b01_bport_colon_6grp_v4", "[2001:4860:4860::8888]:443:2001:4860:4860:1:2:3:10.20.30.40", "[2001:db8:e412:66cc:d45a:695:421:75de]:443:2001:db8:b44c:1555:7bd9:8b6d:abe3:7304"},
+		{"r5b01_bport_colon_7grp_comp", "[2001:4860:4860::8888]:443:fe80::1:2:3:4:5:6", "[2001:db8:e412:66cc:d45a:695:421:75de]:443:2001:db8:d201:f983:d186:bca5:467b:ac0c"},
+		{"r5b01_bport_colon_v6_unchanged", "[2001:4860:4860::8888]:2001:4860:4860:1:2:3:4:8844", "[2001:db8:e412:66cc:d45a:695:421:75de]:2001:db8:7f7:3e38:55ec:fb37:9334:98fa"},
+		{"r5b01_neg_alnum_port_colon_443", "fe80::1:8888g:443", "fe80::1:8888g:443"},
+		{"r5b01_neg_9grp_deadbeef", "dead:beef:1:2:3:4:5:6:0::", "dead:beef:1:2:3:4:5:6:0::"},
+		{"r5b01_neg_10grp", "1:2:3:4:5:6:7:8:9:10", "1:2:3:4:5:6:7:8:9:10"},
+		{"r5b02_bare_pct25", "fe80::1%25", "2001:db8:6565:32d4:e733:8872:7ca9:7082"},
+		{"r5b02_bracket_pct25_port", "[fe80::1%25]:443", "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:443"},
+		{"r5b02_2001_pct25", "2001:4860:4860::8888%25", "2001:db8:e412:66cc:d45a:695:421:75de"},
+		{"r5b02_2001_pct25_port", "2001:4860:4860::8888%25:443", "[2001:db8:e412:66cc:d45a:695:421:75de]:443"},
+		{"r5b02_pct25_pct_eth0", "fe80::1%25%eth0", "2001:db8:6565:32d4:e733:8872:7ca9:7082"},
+		{"r5b02_bracket_pct25_pct_eth0_port", "[fe80::1%25%eth0]:443", "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:443"},
+		{"r5b02_pct25_dash_v6", "fe80::1%25-fe80::2", "2001:db8:6565:32d4:e733:8872:7ca9:7082-2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r5b02_pct25_dash_v4", "fe80::1%25-10.20.30.40", "2001:db8:6565:32d4:e733:8872:7ca9:7082-198.18.91.235"},
+		{"r5b02_pct25_under_bracket", "fe80::1%25_[fe80::2]", "2001:db8:6565:32d4:e733:8872:7ca9:7082_[2001:db8:dc31:17b1:8190:854a:bd5f:325f]"},
+		{"r5b02_pct25_colon_v6", "fe80::1%25:fe80::2", "2001:db8:6565:32d4:e733:8872:7ca9:7082:2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r5b02_pct25_port_timeout", "fe80::1%25:443:timeout", "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:443:timeout"},
+		{"r5b02_pct2525", "fe80::1%2525", "2001:db8:6565:32d4:e733:8872:7ca9:7082"},
+		{"r5b02_pct25eth0", "fe80::1%25eth0", "2001:db8:6565:32d4:e733:8872:7ca9:7082"},
+		{"r5b02_pct_eth0_pct20", "fe80::1%eth0%201", "2001:db8:6565:32d4:e733:8872:7ca9:7082"},
+		{"r5b02_dbl_pct_eth0", "fe80::1%%eth0", "2001:db8:6565:32d4:e733:8872:7ca9:7082"},
+		{"r5b02_uri_pct25", "https://[fe80::1%25]:443/secret", "https://[2001:db8:6565:32d4:e733:8872:7ca9:7082]:443/redacted/9920693ec054"},
+		{"r5b02_uri_pct25_pct_eth0", "https://[fe80::1%25%eth0]:443/secret", "https://[2001:db8:6565:32d4:e733:8872:7ca9:7082]:443/redacted/9920693ec054"},
+		{"r5b03_bport_bad_dot_digit", "[2001:4860:4860::8888]:443-secretcorp.1", "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-db18c524216a.1"},
+		{"r5b03_bport_ver_tail", "[2001:4860:4860::8888]:443.1", "[2001:db8:e412:66cc:d45a:695:421:75de]:443.1"},
+		{"r5b03_bport_v4_zero", "[2001:4860:4860::8888]:0.20.30.40", "[2001:db8:e412:66cc:d45a:695:421:75de]:198.19.8.86"},
+	}
+
+	for _, tc := range goldenVectors {
+		got := r.Text(tc.in)
+		if got != tc.want {
+			t.Errorf("%s: Text(%q)\n  got:  %q\n  want: %q", tc.name, tc.in, got, tc.want)
+		}
+		pass2 := r.redactText(tc.want, true)
+		if pass2 != tc.want {
+			t.Errorf("%s: alreadyRedacted drift:\n  pass1: %q\n  pass2: %q", tc.name, tc.want, pass2)
+		}
+	}
+
+	// 2. Direct IPv6("%25") correlation & alreadyRedacted=true test.
+	baseV6 := r.IPv6("fe80::1")
+	pct25Inputs := []string{
+		"fe80::1%25", "[fe80::1%25]", "fe80::1%2525", "fe80::1%25eth0",
+		"fe80::1%25%eth0", "fe80::1%%eth0", "fe80::1%eth0%201",
+	}
+	for _, s := range pct25Inputs {
+		if got := r.IPv6(s); got != baseV6 {
+			t.Errorf("IPv6(%q) = %q, want %q", s, got, baseV6)
+		}
+		if got := r.IP(s); got != baseV6 {
+			t.Errorf("IP(%q) = %q, want %q", s, got, baseV6)
+		}
+	}
+
+	// Verify r.redactText("2001:db8::1%25", true) strips %25, pseudonymizes, and is 2-pass idempotent.
+	redactedPct25 := r.redactText("2001:db8::1%25", true)
+	wantRedactedPct25 := "2001:db8:4a46:6c3:472a:d627:3bae:2b2d"
+	if redactedPct25 != wantRedactedPct25 {
+		t.Errorf("redactText(%q, true) = %q, want %q", "2001:db8::1%25", redactedPct25, wantRedactedPct25)
+	}
+	pass2Pct25 := r.redactText(redactedPct25, true)
+	if pass2Pct25 != redactedPct25 {
+		t.Errorf("redactText(%q, true) idempotency failed: got %q", redactedPct25, pass2Pct25)
+	}
+
+	// Verify r.redactIP("2001:db8::1%25", true) == "2001:db8:4a46:6c3:472a:d627:3bae:2b2d".
+	redactedIP := r.redactIP("2001:db8::1%25", true)
+	if redactedIP != wantRedactedPct25 {
+		t.Errorf("redactIP(%q, true) = %q, want %q", "2001:db8::1%25", redactedIP, wantRedactedPct25)
+	}
+
+	// 3. Shared 180-case colon-delimited Cartesian parity corpus.
+	leftIPs := []string{
+		"fe80::1%eth0", "fe80::1%25", "fe80::1%25eth0", "fe80::1%25%eth0", "fe80::1%br-lan",
+		"fe80::1%eth0-dst", "fe80::1%eth0.100", "fe80::1%cafe", "::ffff:10.20.30.40",
+		"fe80::1:65535", "fe80::1%eth0:443", "fe80::1%25:443", "::ffff:10.20.30.40:443",
+		"[2001:4860:4860::8888]:443", "[fe80::1%25]:443",
+	}
+	rightItems := []string{
+		"fe80::2", "fe80::2%br-lan", "fe80::2%25", "fe80::2%25%eth1",
+		"2001:4860:4860::8888", "2001:4860:4860:1:2:3:4:8844",
+		"2001:4860:4860:1:2:3:4:8844:8443", "[2001:4860:4860::8844]:8443",
+		"::ffff:192.168.1.1", "10.20.30.40", "timeout", "eof",
+	}
+	leakPatterns := []string{"fe80", "eth0", "eth1", "br-lan", "dst", "2001:4860", "8888", "8844", "10.20.30.40", "192.168.1.1", "%25", "ffff"}
+
+	h := sha256.New()
+	for _, li := range leftIPs {
+		for _, ri := range rightItems {
+			raw := li + ":" + ri
+			out := r.Text(raw)
+
+			// Assert zero raw leaks.
+			for _, pat := range leakPatterns {
+				if strings.Contains(raw, pat) && strings.Contains(out, pat) {
+					t.Fatalf("Combinatorial case leaked %q in raw %q -> out %q", pat, raw, out)
+				}
+			}
+
+			// Assert 2-pass idempotency.
+			pass2 := r.redactText(out, true)
+			if pass2 != out {
+				t.Fatalf("Combinatorial case idempotency failure on %q:\n  out:  %q\n  pass2: %q", raw, out, pass2)
+			}
+
+			_, _ = h.Write([]byte(raw + "\x00" + out + "\n"))
+		}
+	}
+	const expectedDigest = "3a090f0a865891cc27e846a41c92a657a33178c9e30bb49afa1ccca414200e8d"
+	if hexDigest := hex.EncodeToString(h.Sum(nil)); hexDigest != expectedDigest {
+		t.Fatalf("Combinatorial 180-case SHA-256 mismatch:\n  got:  %s\n  want: %s", hexDigest, expectedDigest)
+	}
+
+	// 4. 60 KiB O(N) scaling guards (< 100ms each after warmup).
+	scalingPayloads := []struct {
+		name    string
+		payload string
+		leaks   []string
+	}{
+		{"pct_60k", "fe80::1" + strings.Repeat("%", 60000), []string{"fe80"}},
+		{"zone_pct_60k", "fe80::1%eth0" + strings.Repeat("%", 60000), []string{"fe80", "eth0"}},
+		{"colon_zone_pairs", strings.Repeat("fe80::1%eth0:", 4000), []string{"fe80", "eth0"}},
+		{"colon_pct25_pairs", strings.Repeat("fe80::1%25:", 4500), []string{"fe80", "%25"}},
+		{"colon_bport_8grp", strings.Repeat("[2001:4860:4860::8888]:443:", 2200), []string{"2001:4860", "8888"}},
+		{"colon_65535_pairs", strings.Repeat("fe80::1:65535:", 4000), []string{"fe80"}},
+		{"colon_9grp_overlong", strings.Repeat("443:2001:4860:4860:1:2:3:4:8844:", 1800), nil},
+	}
+
+	// Warmup call to avoid cold-start bias.
+	_ = r.Text("fe80::1%eth0" + strings.Repeat("%", 1000))
+
+	for _, sp := range scalingPayloads {
+		start := time.Now()
+		out := r.Text(sp.payload)
+		d := time.Since(start)
+		if d >= 100*time.Millisecond {
+			t.Fatalf("Text() on 60 KiB %s took %v (expected < 100ms)", sp.name, d)
+		}
+		for _, leak := range sp.leaks {
+			if strings.Contains(out, leak) {
+				t.Fatalf("Text() on %s leaked %q in %q", sp.name, leak, out)
+			}
+		}
+	}
+}
+
+func TestRound6BParity(t *testing.T) {
+	r, err := New(testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Part 1: Exact golden table verifying r.Text(tc.in) == tc.want AND
+	// r.redactText(tc.want, true) == tc.want for all 41 vectors.
+	goldenVectors := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"r6b01_zone_under_1_comp7", "fe80::1%eth0_1:fe80::1:2:3:4:5:6", "2001:db8:6565:32d4:e733:8872:7ca9:7082:2001:db8:d201:f983:d186:bca5:467b:ac0c"},
+		{"r6b01_zone_br1_8grp_port", "fe80::1%br-1:2a00:1450:4001:1:2:3:4:200e:8443", "2001:db8:6565:32d4:e733:8872:7ca9:7082:[2001:db8:81a1:eba0:77de:18ff:8c86:e624]:8443"},
+		{"r6b01_zone_under_1_6grp_v4", "fe80::1%eth0_1:2a00:1450:4001:1:2:3:10.20.30.40", "2001:db8:6565:32d4:e733:8872:7ca9:7082:2001:db8:1e77:c64e:78be:2374:4e54:ec8a"},
+		{"r6b01_zone_under_1_8grp", "fe80::1%eth0_1:2a00:1450:4001:1:2:3:4:8844", "2001:db8:6565:32d4:e733:8872:7ca9:7082:2001:db8:8801:bb79:fdea:dd9e:eef8:9229"},
+		{"r6b01_zone_under_1_port_comp6", "fe80::1%eth0_1:443:fe80::1:2:3:4:5", "2001:db8:6565:32d4:e733:8872:7ca9:7082:2001:db8:8bf4:ead8:8f0:cc1:c984:b489"},
+		{"r6b01_zone_dot_emptyport_overlong", "fe80::1%eth0.100::1:2:3:4:5:6:7", "2001:db8:6565:32d4:e733:8872:7ca9:7082::1:2:3:4:5:6:7"},
+		{"r6b01_zone_pct_1_comp7", "fe80::1%eth0%1:fe80::1:2:3:4:5:6", "2001:db8:6565:32d4:e733:8872:7ca9:7082:2001:db8:d201:f983:d186:bca5:467b:ac0c"},
+		{"r6b01_bport_node1_comp7", "[2001:4860:4860::8888]:node-1:fe80::1:2:3:4:5:6", "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-bc2cf00c0a8a:2001:db8:d201:f983:d186:bca5:467b:ac0c"},
+		{"r6b01_bport_node1_8grp_port", "[2001:4860:4860::8888]:node-1:2a00:1450:4001:1:2:3:4:200e:8443", "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-bc2cf00c0a8a:[2001:db8:81a1:eba0:77de:18ff:8c86:e624]:8443"},
+		{"r6b01_bport_node1_8grp", "[2001:4860:4860::8888]:node-1:2a00:1450:4001:1:2:3:4:8844", "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-bc2cf00c0a8a:2001:db8:8801:bb79:fdea:dd9e:eef8:9229"},
+		{"r6b01_bport_443_1_comp7", "[2001:4860:4860::8888]:443-1:fe80::1:2:3:4:5:6", "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-c1471582ff3b:2001:db8:d201:f983:d186:bca5:467b:ac0c"},
+		{"r6b01_bport_443_1_8grp_port", "[2001:4860:4860::8888]:443-1:2a00:1450:4001:1:2:3:4:200e:8443", "[2001:db8:e412:66cc:d45a:695:421:75de]:redacted-c1471582ff3b:[2001:db8:81a1:eba0:77de:18ff:8c86:e624]:8443"},
+		{"r6b01_preserve_zone_dash_8grp", "fe80::1%eth0-2001:4860:4860:1:2:3:4:8844", "2001:db8:6565:32d4:e733:8872:7ca9:7082-2001:db8:7f7:3e38:55ec:fb37:9334:98fa"},
+		{"r6b02_bracket_tcolon_hex", "[2001:4860:4860::8888]:::abcd:ef01:2345:6789", "[2001:db8:e412:66cc:d45a:695:421:75de]:2001:db8:93c9:9c11:58ed:ad6a:c7c4:2a6f"},
+		{"r6b02_bracket_tcolon_v4map", "[2001:4860:4860::8888]:::ffff:10.20.30.40", "[2001:db8:e412:66cc:d45a:695:421:75de]:2001:db8:2b38:bb6f:ec8a:7fa9:1e7e:cfc4"},
+		{"r6b02_bracket_tcolon_loopback", "[2001:4860:4860::8888]:::1", "[2001:db8:e412:66cc:d45a:695:421:75de]:2001:db8:6c72:3506:43ee:43b3:cfaa:72b1"},
+		{"r6b02_zone_under_tcolon_hex", "fe80::1%eth0_:::abcd:ef01:2345:6789", "2001:db8:6565:32d4:e733:8872:7ca9:7082:2001:db8:93c9:9c11:58ed:ad6a:c7c4:2a6f"},
+		{"r6b02_neg_pos0_tcolon_v4", ":::10.20.30.40", "2001:db8:c0eb:33f7:2fbc:f2c7:defd:b810:198.18.91.235"},
+		{"r6b02_neg_fe80_qcolon_v4", "fe80::::10.20.30.40", "fe80::::198.18.91.235"},
+		{"r6b02_neg_bracket_qcolon_1", "[2001:4860:4860::8888]::::1", "[2001:db8:e412:66cc:d45a:695:421:75de]::::1"},
+		{"r6b03_zone_port_dot1", "fe80::1%eth0:443.1", "2001:db8:6565:32d4:e733:8872:7ca9:7082:443.1"},
+		{"r6b03_zone_badport_dot1", "fe80::1%eth0:443-secretcorp.1", "[2001:db8:6565:32d4:e733:8872:7ca9:7082]:redacted-db18c524216a.1"},
+		{"r6b03_pct25_port_dot1", "fe80::1%25:443.1", "2001:db8:6565:32d4:e733:8872:7ca9:7082:443.1"},
+		{"r6b03_v4map_port_dot1", "::ffff:10.20.30.40:443.1", "2001:db8:2b38:bb6f:ec8a:7fa9:1e7e:cfc4:443.1"},
+		{"r6b03_v4map_badport_dot1", "::ffff:10.20.30.40:443-secretcorp.1", "[2001:db8:2b38:bb6f:ec8a:7fa9:1e7e:cfc4]:redacted-db18c524216a.1"},
+		{"r6b03_neg_bare_port_dot1", "2001:4860:4860::8888:12345.1", "2001:4860:4860::8888:12345.1"},
+		{"r6b03_neg_bare_3grp_dot1", "fe80::1:2:123.1", "fe80::1:2:123.1"},
+		{"r6b03_neg_v4map_5octet", "::ffff:10.20.30.40.50", "::ffff:10.20.30.40.50"},
+		{"r6b04_zone_pct_8grp", "fe80::1%eth0%2001:4860:4860:1:2:3:4:8844", "2001:db8:6565:32d4:e733:8872:7ca9:7082%2001:db8:7f7:3e38:55ec:fb37:9334:98fa"},
+		{"r6b04_pct25_pct_8grp", "fe80::1%25%2001:4860:4860:1:2:3:4:8844", "2001:db8:6565:32d4:e733:8872:7ca9:7082%2001:db8:7f7:3e38:55ec:fb37:9334:98fa"},
+		{"r6b04_pct25_pct_fe80", "fe80::1%25%fe80::2", "2001:db8:6565:32d4:e733:8872:7ca9:7082%2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r6b04_zone_pct_fe80", "fe80::1%eth0%fe80::2", "2001:db8:6565:32d4:e733:8872:7ca9:7082%2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r6b04_bare_pct_8grp", "fe80::1%2001:4860:4860:1:2:3:4:8844", "2001:db8:6565:32d4:e733:8872:7ca9:7082%2001:db8:7f7:3e38:55ec:fb37:9334:98fa"},
+		{"r6b04_bare_pct_fe80", "fe80::1%fe80::2", "2001:db8:6565:32d4:e733:8872:7ca9:7082%2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r6b04_dblpct_fe80", "fe80::1%%fe80::2", "2001:db8:6565:32d4:e733:8872:7ca9:7082%%2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r6b04_zone_dblpct_8grp", "fe80::1%eth0%%2001:4860:4860:1:2:3:4:8844", "2001:db8:6565:32d4:e733:8872:7ca9:7082%%2001:db8:7f7:3e38:55ec:fb37:9334:98fa"},
+		{"r6b04_preserve_pct25_pct_eth0", "fe80::1%25%eth0", "2001:db8:6565:32d4:e733:8872:7ca9:7082"},
+		{"r6b04_preserve_dblpct_eth0", "fe80::1%%eth0", "2001:db8:6565:32d4:e733:8872:7ca9:7082"},
+		{"r6b04_preserve_eth0_pct201", "fe80::1%eth0%201", "2001:db8:6565:32d4:e733:8872:7ca9:7082"},
+		{"r6b04_preserve_cafe_colon_fe80", "fe80::1%cafe:fe80::2", "2001:db8:6565:32d4:e733:8872:7ca9:7082:2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+		{"r6b04_preserve_pct25_colon_fe80", "fe80::1%25:fe80::2", "2001:db8:6565:32d4:e733:8872:7ca9:7082:2001:db8:dc31:17b1:8190:854a:bd5f:325f"},
+	}
+
+	for _, tc := range goldenVectors {
+		t.Run(tc.name, func(t *testing.T) {
+			got := r.Text(tc.in)
+			if got != tc.want {
+				t.Fatalf("Text(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			pass2 := r.redactText(tc.want, true)
+			if pass2 != tc.want {
+				t.Fatalf("redactText(%q, true) idempotency failed: got %q", tc.want, pass2)
+			}
+		})
+	}
+
+	// Part 2: Explicit IPv6 correlation assertions for R6B-02.
+	correlationCases := []struct {
+		in       string
+		ipv6Src  string
+		contains string
+	}{
+		{"[2001:4860:4860::8888]:::ffff:10.20.30.40", "::ffff:10.20.30.40", r.IPv6("::ffff:10.20.30.40")},
+		{"[2001:4860:4860::8888]:::1", "::1", r.IPv6("::1")},
+		{"[2001:4860:4860::8888]:::abcd:ef01:2345:6789", "::abcd:ef01:2345:6789", r.IPv6("::abcd:ef01:2345:6789")},
+		{"fe80::1%eth0_:::abcd:ef01:2345:6789", "::abcd:ef01:2345:6789", r.IPv6("::abcd:ef01:2345:6789")},
+	}
+	for _, cc := range correlationCases {
+		out := r.Text(cc.in)
+		if !strings.Contains(out, cc.contains) {
+			t.Fatalf("Text(%q) = %q does not contain IPv6(%q) = %q", cc.in, out, cc.ipv6Src, cc.contains)
+		}
+	}
+
+	// Part 3: Shared 126-case Cartesian parity corpus.
+	leftIPs := []string{
+		"fe80::1%eth0_1", "fe80::1%br-1", "fe80::1%eth0", "fe80::1%25",
+		"::ffff:10.20.30.40", "[2001:4860:4860::8888]:node-1", "[2001:4860:4860::8888]",
+	}
+	seps := []string{":", "%", "%%"}
+	rightIPs := []string{
+		"fe80::2", "fe80::1:2:3:4:5:6", "2a00:1450:4001:1:2:3:4:200e:8443",
+		"2a00:1450:4001:1:2:3:10.20.30.40", "2a00:1450:4001:1:2:3:4:8844", "443:fe80::1:2:3:4:5",
+	}
+	leakPatterns := []string{
+		"fe80", "eth0", "br-1", "2a00", "1450", "4001", "200e", "10.20.30.40", "8844", "node-1", "%25", "ffff",
+	}
+
+	h := sha256.New()
+	for _, li := range leftIPs {
+		for _, sep := range seps {
+			for _, ri := range rightIPs {
+				raw := li + sep + ri
+				out := r.Text(raw)
+
+				// Assert zero raw leaks.
+				for _, pat := range leakPatterns {
+					if strings.Contains(raw, pat) && strings.Contains(out, pat) {
+						t.Fatalf("Combinatorial case leaked %q in raw %q -> out %q", pat, raw, out)
+					}
+				}
+
+				// Assert 2-pass idempotency.
+				pass2 := r.redactText(out, true)
+				if pass2 != out {
+					t.Fatalf("Combinatorial case idempotency failure on %q:\n  out:  %q\n  pass2: %q", raw, out, pass2)
+				}
+
+				_, _ = h.Write([]byte(raw + "\x00" + out + "\n"))
+			}
+		}
+	}
+	const expectedDigest = "a74a95bdb6565942d11df97b46b05927c7dcbebf56ebe2c41fb40a0191aea144"
+	if hexDigest := hex.EncodeToString(h.Sum(nil)); hexDigest != expectedDigest {
+		t.Fatalf("Combinatorial 126-case SHA-256 mismatch:\n  got:  %s\n  want: %s", hexDigest, expectedDigest)
+	}
+
+	// Part 4: 60 KiB O(N) scaling guards (< 100ms each after warmup) with zero-leak checks.
+	scalingPayloads := []struct {
+		name    string
+		payload string
+		leaks   []string
+	}{
+		{"r6b01_zone_overlong_60k", strings.Repeat("fe80::1%eth0_1:2a00:1450:4001:1:2:3:4:200e:8443 ", 1300), []string{"fe80", "eth0", "2a00", "200e"}},
+		{"r6b02_bracket_tcolon_60k", strings.Repeat("[2001:4860:4860::8888]:::abcd:ef01:2345:6789 ", 1350), []string{"2001:4860", "8888", "abcd", "ef01"}},
+		{"r6b03_zone_dot1_60k", "fe80::1%eth0:443-secretcorp-" + strings.Repeat("a", 60000) + ".1", []string{"fe80", "eth0", "secretcorp"}},
+		{"r6b04_pct25_pct_8grp_60k", strings.Repeat("fe80::1%25%2001:4860:4860:1:2:3:4:8844 ", 1550), []string{"fe80", "%25", "2001:4860", "8844"}},
+		{"r6b04_pct_filler_60k", "fe80::1%25%" + strings.Repeat("a", 60000) + "%fe80::2", []string{"fe80", "%25"}},
+	}
+
+	// Warmup call to avoid cold-start bias.
+	_ = r.Text("fe80::1%eth0" + strings.Repeat("%", 1000))
+
+	for _, sp := range scalingPayloads {
+		start := time.Now()
+		out := r.Text(sp.payload)
+		d := time.Since(start)
+		if d >= 100*time.Millisecond {
+			t.Fatalf("Text() on 60 KiB %s took %v (expected < 100ms)", sp.name, d)
+		}
+		for _, leak := range sp.leaks {
+			if strings.Contains(out, leak) {
+				t.Fatalf("Text() on %s leaked %q in %q", sp.name, leak, out)
+			}
+		}
+	}
+}

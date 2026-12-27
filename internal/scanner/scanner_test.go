@@ -141,7 +141,7 @@ func TestRunConcurrentWorkerPoolAndSSHFallback(t *testing.T) {
 	var buf bytes.Buffer
 	summary, err := Run(context.Background(), specs, Config{
 		ScanID:             "unit-scan-1",
-		ScannerVersion:     "0.1.0",
+		ScannerVersion:     "0.0.0-test",
 		ProbePQC:           true,
 		Rate:               50,
 		Concurrency:        4,
@@ -784,7 +784,7 @@ func TestSelectPinnedIPFailClosedAndSSHSNICleared(t *testing.T) {
 		{Scheme: "", Host: "127.0.0.1", Port: sshPort, SNI: "vhost.example"},
 	}, Config{
 		ScanID:             "ssh-sni-clear",
-		ScannerVersion:     "0.1.0",
+		ScannerVersion:     "0.0.0-test",
 		ProbePQC:           true,
 		Concurrency:        2,
 		PerHostConcurrency: 1,

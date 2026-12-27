@@ -1555,3 +1555,257 @@ func TestR3A01PreWriteDialFailAndConnectErrorNeverFabricateVerdict(t *testing.T)
 		}
 	})
 }
+
+// --- R4-A-01: Zero-Byte Write Deadline Expiry Must Never Fabricate Middlebox MTU Intolerance ---
+
+type zeroByteWriteConn struct {
+	waitCtx context.Context
+	retErr  error
+}
+
+func (c *zeroByteWriteConn) Read([]byte) (int, error) { return 0, io.EOF }
+
+func (c *zeroByteWriteConn) Write([]byte) (int, error) {
+	if c.waitCtx != nil {
+		<-c.waitCtx.Done()
+	}
+	return 0, c.retErr
+}
+
+func (c *zeroByteWriteConn) Close() error { return nil }
+func (c *zeroByteWriteConn) LocalAddr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 12345}
+}
+func (c *zeroByteWriteConn) RemoteAddr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 443}
+}
+func (c *zeroByteWriteConn) SetDeadline(time.Time) error      { return nil }
+func (c *zeroByteWriteConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *zeroByteWriteConn) SetWriteDeadline(time.Time) error { return nil }
+
+func TestR4A01ZeroByteWriteDeadlineNeverFabricatesMiddlebox(t *testing.T) {
+	cert := makeECDSACert(t)
+	roots := x509.NewCertPool()
+	if leaf, err := x509.ParseCertificate(cert.Certificate[0]); err == nil {
+		roots.AddCert(leaf)
+	}
+	backendAddr := p0TLSStartBackend(t, &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS13,
+	})
+	host, portStr, _ := net.SplitHostPort(backendAddr)
+	port, _ := strconv.Atoi(portStr)
+
+	deadlineCases := []struct {
+		name     string
+		writeErr error
+	}{
+		{
+			name:     "zero_byte_write_context_deadline_exceeded",
+			writeErr: context.DeadlineExceeded,
+		},
+		{
+			name:     "zero_byte_write_net_err_closed_after_dctx_deadline",
+			writeErr: net.ErrClosed,
+		},
+	}
+
+	for _, tc := range deadlineCases {
+		t.Run(tc.name, func(t *testing.T) {
+			budget := wireguard.NewTargetBudget(context.Background(), 1000*time.Millisecond)
+			defer budget.Cancel()
+			budget.Start()
+
+			var calls atomic.Int32
+			out := Probe(context.Background(), host, port, "", Options{
+				ProbePQC:       true,
+				RootCAs:        roots,
+				Timeout:        1500 * time.Millisecond,
+				Budget:         budget,
+				VerifyCooldown: time.Millisecond,
+				DialFn: func(dctx context.Context) (net.Conn, error) {
+					switch calls.Add(1) {
+					case 1:
+						// Pass 1 classical TLS succeeds.
+						return (&net.Dialer{}).DialContext(dctx, "tcp", backendAddr)
+					case 2, 3:
+						// Pass 2 & ControlProbe #1 EOF post-write after reading ClientHello.
+						return serveOneRecordThen(nil), nil
+					case 4:
+						// Step 2 (paddedRes): dial returns a conn whose Write blocks until
+						// paddedCtx expires and writes 0 bytes on the wire.
+						return &zeroByteWriteConn{waitCtx: dctx, retErr: tc.writeErr}, nil
+					case 5:
+						// Step 3 (sanityRes): unpadded classical probe succeeds (server_hello).
+						return (&net.Dialer{}).DialContext(dctx, "tcp", backendAddr)
+					default:
+						return nil, errors.New("unexpected extra dial")
+					}
+				},
+			})
+
+			if calls.Load() != 5 {
+				t.Fatalf("calls = %d, want 5 (Pass1, Pass2, Ctrl1, Padded, Sanity)", calls.Load())
+			}
+			if out.Pass1.Status != "ok" {
+				t.Fatalf("Pass1.Status = %q, want ok", out.Pass1.Status)
+			}
+			if out.Pass2 == nil || out.Pass2.ControlProbe == nil {
+				t.Fatalf("expected Pass2 and ControlProbe populated, got %+v", out.Pass2)
+			}
+			if out.Pass2.ControlProbe.Status != "dial_timeout" {
+				t.Fatalf("ControlProbe.Status = %q, want dial_timeout", out.Pass2.ControlProbe.Status)
+			}
+			if !out.Pass2.ControlProbeFirst {
+				t.Fatalf("expected ControlProbeFirst=true, got %+v", out.Pass2)
+			}
+			if out.Pass2.MiddleboxVerdict != "inconclusive" || out.Pass2.ReverseOrderVerified {
+				t.Fatalf("got MiddleboxVerdict=%q ReverseOrderVerified=%v, want inconclusive & false",
+					out.Pass2.MiddleboxVerdict, out.Pass2.ReverseOrderVerified)
+			}
+			g := p0TLSGrade(out)
+			if g.PQCReadiness == grade.ReadinessBlockedMB || g.MiddleboxStatus != "inconclusive" {
+				t.Fatalf("grade.Evaluate = %+v, must never classify 0-byte write deadline as BLOCKED_MIDDLEBOX", g)
+			}
+		})
+	}
+
+	t.Run("dial_net_err_closed_after_dctx_deadline_classifies_dial_timeout", func(t *testing.T) {
+		budget := wireguard.NewTargetBudget(context.Background(), 1000*time.Millisecond)
+		defer budget.Cancel()
+		budget.Start()
+
+		var calls atomic.Int32
+		out := Probe(context.Background(), host, port, "", Options{
+			ProbePQC:       true,
+			RootCAs:        roots,
+			Timeout:        1500 * time.Millisecond,
+			Budget:         budget,
+			VerifyCooldown: time.Millisecond,
+			ClassifyDialErr: func(err error) (string, bool) {
+				// Mimic starttls.ClassifyErr returning empty on network close/timeout.
+				return "", false
+			},
+			DialFn: func(dctx context.Context) (net.Conn, error) {
+				switch calls.Add(1) {
+				case 1:
+					return (&net.Dialer{}).DialContext(dctx, "tcp", backendAddr)
+				case 2, 3:
+					return serveOneRecordThen(nil), nil
+				case 4:
+					<-dctx.Done()
+					return nil, net.ErrClosed
+				case 5:
+					return (&net.Dialer{}).DialContext(dctx, "tcp", backendAddr)
+				default:
+					return nil, errors.New("unexpected extra dial")
+				}
+			},
+		})
+
+		if calls.Load() != 5 {
+			t.Fatalf("calls = %d, want 5", calls.Load())
+		}
+		if out.Pass2 == nil || out.Pass2.ControlProbe == nil {
+			t.Fatalf("expected Pass2 and ControlProbe populated, got %+v", out.Pass2)
+		}
+		if out.Pass2.ControlProbe.Status != "dial_timeout" {
+			t.Fatalf("ControlProbe.Status = %q, want dial_timeout", out.Pass2.ControlProbe.Status)
+		}
+		if out.Pass2.MiddleboxVerdict != "inconclusive" || out.Pass2.ReverseOrderVerified {
+			t.Fatalf("got MiddleboxVerdict=%q ReverseOrderVerified=%v, want inconclusive & false",
+				out.Pass2.MiddleboxVerdict, out.Pass2.ReverseOrderVerified)
+		}
+		g := p0TLSGrade(out)
+		if g.PQCReadiness == grade.ReadinessBlockedMB || g.MiddleboxStatus != "inconclusive" {
+			t.Fatalf("grade.Evaluate = %+v, must never classify dial deadline as BLOCKED_MIDDLEBOX", g)
+		}
+	})
+
+	t.Run("zero_byte_write_eof_and_reset_never_post_write_drop", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			writeErr   error
+			wantStatus string
+			wantCalls  int32
+		}{
+			{
+				name:       "zero_byte_write_reset",
+				writeErr:   syscall.ECONNRESET,
+				wantStatus: "dial_reset",
+				wantCalls:  5,
+			},
+			{
+				name:       "zero_byte_write_eof",
+				writeErr:   io.EOF,
+				wantStatus: "connect_error",
+				wantCalls:  4,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var calls atomic.Int32
+				out := Probe(context.Background(), host, port, "", Options{
+					ProbePQC:       true,
+					RootCAs:        roots,
+					Timeout:        2 * time.Second,
+					VerifyCooldown: time.Millisecond,
+					DialFn: func(dctx context.Context) (net.Conn, error) {
+						switch calls.Add(1) {
+						case 1:
+							return (&net.Dialer{}).DialContext(dctx, "tcp", backendAddr)
+						case 2, 3:
+							return serveOneRecordThen(nil), nil
+						case 4:
+							return &zeroByteWriteConn{retErr: tc.writeErr}, nil
+						case 5:
+							return (&net.Dialer{}).DialContext(dctx, "tcp", backendAddr)
+						default:
+							return nil, errors.New("unexpected extra dial")
+						}
+					},
+				})
+
+				if calls.Load() != tc.wantCalls {
+					t.Fatalf("calls = %d, want %d", calls.Load(), tc.wantCalls)
+				}
+				if out.Pass2 == nil || out.Pass2.ControlProbe == nil {
+					t.Fatalf("expected Pass2 and ControlProbe populated, got %+v", out.Pass2)
+				}
+				if out.Pass2.ControlProbe.Status != tc.wantStatus {
+					t.Fatalf("ControlProbe.Status = %q, want %q", out.Pass2.ControlProbe.Status, tc.wantStatus)
+				}
+				if out.Pass2.MiddleboxVerdict != "inconclusive" || out.Pass2.ReverseOrderVerified {
+					t.Fatalf("got MiddleboxVerdict=%q ReverseOrderVerified=%v, want inconclusive & false",
+						out.Pass2.MiddleboxVerdict, out.Pass2.ReverseOrderVerified)
+				}
+				g := p0TLSGrade(out)
+				if g.PQCReadiness == grade.ReadinessBlockedMB || g.MiddleboxStatus != "inconclusive" {
+					t.Fatalf("grade.Evaluate = %+v, must never classify 0-byte write error as BLOCKED_MIDDLEBOX", g)
+				}
+			})
+		}
+	})
+
+	t.Run("dial_parent_canceled_takes_precedence_over_classify_dial_err", func(t *testing.T) {
+		pctx, cancel := context.WithCancel(context.Background())
+		dctx, dcancel := context.WithTimeout(pctx, 2*time.Second)
+		defer dcancel()
+
+		errCustom := errors.New("starttls error during cancel")
+		res := runControlProbeWithConfig(dctx, pctx, rawDialConfig{
+			dialFn: func(context.Context) (net.Conn, error) {
+				cancel()
+				return nil, errCustom
+			},
+			classifyDialErr: func(err error) (string, bool) {
+				if errors.Is(err, errCustom) {
+					return "starttls_protocol_error", true
+				}
+				return "", false
+			},
+		}, "", minControlHelloSize)
+		if res.Status != "canceled" {
+			t.Fatalf("Status = %q, want canceled", res.Status)
+		}
+	})
+}

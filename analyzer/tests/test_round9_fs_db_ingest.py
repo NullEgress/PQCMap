@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+import pqcmap_cbom
 from pqcmap_cbom import db as db_mod
 from pqcmap_cbom.cli import main as cli_main
 from pqcmap_cbom.db import _reject_non_local_db_target, connect
@@ -23,7 +24,7 @@ def _valid_wire_record() -> dict:
         "schema_version": "pqcmap.scan.v1",
         "scan_id": "r9-fs-scan",
         "scanned_at": "2026-04-12T00:00:00Z",
-        "scanner_version": "0.1.0",
+        "scanner_version": pqcmap_cbom.__version__,
         "endpoint_key": "tls://ok.lab:443",
         "target": {
             "host": "ok.lab",

@@ -47,29 +47,27 @@ _HEX_GROUP_BEFORE_COLON_RE = re.compile(
     r"(?:\A|[^0-9a-zA-Z])[0-9a-fA-F]{1,4}\Z",
     re.ASCII,
 )
-_H4 = r"[0-9a-fA-F]{1,4}+(?![0-9a-zA-Z])(?!\.[0-9])"
-_H4_OPT = (
-    r"[0-9a-fA-F]{1,4}+(?![0-9a-zA-Z])(?!\.[0-9])"
-    r"(?![-_](?![0-9a-zA-Z_-]*+(?::[0-9a-zA-Z:]|\.[0-9])))"
-)
+_H4 = r"[0-9a-fA-F]{1,4}+"
 _V4_TAIL = r"(?:\d{1,3}+\.){3}+\d{1,3}+"
-_V6_ZONE = r"(?:%[0-9a-zA-Z_]+(?:[.-][0-9a-zA-Z_]+)*+)?"
+_V6_ZONE = r"(?:%++[0-9a-zA-Z_]++(?:(?:[.-]|%++)[0-9a-zA-Z_]++)*+)?"
 _V6_CORE = (
     r"(?:"
-    rf"::(?:(?:{_H4}:){{0,5}}+{_V4_TAIL}|{_H4}(?::{_H4_OPT}){{0,6}}+)?"
+    rf"::(?:(?:{_H4}:){{0,5}}+{_V4_TAIL}|{_H4}(?::{_H4}){{0,6}}+)?"
     rf"|(?:{_H4}:){{6}}+(?:{_V4_TAIL}|{_H4}:{_H4})"
-    rf"|(?:{_H4}:){{1,7}}+:(?:(?:{_H4}:){{0,4}}+{_V4_TAIL}|{_H4}(?::{_H4_OPT}){{0,5}}+)?"
+    rf"|(?:{_H4}:){{1,7}}+:(?:(?:{_H4}:){{0,4}}+{_V4_TAIL}|{_H4}(?::{_H4}){{0,5}}+)?"
     rf"){_V6_ZONE}"
 )
-_PORT_TOK = r"[0-9a-zA-Z_-]++(?!\.[0-9])"
+_PORT_TOK = r"[0-9a-zA-Z_-]++"
 _IPV6_RE = re.compile(
-    r"(?:"
     rf"\[(?P<b_addr>{_V6_CORE})\](?::(?P<b_port>{_PORT_TOK}))?"
-    rf"|(?<![0-9a-zA-Z])(?P<u_addr>{_V6_CORE})(?:(?<!:):(?P<u_port>{_PORT_TOK}))?"
-    rf"(?![0-9a-zA-Z])(?!:(?!{_V4_TAIL}(?![0-9])(?!\.[0-9]))[0-9a-zA-Z:])(?!\.[0-9])"
-    r")",
+    rf"|(?P<u_addr>{_V6_CORE})(?::(?P<u_port>{_PORT_TOK}))?",
     re.ASCII,
 )
+_ASCII_ALNUM = frozenset("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+_ASCII_DIGITS = frozenset("0123456789")
+_ASCII_HEX = frozenset("0123456789abcdefABCDEF")
+_ASCII_ALNUM_RUN_RE = re.compile(r"[0-9a-zA-Z]++", re.ASCII)
+_ASCII_TAIL_RUN_RE = re.compile(r"[0-9a-zA-Z_-]++", re.ASCII)
 
 _HOST_NON_ASCII_CATS: frozenset[str] = frozenset(
     {"Lu", "Ll", "Lt", "Lm", "Lo", "Mn", "Mc", "Nd"}
@@ -380,8 +378,358 @@ def _is_valid_port(val: str) -> bool:
     return val.isascii() and val.isdigit() and 1 <= int(val) <= 65535
 
 
+def _is_ascii_hex(val: str) -> bool:
+    return bool(val) and all(ch in _ASCII_HEX for ch in val)
+
+
+def _has_colon_follow_at(s: str, idx: int) -> bool:
+    return idx + 1 < len(s) and s[idx] == ":" and (s[idx + 1] in _ASCII_ALNUM or s[idx + 1] == ":")
+
+
+def _has_dot_digit_follow_at(s: str, idx: int) -> bool:
+    return idx + 1 < len(s) and s[idx] == "." and s[idx + 1] in _ASCII_DIGITS
+
+
+def _starts_with_bracketed_v6_prefix(s: str, idx: int) -> bool:
+    """Report in O(1) (<= 6 chars) whether s[idx:] starts with '[::' or '[<1..4 hex>:'."""
+    n = len(s)
+    if idx + 2 >= n or s[idx] != "[":
+        return False
+    p = idx + 1
+    if s[p] == ":" and s[p + 1] == ":":
+        return True
+    hex_count = 0
+    while p < n and hex_count < 4 and s[p] in _ASCII_HEX:
+        p += 1
+        hex_count += 1
+    return hex_count > 0 and p < n and s[p] == ":"
+
+
+def _has_leading_v4_tail_at(s: str, idx: int) -> bool:
+    """Mirror Go hasLeadingV4Tail(s[idx:]) in O(1) without slicing."""
+    n = len(s)
+    i = idx
+    digits = _ASCII_DIGITS
+    for oct_idx in range(4):
+        if oct_idx > 0:
+            if i >= n or s[i] != ".":
+                return False
+            i += 1
+        d_start = i
+        while i < n and s[i] in digits and i - d_start < 3:
+            i += 1
+        if i == d_start:
+            return False
+    if i < n:
+        if s[i] in digits:
+            return False
+        if s[i] == "." and i + 1 < n and s[i + 1] in digits:
+            return False
+    return True
+
+
+def _has_leading_v4_end_at(s: str, idx: int) -> bool:
+    """Mirror Go hasLeadingV4EndAt(s, idx) matching _IPV4_RE trailing boundary."""
+    n = len(s)
+    i = idx
+    digits = _ASCII_DIGITS
+    for oct_idx in range(4):
+        if oct_idx > 0:
+            if i >= n or s[i] != ".":
+                return False
+            i += 1
+        d_start = i
+        while i < n and s[i] in digits and i - d_start < 3:
+            i += 1
+        if i == d_start:
+            return False
+    if i < n:
+        if s[i] in _ASCII_ALNUM:
+            return False
+        if s[i] == "." and i + 1 < n and s[i + 1] in digits:
+            return False
+    return True
+
+
+def _has_leading_ipv6_prefix_at(s: str, idx: int) -> bool:
+    """Mirror Go hasLeadingIPv6PrefixAt(s, idx) in O(1) (<= 8 groups)."""
+    n = len(s)
+    if idx + 1 >= n:
+        return False
+    if s[idx] == ":" and s[idx + 1] == ":":
+        return idx + 2 >= n or s[idx + 2] != ":"
+    p = idx
+    groups = 0
+    hex_chars = _ASCII_HEX
+    alnum_chars = _ASCII_ALNUM
+    while groups < 8:
+        if groups == 6 and _has_leading_v4_tail_at(s, p):
+            return True
+        h_start = p
+        while p < n and p - h_start < 4 and s[p] in hex_chars:
+            p += 1
+        if p == h_start:
+            return False
+        if p < n and s[p] in alnum_chars:
+            return False
+        groups += 1
+        if groups == 8:
+            return True
+        if p >= n or s[p] != ":":
+            return False
+        p += 1
+        if p < n and s[p] == ":":
+            return p + 1 >= n or s[p + 1] != ":"
+    return False
+
+
+def _has_overlong_colon_hex_groups(s: str, idx: int) -> bool:
+    """Mirror Go hasOverlongColonHexGroups(s, idx) in O(1) (<= 9 groups)."""
+    n = len(s)
+    p = idx
+    groups = 0
+    has_double_colon = False
+    hex_chars = _ASCII_HEX
+    alnum_chars = _ASCII_ALNUM
+    while groups < 9:
+        if p + 1 < n and s[p] == ":" and s[p + 1] == ":":
+            if has_double_colon:
+                return False
+            has_double_colon = True
+            groups += 1
+            p += 2
+            if p >= n or s[p] not in hex_chars:
+                return False
+            continue
+        if _has_leading_v4_tail_at(s, p):
+            groups += 2
+            return groups >= 9
+        h_start = p
+        while p < n and p - h_start < 4 and s[p] in hex_chars:
+            p += 1
+        if p == h_start:
+            return False
+        if p < n and s[p] in alnum_chars:
+            return False
+        groups += 1
+        if groups >= 9:
+            return True
+        if p >= n or s[p] != ":":
+            return False
+        if p + 1 < n and s[p + 1] == ":":
+            if has_double_colon:
+                return False
+            has_double_colon = True
+            groups += 1
+            p += 2
+            if groups >= 9:
+                return True
+            if p >= n or s[p] not in hex_chars:
+                return False
+            continue
+        p += 1
+    return groups >= 9
+
+
+def _has_leading_uncompressed_v6_port_at(s: str, idx: int) -> bool:
+    """Mirror Go hasLeadingUncompressedV6PortAt(s, idx) in O(1)."""
+    n = len(s)
+    p = idx
+    hex_chars = _ASCII_HEX
+    alnum_chars = _ASCII_ALNUM
+    digits = _ASCII_DIGITS
+    for g in range(8):
+        if g > 0:
+            if p >= n or s[p] != ":":
+                return False
+            p += 1
+        h_start = p
+        while p < n and p - h_start < 4 and s[p] in hex_chars:
+            p += 1
+        if p == h_start or (p < n and s[p] in alnum_chars):
+            return False
+    if p >= n or s[p] != ":":
+        return False
+    p += 1
+    d_start = p
+    while p < n and s[p] in digits and p - d_start < 6:
+        p += 1
+    if p == d_start or p - d_start > 5 or (p < n and s[p] in alnum_chars):
+        return False
+    if not _is_valid_port(s[d_start:p]):
+        return False
+    return not _has_colon_follow_at(s, p) and not _has_dot_digit_follow_at(s, p)
+
+
+def _trim_port_range_continuation(port: str, s: str, port_start: int, end: int) -> tuple[str, int]:
+    """Mirror Go trimPortRangeContinuation line-for-line."""
+    if not port:
+        return port, end
+    if _has_colon_follow_at(s, end) and not _has_leading_v4_tail_at(s, end + 1):
+        sep = max(port.rfind("-"), port.rfind("_"))
+        if sep >= 0 and _has_leading_ipv6_prefix_at(s, port_start + sep + 1):
+            trim_sep = sep
+            while trim_sep > 0 and port[trim_sep - 1] in "-_":
+                trim_sep -= 1
+            if not _has_overlong_colon_hex_groups(s, port_start + sep + 1) or (
+                trim_sep > 0
+                and _is_valid_port(port[:trim_sep])
+                and _has_leading_uncompressed_v6_port_at(s, port_start + sep + 1)
+            ):
+                if trim_sep > 0:
+                    return port[:trim_sep], port_start + trim_sep
+                return "", port_start - 1
+    elif _has_dot_digit_follow_at(s, end):
+        sep = max(port.rfind("-"), port.rfind("_"))
+        if sep >= 0 and _has_leading_v4_end_at(s, port_start + sep + 1):
+            while sep > 0 and port[sep - 1] in "-_":
+                sep -= 1
+            if sep > 0:
+                return port[:sep], port_start + sep
+            return "", port_start - 1
+    elif _starts_with_bracketed_v6_prefix(s, end):
+        sep = len(port)
+        while sep > 0 and port[sep - 1] in "-_":
+            sep -= 1
+        if sep < len(port):
+            if sep > 0:
+                return port[:sep], port_start + sep
+            return "", port_start - 1
+    return port, end
+
+
+def _has_zone_embedded_v4_range(cand: str, s: str, cand_start: int) -> bool:
+    """Mirror Go hasZoneEmbeddedV4Range line-for-line."""
+    pct_idx = cand.find("%")
+    if pct_idx < 0:
+        return False
+    zone = cand[pct_idx + 1 :]
+    zone_start = cand_start + pct_idx + 1
+    next_dash = zone.find("-")
+    next_under = zone.find("_")
+    while next_dash >= 0 or next_under >= 0:
+        if next_dash >= 0 and (next_under < 0 or next_dash < next_under):
+            idx = next_dash
+            next_dash = zone.find("-", idx + 1)
+        else:
+            idx = next_under
+            next_under = zone.find("_", idx + 1)
+        if _has_leading_v4_end_at(s, zone_start + idx + 1):
+            return True
+    return False
+
+
+def _trim_zone_range_continuation(
+    cand: str, port: str, s: str, cand_start: int, end: int
+) -> tuple[str, str, int, bool]:
+    """Mirror Go trimZoneRangeContinuation line-for-line."""
+    pct_idx = cand.find("%")
+    if pct_idx < 0:
+        return cand, port, end, False
+    zone = cand[pct_idx + 1 :]
+    zone_start = cand_start + pct_idx + 1
+
+    # 1. Embedded IPv4 quad after [-_] inside %zone (e.g., fe80::1%eth0-10.20.30.40[:8080]).
+    next_dash = zone.find("-")
+    next_under = zone.find("_")
+    while next_dash >= 0 or next_under >= 0:
+        if next_dash >= 0 and (next_under < 0 or next_dash < next_under):
+            idx = next_dash
+            next_dash = zone.find("-", idx + 1)
+        else:
+            idx = next_under
+            next_under = zone.find("_", idx + 1)
+        if _has_leading_v4_end_at(s, zone_start + idx + 1):
+            sep = idx
+            while sep > 0 and zone[sep - 1] in "-_":
+                sep -= 1
+            if sep > 0:
+                return cand[: pct_idx + 1 + sep], "", zone_start + sep, False
+            return cand[:pct_idx], "", cand_start + pct_idx, False
+
+    # 2. IPv6 continuation following %zone (directly or across a stolen u_port).
+    if _has_colon_follow_at(s, end) and not _has_leading_v4_tail_at(s, end + 1):
+        port_start = cand_start + len(cand) + 1
+        if (
+            port
+            and _is_valid_port(port)
+            and _has_overlong_colon_hex_groups(s, port_start)
+            and _has_leading_ipv6_prefix_at(s, end + 1)
+        ):
+            return cand, port, end, False
+        sep = max(zone.rfind("-"), zone.rfind("_"), zone.rfind("."), zone.rfind("%"))
+        if sep >= 0 and _has_leading_ipv6_prefix_at(s, zone_start + sep + 1):
+            if _has_overlong_colon_hex_groups(s, zone_start + sep + 1):
+                return cand, port, end, False
+            is_dot = zone[sep] == "."
+            if not is_dot:
+                while sep > 0 and zone[sep - 1] in "-_%":
+                    sep -= 1
+            if sep > 0:
+                return cand[: pct_idx + 1 + sep], "", zone_start + sep, is_dot
+            return cand[:pct_idx], "", cand_start + pct_idx, False
+        if (
+            not (port and _has_leading_ipv6_prefix_at(s, port_start))
+            and _has_leading_ipv6_prefix_at(s, zone_start)
+            and not _has_overlong_colon_hex_groups(s, zone_start)
+        ):
+            return cand[:pct_idx], "", cand_start + pct_idx, False
+
+    # 3. Trailing [-_] in %zone immediately before bracketed IPv6.
+    if not port and _starts_with_bracketed_v6_prefix(s, end):
+        sep = len(zone)
+        while sep > 0 and zone[sep - 1] in "-_":
+            sep -= 1
+        if sep < len(zone):
+            if sep > 0:
+                return cand[: pct_idx + 1 + sep], "", zone_start + sep, False
+            return cand[:pct_idx], "", cand_start + pct_idx, False
+
+    return cand, port, end, False
+
+
+def _normalize_ipv6_zone(raw: str) -> str:
+    """Decode RFC 6874 '%25' -> '%' at the first '%' only when a non-empty zone follows."""
+    if ":" not in raw:
+        return raw
+    pct = raw.find("%")
+    if pct >= 0 and raw.startswith("%25", pct) and len(raw) > pct + 3:
+        return raw[: pct + 1] + raw[pct + 3 :]
+    return raw
+
+
+def _is_valid_ipv6_str(cand: str) -> bool:
+    if not cand:
+        return False
+    if "%" in cand:
+        norm = _normalize_ipv6_zone(cand)
+        ip_part, zone_part = norm.split("%", 1)
+        if not zone_part:
+            return False
+        try:
+            socket.inet_pton(socket.AF_INET6, ip_part)
+        except OSError:
+            return False
+        return True
+    try:
+        socket.inet_pton(socket.AF_INET6, cand)
+    except OSError:
+        return False
+    return True
+
+
 def _parse_ip_addr(raw: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
-    norm = raw.replace("%25", "%", 1) if ":" in raw and "%25" in raw else raw
+    norm = _normalize_ipv6_zone(raw)
+    if ":" in norm and "%" in norm:
+        ip_part, zone_part = norm.split("%", 1)
+        if not zone_part:
+            raise ValueError(f"empty IPv6 zone in {raw!r}")
+        if "%" in zone_part:
+            # Mirror Go netip.ParseAddr, which accepts any non-empty zone string
+            # (including pct-encoded zones containing '%'); preserve non-None
+            # scope_id so _is_doc_redacted_ip rejects zoned addresses.
+            base = ipaddress.IPv6Address(ip_part)
+            return ipaddress.IPv6Address(f"{base.compressed}%z")
     return ipaddress.ip_address(norm)
 
 
@@ -995,60 +1343,242 @@ class Redactor:
 
         return "".join(out)
 
+    def _redact_ipv6_in_chunk(self, s: str, *, scan_already_redacted: bool = False) -> str:
+        """Mirror Go redactIPv6InChunk line-for-line in strict O(N) time."""
+        n = len(s)
+        parts: list[str] = []
+        pos = 0
+        search_pos = 0
+        v6_search = _IPV6_RE.search
+        alnum_match = _ASCII_ALNUM_RUN_RE.match
+        tail_match = _ASCII_TAIL_RUN_RE.match
+        alnum_chars = _ASCII_ALNUM
+
+        while search_pos < n:
+            m = v6_search(s, search_pos)
+            if m is None:
+                break
+            start = m.start()
+            end = m.end()
+
+            # Bracketed branch: [b_addr](:b_port)?
+            b_addr = m.group("b_addr")
+            if b_addr is not None:
+                b_addr_start, b_addr_end = m.span("b_addr")
+                if _has_zone_embedded_v4_range(b_addr, s, b_addr_start):
+                    search_pos = start + 1
+                    continue
+                port = ""
+                b_port = m.group("b_port")
+                if b_port is not None:
+                    port_start = m.start("b_port")
+                    port, end = _trim_port_range_continuation(b_port, s, port_start, end)
+                    if port and (
+                        (
+                            _has_dot_digit_follow_at(s, end)
+                            and (_is_valid_port(port) or _has_leading_v4_tail_at(s, port_start))
+                        )
+                        or (
+                            _has_colon_follow_at(s, end)
+                            and not _has_leading_v4_tail_at(s, end + 1)
+                            and _has_leading_ipv6_prefix_at(s, port_start)
+                            and not (
+                                _is_valid_port(port)
+                                and _has_overlong_colon_hex_groups(s, port_start)
+                                and _has_leading_ipv6_prefix_at(s, end + 1)
+                            )
+                        )
+                    ):
+                        port = ""
+                        end = b_addr_end + 1
+                red_ip = self._redact_ipv6_cand_for_scan(
+                    b_addr, scan_already_redacted=scan_already_redacted
+                )
+                if red_ip is None:
+                    search_pos = start + 1
+                    continue
+                red = f"[{red_ip}]"
+                if port:
+                    red_port = port if _is_valid_port(port) else self.token(port)
+                    red = f"{red}:{red_port}"
+                parts.append(s[pos:start])
+                parts.append(red)
+                pos = end
+                search_pos = end
+                continue
+
+            # Unbracketed branch: u_addr(:u_port)?
+            if start > 0 and s[start - 1] in alnum_chars:
+                am = alnum_match(s, start)
+                search_pos = am.end() if am is not None else start + 1
+                continue
+            if (
+                pos > 0
+                and start == pos
+                and start + 2 < n
+                and s[start] == ":"
+                and s[start + 1] == ":"
+                and s[start + 2] == ":"
+                and (start + 3 >= n or s[start + 3] != ":")
+            ):
+                search_pos = start + 1
+                continue
+            if start >= 2 and s[start - 2] == ":" and s[start - 1] == ":":
+                search_pos = end
+                continue
+            prev1 = s[start - 1] if start >= 1 else ""
+            if prev1 == ":":
+                win_start = max(pos, start - 6)
+                prefix_win = s[win_start : start - 1]
+                if win_start > pos:
+                    prefix_win = "x" + prefix_win
+                if _HEX_GROUP_BEFORE_COLON_RE.search(prefix_win):
+                    search_pos = end
+                    continue
+            u_addr_start, u_addr_end = m.span("u_addr")
+            cand = m.group("u_addr")
+            if not cand or (
+                cand.startswith("::") and prev1 == ":" and not (pos > 0 and start == pos + 1)
+            ):
+                search_pos = end
+                continue
+            port = ""
+            port_start = -1
+            u_port = m.group("u_port")
+            if u_port is not None:
+                if _has_dot_digit_follow_at(s, end) and _has_leading_v4_tail_at(s, u_addr_end + 1):
+                    end = u_addr_end
+                else:
+                    if cand.endswith(":"):
+                        search_pos = end
+                        continue
+                    port_start = m.start("u_port")
+                    port = u_port
+            elif _has_dot_digit_follow_at(s, end):
+                last_colon = cand.rfind(":")
+                if (
+                    0 < last_colon < len(cand) - 1
+                    and cand[last_colon - 1] != ":"
+                    and _has_leading_v4_tail_at(s, u_addr_start + last_colon + 1)
+                    and _is_valid_ipv6_str(cand[:last_colon])
+                ):
+                    cand = cand[:last_colon]
+                    end = u_addr_start + last_colon
+
+            if end < n and (s[end] in alnum_chars or s[end] in "_-"):
+                next_is_alnum = s[end] in alnum_chars
+                if port:
+                    if next_is_alnum:
+                        search_pos = end
+                        continue
+                else:
+                    tm = tail_match(s, end)
+                    tail_end = tm.end() if tm is not None else end
+                    tail_has_follow = (
+                        _has_colon_follow_at(s, tail_end)
+                        or _has_dot_digit_follow_at(s, tail_end)
+                        or _starts_with_bracketed_v6_prefix(s, tail_end)
+                    )
+                    full_tok = s[start:tail_end]
+                    last_colon = cand.rfind(":")
+                    split_ok = False
+                    if (
+                        (next_is_alnum or not tail_has_follow)
+                        and 0 < last_colon < len(cand) - 1
+                        and cand[last_colon - 1] != ":"
+                        and _is_ascii_hex(cand[last_colon + 1 :])
+                        and _is_valid_ipv6_str(cand[:last_colon])
+                    ):
+                        cand = full_tok[:last_colon]
+                        port = full_tok[last_colon + 1 :]
+                        port_start = u_addr_start + last_colon + 1
+                        end = tail_end
+                        split_ok = True
+                    if not split_ok and next_is_alnum:
+                        am = alnum_match(s, end)
+                        search_pos = am.end() if am is not None else end + 1
+                        continue
+
+            if port:
+                port, end = _trim_port_range_continuation(port, s, port_start, end)
+            cand, port, end, zone_dot_trimmed = _trim_zone_range_continuation(
+                cand, port, s, u_addr_start, end
+            )
+            unambig_cand = "%" in cand or "." in cand
+            if not zone_dot_trimmed and _has_dot_digit_follow_at(s, end):
+                if unambig_cand and port:
+                    if _is_valid_port(port) or _has_leading_v4_tail_at(s, port_start):
+                        port = ""
+                        end = port_start - 1
+                else:
+                    search_pos = end
+                    continue
+            if _has_colon_follow_at(s, end) and not _has_leading_v4_tail_at(s, end + 1):
+                if unambig_cand:
+                    if (
+                        port
+                        and _has_leading_ipv6_prefix_at(s, port_start)
+                        and not (
+                            _is_valid_port(port)
+                            and _has_overlong_colon_hex_groups(s, port_start)
+                            and _has_leading_ipv6_prefix_at(s, end + 1)
+                        )
+                    ):
+                        port = ""
+                        end = port_start - 1
+                elif not (port and _is_valid_port(port) and len(port) == 5):
+                    search_pos = end
+                    continue
+            red_ip = self._redact_ipv6_cand_for_scan(
+                cand, scan_already_redacted=scan_already_redacted
+            )
+            if red_ip is None:
+                search_pos = end
+                continue
+            parts.append(s[pos:start])
+            if port:
+                red_port = port if _is_valid_port(port) else self.token(port)
+                parts.append(f"[{red_ip}]:{red_port}")
+            else:
+                parts.append(red_ip)
+            pos = end
+            search_pos = end
+
+        if pos == 0:
+            return s
+        parts.append(s[pos:])
+        return "".join(parts)
+
+    def _redact_ipv6_cand_for_scan(
+        self, cand: str, *, scan_already_redacted: bool = False
+    ) -> str | None:
+        if "%" in cand:
+            norm_cand = _normalize_ipv6_zone(cand)
+            ip_part, zone_part = norm_cand.split("%", 1)
+            if not zone_part:
+                return None
+            try:
+                packed = socket.inet_pton(socket.AF_INET6, ip_part)
+            except OSError:
+                return None
+            return self._pseudonymize_v6_bytes(packed)
+        try:
+            packed = socket.inet_pton(socket.AF_INET6, cand)
+        except OSError:
+            return None
+        if scan_already_redacted and packed[:4] == _V6_RFC3849_PREFIX:
+            return _canonical_ipv6_bytes(packed)
+        return self._pseudonymize_v6_bytes(packed)
+
     def _redact_plain_chunk(self, chunk: str, *, scan_already_redacted: bool = False) -> str:
         if not chunk:
             return chunk
 
-        s_v6 = chunk
-
-        def repl_v6(m: re.Match[str]) -> str:
-            b_addr = m.group("b_addr")
-            if b_addr is not None:
-                cand = b_addr
-                port = m.group("b_port")
-                bracketed = True
-            else:
-                start = m.start()
-                prev1 = s_v6[start - 1] if start >= 1 else ""
-                prev2 = s_v6[start - 2 : start] if start >= 2 else ""
-                if prev2 == "::":
-                    return m.group(0)
-                if prev1 == ":":
-                    win_start = max(0, start - 6)
-                    prefix_win = s_v6[win_start : start - 1]
-                    if win_start > 0:
-                        prefix_win = "x" + prefix_win
-                    if _HEX_GROUP_BEFORE_COLON_RE.search(prefix_win):
-                        return m.group(0)
-                cand = m.group("u_addr")
-                if not cand or (cand.startswith("::") and prev1 == ":"):
-                    return m.group(0)
-                port = m.group("u_port")
-                bracketed = False
-            if "%" in cand:
-                norm_cand = cand.replace("%25", "%", 1) if "%25" in cand else cand
-                try:
-                    addr = ipaddress.IPv6Address(norm_cand)
-                except ValueError:
-                    return m.group(0)
-                red_ip = self._format_ip_for_scan(
-                    addr, scan_already_redacted=scan_already_redacted
-                )
-            else:
-                try:
-                    packed = socket.inet_pton(socket.AF_INET6, cand)
-                except OSError:
-                    return m.group(0)
-                if scan_already_redacted and packed[:4] == _V6_RFC3849_PREFIX:
-                    red_ip = _canonical_ipv6_bytes(packed)
-                else:
-                    red_ip = self._pseudonymize_v6_bytes(packed)
-            if port:
-                red_port = port if _is_valid_port(port) else self.token(port)
-                return f"[{red_ip}]:{red_port}"
-            return f"[{red_ip}]" if bracketed else red_ip
-
-        out = _IPV6_RE.sub(repl_v6, s_v6) if ":" in s_v6 else s_v6
+        out = (
+            self._redact_ipv6_in_chunk(chunk, scan_already_redacted=scan_already_redacted)
+            if ":" in chunk
+            else chunk
+        )
         out = self._redact_hosts_in_chunk(out)
         s_v4 = out
 
