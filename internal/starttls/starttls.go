@@ -189,6 +189,10 @@ func wrapIOErr(op string, err error) error {
 	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
 		return err
 	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "reset by peer") || strings.Contains(msg, "forcibly closed") {
+		return err
+	}
 	return fmt.Errorf("%w: %s: %w", ErrProtocol, op, err)
 }
 

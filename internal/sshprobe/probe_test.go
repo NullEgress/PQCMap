@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"slices"
@@ -1490,5 +1491,15 @@ func TestSSHClientVersionUserAgent(t *testing.T) {
 		if got != "SSH-2.0-pqcmap-0.1.0" {
 			t.Fatalf("conn %d client banner = %q, want %q", i, got, "SSH-2.0-pqcmap-0.1.0")
 		}
+	}
+}
+
+func TestClassifySSHNetErrWindowsForciblyClosed(t *testing.T) {
+	wsaReset := errors.New("ssh: handshake failed: read tcp 127.0.0.1:49429->127.0.0.1:49426: wsarecv: An existing connection was forcibly closed by the remote host.")
+	if got := classifySSHNetErr(wsaReset); got != "reset" {
+		t.Fatalf("classifySSHNetErr(WSAECONNRESET) = %q, want reset", got)
+	}
+	if got := classifySSHErr(wsaReset); got != "reset" {
+		t.Fatalf("classifySSHErr(WSAECONNRESET) = %q, want reset", got)
 	}
 }

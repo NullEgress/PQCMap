@@ -1347,7 +1347,7 @@ class TestPhase2Round1LensCRemediation:
 
         demo_content = DEMO_ENV_SH.read_text(encoding="utf-8")
         arm_block = (
-            "trap 'stop_demo' EXIT\n"
+            "trap 'stop_demo \"$?\"' EXIT\n"
             "  trap 'exit 129' HUP\n"
             "  trap 'exit 130' INT\n"
             "  trap 'exit 143' TERM"
@@ -2092,7 +2092,7 @@ class TestPhase2Round2LensCRemediation:
 
         # (b) Static trap contract + live HUP(129)/INT(130)/TERM(143) rollback & cleanup.
         demo_content = DEMO_ENV_SH.read_text(encoding="utf-8")
-        assert "trap 'stop_demo' EXIT" in demo_content
+        assert "trap 'stop_demo \"$?\"' EXIT" in demo_content
         assert "trap 'exit 129' HUP" in demo_content
         assert "trap 'exit 130' INT" in demo_content
         assert "trap 'exit 143' TERM" in demo_content

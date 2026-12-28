@@ -312,7 +312,7 @@ mkdir_0700_verified() {
 }
 
 stop_demo() {
-  local prev_rc=$?
+  local prev_rc="${1:-0}"
   local was_rollback="${ROLLBACK_ACTIVE:-0}"
   if [ "$was_rollback" -eq 1 ]; then
     ROLLBACK_ACTIVE=0
@@ -380,7 +380,7 @@ else
   DEMO_DIR="$(mktemp -d -- "$base_tmp/pqcmap-vhs-demo.XXXXXX")"
   PID_FILE="$DEMO_DIR/pids"
   ROLLBACK_ACTIVE=1
-  trap 'stop_demo' EXIT
+  trap 'stop_demo "$?"' EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
@@ -390,14 +390,14 @@ else
 fi
 
 if [ "$ACTION" = "stop" ]; then
-  stop_demo
+  stop_demo 0
   exit 0
 fi
 
 if [ "$AUTO_DIR" -eq 0 ]; then
-  stop_demo
+  stop_demo 0
   ROLLBACK_ACTIVE=1
-  trap 'stop_demo' EXIT
+  trap 'stop_demo "$?"' EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM

@@ -154,6 +154,8 @@ type mockQUICServer struct {
 
 	closeOnce sync.Once
 	done      chan struct{}
+	floodStop chan struct{}
+	floodWG   sync.WaitGroup
 
 	initialSizeViolations  atomic.Int64
 	antiAmpBlocks          atomic.Int64
@@ -201,10 +203,11 @@ func startMockQUICServer(t *testing.T, cfg mockQUICServerConfig) *mockQUICServer
 		t.Fatalf("ListenUDP: %v", err)
 	}
 	s := &mockQUICServer{
-		pc:   pc,
-		addr: pc.LocalAddr().String(),
-		cfg:  cfg,
-		done: make(chan struct{}),
+		pc:        pc,
+		addr:      pc.LocalAddr().String(),
+		cfg:       cfg,
+		done:      make(chan struct{}),
+		floodStop: make(chan struct{}),
 	}
 	go s.serve()
 	t.Cleanup(func() { s.Close() })
@@ -213,9 +216,36 @@ func startMockQUICServer(t *testing.T, cfg mockQUICServerConfig) *mockQUICServer
 
 func (s *mockQUICServer) Close() {
 	s.closeOnce.Do(func() {
+		close(s.floodStop)
 		_ = s.pc.Close()
 		<-s.done
+		s.floodWG.Wait()
 	})
+}
+
+func (s *mockQUICServer) startUDPFlood(raddr *net.UDPAddr) {
+	dst := *raddr
+	s.floodWG.Add(1)
+	go func() {
+		defer s.floodWG.Done()
+		junk := make([]byte, 1200)
+		ticker := time.NewTicker(2 * time.Millisecond)
+		defer ticker.Stop()
+		// Paced 16-datagram bursts (~19 KiB each) stay well under Windows' 64 KiB UDP
+		// loopback SO_RCVBUF so the client actually receives > maxUDPReadDatagrams (128).
+		for range 40 {
+			for range 16 {
+				if _, err := s.pc.WriteToUDP(junk, &dst); err != nil {
+					return
+				}
+			}
+			select {
+			case <-s.floodStop:
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 }
 
 func (s *mockQUICServer) serve() {
@@ -417,26 +447,17 @@ func (s *mockQUICServer) handleDatagram(raddr *net.UDPAddr, st *mockPeerState, d
 					return
 				}
 				if s.cfg.floodUDPOnPQC && tlswire.ClientHelloHasPQCGroup(fullCH) {
-					junk := make([]byte, 1200)
-					for range 200 {
-						_, _ = s.pc.WriteToUDP(junk, raddr)
-					}
+					s.startUDPFlood(raddr)
 					st.closed = true
 					return
 				}
 				if s.cfg.floodUDPOnCNSA2 && !tlswire.ClientHelloOffersOnlyCipher(fullCH, tls.TLS_AES_256_GCM_SHA384) && tlswire.ClientHelloHasCNSA2Group(fullCH) {
-					junk := make([]byte, 1200)
-					for range 900 {
-						_, _ = s.pc.WriteToUDP(junk, raddr)
-					}
+					s.startUDPFlood(raddr)
 					st.closed = true
 					return
 				}
 				if s.cfg.floodUDPOnAES256 && tlswire.ClientHelloOffersOnlyCipher(fullCH, tls.TLS_AES_256_GCM_SHA384) {
-					junk := make([]byte, 1200)
-					for range 900 {
-						_, _ = s.pc.WriteToUDP(junk, raddr)
-					}
+					s.startUDPFlood(raddr)
 					st.closed = true
 					return
 				}

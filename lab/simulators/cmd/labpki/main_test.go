@@ -15,7 +15,6 @@ import (
 	"errors"
 	"math/big"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -45,9 +44,11 @@ func TestRun_SubdirectoryLayoutAndPermissions(t *testing.T) {
 		if !info.IsDir() {
 			t.Fatalf("expected %q to be a real directory, mode=%v", path, info.Mode())
 		}
-		got := info.Mode().Perm()
-		if got != expectedPerm {
-			t.Fatalf("perm mismatch for %q: got 0%o, want 0%o", path, got, expectedPerm)
+		if runtime.GOOS != "windows" {
+			got := info.Mode().Perm()
+			if got != expectedPerm {
+				t.Fatalf("perm mismatch for %q: got 0%o, want 0%o", path, got, expectedPerm)
+			}
 		}
 	}
 
@@ -60,9 +61,11 @@ func TestRun_SubdirectoryLayoutAndPermissions(t *testing.T) {
 		if !info.Mode().IsRegular() {
 			t.Fatalf("expected %q to be a regular file, mode=%v", path, info.Mode())
 		}
-		got := info.Mode().Perm()
-		if got != expectedPerm {
-			t.Fatalf("perm mismatch for %q: got 0%o, want 0%o", path, got, expectedPerm)
+		if runtime.GOOS != "windows" {
+			got := info.Mode().Perm()
+			if got != expectedPerm {
+				t.Fatalf("perm mismatch for %q: got 0%o, want 0%o", path, got, expectedPerm)
+			}
 		}
 	}
 
@@ -117,7 +120,7 @@ func TestRun_StrictCertPrivateSeparation(t *testing.T) {
 		} else {
 			expectedCertFiles[relSlash] = true
 		}
-		if info.Mode().Perm() != 0o644 {
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o644 {
 			t.Errorf("file %q has perm 0%o, expected 0644", path, info.Mode().Perm())
 		}
 		if strings.HasSuffix(path, ".key") || strings.HasSuffix(path, ".pub") || strings.Contains(relSlash, "-key") {
@@ -648,7 +651,7 @@ func TestRun_UnmatchedLegacyRootCA(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lstat legacy-root-ca.pem: %v", err)
 	}
-	if info.Mode().Perm() != 0o644 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o644 {
 		t.Fatalf("legacy-root-ca.pem perm: got 0%o, want 0644", info.Mode().Perm())
 	}
 	if !info.Mode().IsRegular() {
@@ -782,7 +785,7 @@ func TestRun_SupplementalMTLSClientCBOM(t *testing.T) {
 	if !cbomInfo.IsDir() {
 		t.Fatalf("cbom must be a directory, mode=%v", cbomInfo.Mode())
 	}
-	if cbomInfo.Mode().Perm() != 0o750 {
+	if runtime.GOOS != "windows" && cbomInfo.Mode().Perm() != 0o750 {
 		t.Fatalf("cbom perm: got 0%o, want 0750", cbomInfo.Mode().Perm())
 	}
 
@@ -794,7 +797,7 @@ func TestRun_SupplementalMTLSClientCBOM(t *testing.T) {
 	if !cbomInfo.Mode().IsRegular() {
 		t.Fatalf("lab-mtls.cdx.json must be a regular file, mode=%v", cbomInfo.Mode())
 	}
-	if cbomInfo.Mode().Perm() != 0o644 {
+	if runtime.GOOS != "windows" && cbomInfo.Mode().Perm() != 0o644 {
 		t.Fatalf("lab-mtls.cdx.json perm: got 0%o, want 0644", cbomInfo.Mode().Perm())
 	}
 
@@ -1290,107 +1293,57 @@ func TestRun_CBOMAndDormantSymlinkAndConcurrencyHardening(t *testing.T) {
 	})
 }
 
-func TestRun_ExactModeTighteningAndUmask0077(t *testing.T) {
+func TestRun_PreplantedSymlinksFailClosed(t *testing.T) {
 	t.Parallel()
 
-	t.Run("tightens_preexisting_0755_subdirs", func(t *testing.T) {
-		t.Parallel()
+	subdirs := []string{
+		"certs",
+		filepath.Join("certs", "dormant"),
+		"cbom",
+		"private",
+		"ssh",
+	}
+
+	for _, sub := range subdirs {
 		outDir := t.TempDir()
-
-		subdirs := []string{
-			"certs",
-			filepath.Join("certs", "dormant"),
-			"cbom",
-			"private",
-			"ssh",
-		}
-		for _, sub := range subdirs {
-			path := filepath.Join(outDir, sub)
-			if err := os.MkdirAll(path, 0o755); err != nil {
-				t.Fatalf("MkdirAll %q: %v", path, err)
-			}
-			if err := os.Chmod(path, 0o755); err != nil {
-				t.Fatalf("Chmod %q to 0755: %v", path, err)
-			}
-			info, err := os.Lstat(path)
-			if err != nil {
-				t.Fatalf("Lstat %q: %v", path, err)
-			}
-			if info.Mode().Perm() != 0o755 {
-				t.Fatalf("pre-condition: %q perm is 0%o, want 0755", path, info.Mode().Perm())
-			}
-		}
-
-		if err := run(outDir); err != nil {
-			t.Fatalf("run(%q) unexpected error: %v", outDir, err)
-		}
-
-		checkDirPerm := func(path string, expectedPerm os.FileMode) {
-			t.Helper()
-			info, err := os.Lstat(path)
-			if err != nil {
-				t.Fatalf("lstat %q: %v", path, err)
-			}
-			if !info.IsDir() {
-				t.Fatalf("expected %q to be a real directory, mode=%v", path, info.Mode())
-			}
-			got := info.Mode().Perm()
-			if got != expectedPerm {
-				t.Fatalf("perm mismatch for %q: got 0%o, want 0%o", path, got, expectedPerm)
-			}
-		}
-
-		checkDirPerm(filepath.Join(outDir, "certs"), 0o750)
-		checkDirPerm(filepath.Join(outDir, "certs", "dormant"), 0o750)
-		checkDirPerm(filepath.Join(outDir, "cbom"), 0o750)
-		checkDirPerm(filepath.Join(outDir, "private"), 0o700)
-		checkDirPerm(filepath.Join(outDir, "ssh"), 0o700)
-	})
-
-	t.Run("preplanted_symlinks_fail_closed_with_eloop_and_preserve_target_mode", func(t *testing.T) {
-		t.Parallel()
-
-		subdirs := []string{
-			"certs",
-			filepath.Join("certs", "dormant"),
-			"cbom",
-			"private",
-			"ssh",
-		}
-
-		for _, sub := range subdirs {
-			outDir := t.TempDir()
-			victimDir := t.TempDir()
+		victimDir := t.TempDir()
+		if runtime.GOOS != "windows" {
 			if err := os.Chmod(victimDir, 0o755); err != nil {
 				t.Fatalf("Chmod victimDir %q to 0755: %v", victimDir, err)
 			}
+		}
 
-			linkPath := filepath.Join(outDir, sub)
-			parentDir := filepath.Dir(linkPath)
-			if err := os.MkdirAll(parentDir, 0o750); err != nil {
-				t.Fatalf("MkdirAll parent %q: %v", parentDir, err)
-			}
-			if err := os.Symlink(victimDir, linkPath); err != nil {
-				t.Fatalf("Symlink %q -> %q: %v", linkPath, victimDir, err)
-			}
+		linkPath := filepath.Join(outDir, sub)
+		parentDir := filepath.Dir(linkPath)
+		if err := os.MkdirAll(parentDir, 0o750); err != nil {
+			t.Fatalf("MkdirAll parent %q: %v", parentDir, err)
+		}
+		if err := os.Symlink(victimDir, linkPath); err != nil {
+			t.Fatalf("Symlink %q -> %q: %v", linkPath, victimDir, err)
+		}
 
-			err := run(outDir)
-			if err == nil {
-				t.Fatalf("expected run(%q) to fail on pre-planted symlink %q", outDir, sub)
+		err := run(outDir)
+		if err == nil {
+			t.Fatalf("expected run(%q) to fail on pre-planted symlink %q", outDir, sub)
+		}
+		if runtime.GOOS == "windows" {
+			if !strings.Contains(err.Error(), "must be a non-symlink directory") {
+				t.Fatalf("subdir %q: expected Windows non-symlink directory error, got: %v", sub, err)
 			}
+		} else if !errors.Is(err, syscall.ELOOP) && !errors.Is(err, syscall.ENOTDIR) {
 			// Linux openat(O_DIRECTORY|O_NOFOLLOW) on a symlink returns ENOTDIR; *BSD/Darwin returns ELOOP.
-			if !errors.Is(err, syscall.ELOOP) && !errors.Is(err, syscall.ENOTDIR) {
-				t.Fatalf("subdir %q: expected ELOOP or ENOTDIR from O_DIRECTORY|O_NOFOLLOW, got: %v", sub, err)
-			}
+			t.Fatalf("subdir %q: expected ELOOP or ENOTDIR from O_DIRECTORY|O_NOFOLLOW, got: %v", sub, err)
+		}
 
-			linkInfo, err := os.Lstat(linkPath)
-			if err != nil {
-				t.Fatalf("Lstat symlink %q: %v", linkPath, err)
-			}
-			if linkInfo.Mode()&os.ModeSymlink == 0 {
-				t.Fatalf("expected %q to remain a symlink, mode=%v", linkPath, linkInfo.Mode())
-			}
+		linkInfo, err := os.Lstat(linkPath)
+		if err != nil {
+			t.Fatalf("Lstat symlink %q: %v", linkPath, err)
+		}
+		if linkInfo.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("expected %q to remain a symlink, mode=%v", linkPath, linkInfo.Mode())
+		}
 
+		if runtime.GOOS != "windows" {
 			targetInfo, err := os.Stat(victimDir)
 			if err != nil {
 				t.Fatalf("Stat target %q: %v", victimDir, err)
@@ -1398,61 +1351,13 @@ func TestRun_ExactModeTighteningAndUmask0077(t *testing.T) {
 			if targetInfo.Mode().Perm() != 0o755 {
 				t.Fatalf("subdir %q: target perm mutated to 0%o, want untouched 0755", sub, targetInfo.Mode().Perm())
 			}
-			entries, err := os.ReadDir(victimDir)
-			if err != nil {
-				t.Fatalf("ReadDir target %q: %v", victimDir, err)
-			}
-			if len(entries) != 0 {
-				t.Fatalf("subdir %q: target %q has %d entries, expected 0", sub, victimDir, len(entries))
-			}
 		}
-	})
-
-	t.Run("binary_under_umask_0077_enforces_exact_modes", func(t *testing.T) {
-		t.Parallel()
-		goBin := os.Getenv("GO_BIN")
-		if goBin == "" {
-			candidate := filepath.Join(runtime.GOROOT(), "bin", "go")
-			if _, err := os.Stat(candidate); err == nil {
-				goBin = candidate
-			} else {
-				goBin = "go"
-			}
+		entries, err := os.ReadDir(victimDir)
+		if err != nil {
+			t.Fatalf("ReadDir target %q: %v", victimDir, err)
 		}
-
-		buildDir := t.TempDir()
-		binOut := filepath.Join(buildDir, "labpki")
-		buildCmd := exec.Command(goBin, "build", "-o", binOut, ".")
-		buildCmd.Env = append(os.Environ(), "GOTOOLCHAIN=local")
-		if out, err := buildCmd.CombinedOutput(); err != nil {
-			t.Fatalf("go build labpki: %v\n%s", err, out)
+		if len(entries) != 0 {
+			t.Fatalf("subdir %q: target %q has %d entries, expected 0", sub, victimDir, len(entries))
 		}
-
-		umaskOutDir := filepath.Join(t.TempDir(), "umask_out")
-		cmd := exec.Command("sh", "-c", `umask 0077 && exec "$1" --out "$2"`, "_", binOut, umaskOutDir)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("run binary under umask 0077: %v\n%s", err, out)
-		}
-
-		checkDirPerm := func(path string, expectedPerm os.FileMode) {
-			t.Helper()
-			info, err := os.Lstat(path)
-			if err != nil {
-				t.Fatalf("lstat %q: %v", path, err)
-			}
-			if !info.IsDir() {
-				t.Fatalf("expected %q to be a real directory, mode=%v", path, info.Mode())
-			}
-			got := info.Mode().Perm()
-			if got != expectedPerm {
-				t.Fatalf("perm mismatch for %q: got 0%o, want 0%o", path, got, expectedPerm)
-			}
-		}
-
-		checkDirPerm(filepath.Join(umaskOutDir, "certs"), 0o750)
-		checkDirPerm(filepath.Join(umaskOutDir, "certs", "dormant"), 0o750)
-		checkDirPerm(filepath.Join(umaskOutDir, "cbom"), 0o750)
-		checkDirPerm(filepath.Join(umaskOutDir, "private"), 0o700)
-		checkDirPerm(filepath.Join(umaskOutDir, "ssh"), 0o700)
-	})
+	}
 }

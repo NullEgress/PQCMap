@@ -231,7 +231,7 @@ func TestCLIFailOnGatesOutputExcludeAndTargetsFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected output file %s: %v", outPath, err)
 	}
-	if fi.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("expected atomic output mode 0600, got %o", fi.Mode().Perm())
 	}
 	raw, err := os.ReadFile(outPath)

@@ -278,15 +278,25 @@ func TestWriteErrorDoesNotDeadlockAndExclusionBlocksDial(t *testing.T) {
 	}
 }
 
+func pinLocalhostForTest(t *testing.T) netip.Addr {
+	t.Helper()
+	addr, err := resolveTargetIP(context.Background(), "localhost", target.Exclusions{}, 2*time.Second)
+	if err != nil {
+		t.Fatalf("resolve localhost for test: %v", err)
+	}
+	return addr
+}
+
 func TestPerIPAliasConcurrencyLimit(t *testing.T) {
-	// C2-04 / C2-11: tls://127.0.0.1:p and tls://localhost:p share one pinned IP slot -> maxActive == 1.
+	// C2-04 / C2-11: pinned literal loopback IP and tls://localhost:p share one pinned IP slot -> maxActive == 1.
+	pinned := pinLocalhostForTest(t)
 	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		t.Fatal(err)
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(5), Subject: pkix.Name{CommonName: "localhost"},
-		DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+		DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		SignatureAlgorithm: x509.MLDSA87,
@@ -295,7 +305,7 @@ func TestPerIPAliasConcurrencyLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+	ln, err := tls.Listen("tcp", net.JoinHostPort(pinned.String(), "0"), &tls.Config{
 		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
 		MinVersion:   tls.VersionTLS13,
 	})
@@ -331,9 +341,9 @@ func TestPerIPAliasConcurrencyLimit(t *testing.T) {
 	_, pStr, _ := net.SplitHostPort(ln.Addr().String())
 	p, _ := strconv.Atoi(pStr)
 	specs := []target.Spec{
-		{Scheme: "tls", Host: "127.0.0.1", Port: p},
+		{Scheme: "tls", Host: pinned.String(), Port: p},
 		{Scheme: "tls", Host: "localhost", Port: p},
-		{Scheme: "tls", Host: "127.0.0.1", Port: p, SNI: "vhost.example"},
+		{Scheme: "tls", Host: pinned.String(), Port: p, SNI: "vhost.example"},
 	}
 	var buf bytes.Buffer
 	summary, err := Run(context.Background(), specs, Config{
@@ -616,13 +626,14 @@ func TestDirectRunHostExclusionAndNormalizedHostGate(t *testing.T) {
 	}
 
 	// Live Run concurrency enforcement across LOCALHOST. and localhost.
+	pinned := pinLocalhostForTest(t)
 	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		t.Fatal(err)
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(19), Subject: pkix.Name{CommonName: "localhost"},
-		DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+		DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		SignatureAlgorithm: x509.MLDSA87,
@@ -631,7 +642,7 @@ func TestDirectRunHostExclusionAndNormalizedHostGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tlsLn, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+	tlsLn, err := tls.Listen("tcp", net.JoinHostPort(pinned.String(), "0"), &tls.Config{
 		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
 		MinVersion:   tls.VersionTLS13,
 	})
@@ -895,7 +906,7 @@ func TestScannerWriteAtomicFileSymlinkTraversalHardening(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("expected mode 0600, got %#o", fi.Mode().Perm())
 	}
 }

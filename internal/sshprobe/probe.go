@@ -857,7 +857,7 @@ func classifySSHNetErr(err error) string {
 	}
 	msg := strings.ToLower(err.Error())
 	switch {
-	case strings.Contains(msg, "reset by peer"):
+	case strings.Contains(msg, "reset by peer"), strings.Contains(msg, "forcibly closed"):
 		return "reset"
 	case strings.Contains(msg, "timeout"), strings.Contains(msg, "deadline exceeded"):
 		return "timeout"

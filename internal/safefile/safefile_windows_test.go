@@ -267,7 +267,8 @@ func TestOpenDirNoFollowWithShare_CanonicalFinalPathAndParentTraversal(t *testin
 	}
 
 	// Physical ".." traversal computes parent of canonical \\?\ path (never appends \.. onto \\?\).
-	dotDotPath := filepath.Join(deepDir, "..", "..", "sibling")
+	// Use raw backslash concatenation (not filepath.Join, which lexically cleans "..").
+	dotDotPath := deepDir + `\..\..\sibling`
 	sibH, sibFinal, err := openDirNoFollowWithShare(dotDotPath, false, noShareDelete)
 	if err != nil {
 		t.Fatalf("openDirNoFollowWithShare(%q) with physical .. failed: %v", dotDotPath, err)
@@ -301,8 +302,8 @@ func TestOpenDirNoFollowWithShare_CanonicalFinalPathAndParentTraversal(t *testin
 		}
 	}
 
-	// create=true must still reject ".." before creating anything.
-	if h, _, cerr := openDirNoFollowWithShare(filepath.Join(base, "alpha", "..", "forbidden"), true, noShareDelete); cerr == nil {
+	// create=true must still reject ".." before creating anything (raw uncleaned path).
+	if h, _, cerr := openDirNoFollowWithShare(base+`\alpha\..\forbidden`, true, noShareDelete); cerr == nil {
 		_ = windows.CloseHandle(h)
 		t.Fatal("expected create=true to reject .. segment")
 	}
@@ -329,7 +330,7 @@ func TestOpenDirNoFollowWithShare_CanonicalFinalPathAndParentTraversal(t *testin
 	// Symlink directory followed by ".." must fail closed (never lexically collapsed).
 	symAlpha := filepath.Join(base, "sym_alpha")
 	if err := os.Symlink(filepath.Join(base, "alpha"), symAlpha); err == nil {
-		if h, _, serr := openDirNoFollowWithShare(filepath.Join(symAlpha, "..", "alpha"), false, noShareDelete); serr == nil {
+		if h, _, serr := openDirNoFollowWithShare(symAlpha+`\..\alpha`, false, noShareDelete); serr == nil {
 			_ = windows.CloseHandle(h)
 			t.Fatal("expected symlink segment preceding .. to be rejected")
 		}
@@ -533,7 +534,7 @@ func TestOpenRegularReadOnly_PinnedParentAndRejections(t *testing.T) {
 	}
 
 	// Physical ".." path through a real child directory back to pinnedDir succeeds.
-	fDotDot, err := OpenRegularReadOnly(filepath.Join(subDir, "..", "cert.pem"))
+	fDotDot, err := OpenRegularReadOnly(subDir + `\..\cert.pem`)
 	if err != nil {
 		t.Fatalf("OpenRegularReadOnly via physical .. failed: %v", err)
 	}
