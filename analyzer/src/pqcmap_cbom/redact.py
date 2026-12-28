@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import hmac
 import ipaddress
+import json
 import os
 import re
 import secrets
@@ -1684,3 +1686,551 @@ class Redactor:
                 )
             )
         return "".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# Lab telemetry bridge-IP sanitizer (private-IP-only RFC 5737 mapping)
+# ---------------------------------------------------------------------------
+
+_BRIDGE_PRIVATE_V4_NETS = (
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+    ipaddress.IPv4Network("100.64.0.0/10"),
+    ipaddress.IPv4Network("169.254.0.0/16"),
+)
+_BRIDGE_PRIVATE_V6_NETS = (
+    ipaddress.IPv6Network("fc00::/7"),
+    ipaddress.IPv6Network("fe80::/10"),
+)
+_BRIDGE_H4 = r"[0-9a-fA-F]{1,4}"
+_BRIDGE_V4_TAIL = r"(?:\d{1,3}\.){3}\d{1,3}"
+_BRIDGE_V6_ZONE = r"(?:%+[0-9a-zA-Z_]+(?:[.-][0-9a-zA-Z_]+)*)?"
+_BRIDGE_V6_BRACKET_ZONE = r"(?:%[0-9a-zA-Z_.:@-]+)?"
+_BRIDGE_V6_CORE_NO_ZONE = (
+    r"(?:"
+    rf"(?:{_BRIDGE_H4}:){{6}}(?:{_BRIDGE_V4_TAIL}|{_BRIDGE_H4}:{_BRIDGE_H4})"
+    rf"|::(?:(?:{_BRIDGE_H4}:){{0,5}}{_BRIDGE_V4_TAIL}|{_BRIDGE_H4}(?::{_BRIDGE_H4}){{0,6}})?"
+    rf"|(?:{_BRIDGE_H4}:){{7}}:"
+    rf"|(?:{_BRIDGE_H4}:){{6}}:(?:{_BRIDGE_H4})?"
+    rf"|(?:{_BRIDGE_H4}:){{5}}:(?:{_BRIDGE_V4_TAIL}|{_BRIDGE_H4}(?::{_BRIDGE_H4})?)?"
+    rf"|(?:{_BRIDGE_H4}:){{4}}:(?:(?:{_BRIDGE_H4}:)?{_BRIDGE_V4_TAIL}|{_BRIDGE_H4}(?::{_BRIDGE_H4}){{0,2}})?"
+    rf"|(?:{_BRIDGE_H4}:){{3}}:(?:(?:{_BRIDGE_H4}:){{0,2}}{_BRIDGE_V4_TAIL}|{_BRIDGE_H4}(?::{_BRIDGE_H4}){{0,3}})?"
+    rf"|(?:{_BRIDGE_H4}:){{2}}:(?:(?:{_BRIDGE_H4}:){{0,3}}{_BRIDGE_V4_TAIL}|{_BRIDGE_H4}(?::{_BRIDGE_H4}){{0,4}})?"
+    rf"|{_BRIDGE_H4}::(?:(?:{_BRIDGE_H4}:){{0,4}}{_BRIDGE_V4_TAIL}|{_BRIDGE_H4}(?::{_BRIDGE_H4}){{0,5}})?"
+    r")"
+)
+_BRIDGE_V6_CORE = rf"{_BRIDGE_V6_CORE_NO_ZONE}{_BRIDGE_V6_ZONE}"
+_BRIDGE_V6_BRACKET_CORE = rf"{_BRIDGE_V6_CORE_NO_ZONE}{_BRIDGE_V6_BRACKET_ZONE}"
+_BRIDGE_IPV6_TOKEN_RE = re.compile(
+    rf"\[(?P<b_addr>{_BRIDGE_V6_BRACKET_CORE})\]"
+    rf"|(?<![0-9a-zA-Z])(?P<u_addr>{_BRIDGE_V6_CORE})(?::(?P<u_port>\d{{1,5}}))?(?![0-9a-zA-Z])",
+    re.ASCII,
+)
+_BRIDGE_NEXT_HEX_GROUP_RE = re.compile(
+    r":(?::[0-9a-fA-F]{1,4}(?![0-9a-zA-Z])|[0-9a-fA-F]{1,4}(?![0-9a-zA-Z]))",
+    re.ASCII,
+)
+_BRIDGE_BRACKET_ZONE_DASH_HEX_COLON_RE = re.compile(r"-[0-9a-fA-F]{1,4}:", re.ASCII)
+_BRIDGE_IPV4_AT_END_RE = re.compile(
+    r"(?<![a-zA-Z0-9.])((?:\d{1,3}\.){3}\d{1,3})\Z",
+    re.ASCII,
+)
+_BRIDGE_V6_ADDR_CHARS = frozenset("0123456789abcdefABCDEF:.")
+_BRIDGE_LABEL_BOUNDARY_CHARS = frozenset(
+    "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.-%"
+)
+_BRIDGE_ZONE_SCAN_CHARS = frozenset(
+    "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.:@-"
+)
+
+
+def _is_bridge_valid_port(port: str) -> bool:
+    return bool(port) and not port.startswith("0") and _is_valid_port(port)
+
+
+def _canonical_private_ip(raw: str) -> str | None:
+    stripped = raw.split("%", 1)[0]
+    try:
+        addr = ipaddress.ip_address(stripped)
+    except ValueError:
+        return None
+    if isinstance(addr, ipaddress.IPv4Address):
+        if any(addr in net for net in _BRIDGE_PRIVATE_V4_NETS):
+            return str(addr)
+        return None
+    mapped = addr.ipv4_mapped
+    if mapped is not None and any(mapped in net for net in _BRIDGE_PRIVATE_V4_NETS):
+        return str(mapped)
+    if any(addr in net for net in _BRIDGE_PRIVATE_V6_NETS):
+        return addr.compressed
+    return None
+
+
+def _build_bridge_ip_mapping(found_ips: set[str]) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    used_slots: set[int] = set()
+    span = 250 - 10 + 1
+    for canon in sorted(found_ips):
+        digest = hashlib.sha256(canon.encode("ascii")).digest()
+        start = (int.from_bytes(digest[:4], "big") % span) + 10
+        chosen = None
+        for offset in range(span):
+            cand = 10 + ((start - 10 + offset) % span)
+            if cand not in used_slots:
+                chosen = cand
+                break
+        if chosen is None:
+            raise ValueError("more than 241 distinct bridge IPs encountered in lab telemetry")
+        used_slots.add(chosen)
+        mapping[canon] = f"192.0.2.{chosen}"
+    return mapping
+
+
+def _is_bridge_ipv6_before(text: str, end_idx: int) -> bool:
+    j = end_idx - 1
+    while j >= 0 and text[j] in _BRIDGE_V6_ADDR_CHARS:
+        j -= 1
+    tok = text[j + 1 : end_idx]
+    if ":" not in tok:
+        return False
+    if tok.startswith(":") and not tok.startswith("::"):
+        tok = tok[1:]
+        if ":" not in tok:
+            return False
+    try:
+        ipaddress.IPv6Address(tok)
+        return True
+    except ValueError:
+        return False
+
+
+def _is_bridge_ipv6_range_dash(text: str, dash_idx: int) -> bool:
+    if dash_idx <= 0:
+        return False
+    if text[dash_idx - 1] == "]":
+        open_idx = text.rfind("[", max(0, dash_idx - 128), dash_idx - 1)
+        if open_idx == -1:
+            return False
+        inner = text[open_idx + 1 : dash_idx - 1].split("%", 1)[0]
+        try:
+            ipaddress.IPv6Address(inner)
+            return True
+        except ValueError:
+            return False
+    if _is_bridge_ipv6_before(text, dash_idx):
+        return True
+    z = dash_idx - 1
+    floor = max(0, dash_idx - 65)
+    while z >= floor and text[z] in _BRIDGE_ZONE_SCAN_CHARS:
+        z -= 1
+    if z > 0 and text[z] == "%" and z < dash_idx - 1:
+        return _is_bridge_ipv6_before(text, z)
+    return False
+
+
+def _is_bridge_preceded_by_endpoint_colon(text: str, start: int) -> bool:
+    if start < 2 or text[start - 1] != ":":
+        return False
+    if text[start - 2] == "]":
+        return True
+    win_start = max(0, start - 17)
+    m_v4 = _BRIDGE_IPV4_AT_END_RE.search(text[win_start : start - 1])
+    if m_v4 is None:
+        return False
+    try:
+        ipaddress.IPv4Address(m_v4.group(1))
+        return True
+    except ValueError:
+        return False
+
+
+def _is_bridge_non_continuation_boundary(text: str, idx: int) -> bool:
+    if idx <= 0:
+        return False
+    ch = text[idx - 1]
+    if ch not in _BRIDGE_LABEL_BOUNDARY_CHARS:
+        return False
+    return not (ch == "-" and _is_bridge_ipv6_range_dash(text, idx - 1))
+
+
+def _is_bridge_mid_label_start(text: str, start: int) -> bool:
+    if start <= 0:
+        return False
+    ch = text[start - 1]
+    if ch in {"_", ".", "%"}:
+        return True
+    return ch == "-" and not _is_bridge_ipv6_range_dash(text, start - 1)
+
+
+def _is_bridge_ipv6_continuation_prefix(text: str, start: int, consumed_end: int) -> bool:
+    if start <= consumed_end or start <= 0 or text[start - 1] != ":":
+        return False
+    if start - 1 <= consumed_end:
+        return False
+    if start >= 2 and text[start - 2] == ":":
+        dc = start - 2
+        if dc <= consumed_end:
+            return False
+        if not _is_bridge_non_continuation_boundary(text, dc):
+            return True
+        j = dc
+        while j > consumed_end and dc - j < 4 and text[j - 1] in _ASCII_HEX:
+            j -= 1
+        return j < dc and not _is_bridge_non_continuation_boundary(text, j)
+    c = start - 1
+    j = c
+    while j > consumed_end and c - j < 4 and text[j - 1] in _ASCII_HEX:
+        j -= 1
+    if j >= c:
+        return False
+    if _is_bridge_non_continuation_boundary(text, j):
+        return False
+    if _is_bridge_preceded_by_endpoint_colon(text, j):
+        port_tok = text[j:c]
+        if _is_bridge_valid_port(port_tok) or port_tok == "0":
+            return False
+    return True
+
+
+def _has_unsafe_bracket_zone(b_addr: str, text: str, b_addr_start: int) -> bool:
+    pct_idx = b_addr.find("%")
+    if pct_idx < 0:
+        return False
+    zone = b_addr[pct_idx + 1 :]
+    zone_start = b_addr_start + pct_idx + 1
+    if (
+        "::" in zone
+        or _BRIDGE_BRACKET_ZONE_DASH_HEX_COLON_RE.search(zone) is not None
+        or _has_zone_embedded_v4_range(b_addr, text, b_addr_start)
+        or _IPV4_RE.search(zone) is not None
+        or _has_leading_ipv6_prefix_at(text, zone_start)
+    ):
+        return True
+    for idx, ch in enumerate(zone):
+        if ch in "-_.:@" and _has_leading_ipv6_prefix_at(text, zone_start + idx + 1):
+            return True
+    return False
+
+
+def _leading_v6_is_private_at(text: str, idx: int) -> bool:
+    m = _BRIDGE_IPV6_TOKEN_RE.match(text, idx)
+    if m is None:
+        return False
+    u_addr = m.group("u_addr")
+    return u_addr is not None and _canonical_private_ip(u_addr) is not None
+
+
+def _is_bridge_preceded_by_endpoint_port_colon(text: str, start: int) -> bool:
+    if start < 3 or text[start - 1] != ":":
+        return False
+    j = start - 1
+    while j > 0 and text[j - 1].isdigit() and (start - 1 - (j - 1)) <= 5:
+        j -= 1
+    port_str = text[j : start - 1]
+    if not port_str or not (_is_bridge_valid_port(port_str) or port_str == "0"):
+        return False
+    return _is_bridge_preceded_by_endpoint_colon(text, j)
+
+
+def _bridge_no_span_advance(
+    text: str,
+    start: int,
+    u_addr: str,
+    match_end: int,
+    consumed_end: int,
+    endpoint_port_end: int,
+) -> tuple[int, int, int]:
+    colon_idx = u_addr.find(":")
+    if colon_idx != -1:
+        if _is_bridge_mid_label_start(text, start):
+            return start + colon_idx + 1, consumed_end, endpoint_port_end
+        if _is_bridge_preceded_by_endpoint_colon(text, start):
+            first_group = u_addr[:colon_idx]
+            if _is_bridge_valid_port(first_group) or first_group == "0":
+                port_end = start + colon_idx
+                return port_end + 1, port_end, port_end
+    return match_end, consumed_end, endpoint_port_end
+
+
+def _iter_private_v6_spans(
+    text: str,
+    unambig_ips: set[str] | None = None,
+) -> list[tuple[int, int, str, bool]]:
+    spans: list[tuple[int, int, str, bool]] = []
+    n = len(text)
+    pos = 0
+    consumed_end = 0
+    endpoint_port_end = -1
+    while (m := _BRIDGE_IPV6_TOKEN_RE.search(text, pos)) is not None:
+        b_addr = m.group("b_addr")
+        if b_addr is not None:
+            if _has_unsafe_bracket_zone(b_addr, text, m.start("b_addr")):
+                pos = m.start() + 1
+                continue
+            canon = _canonical_private_ip(b_addr)
+            if canon is not None:
+                spans.append((m.start(), m.end(), canon, True))
+            pos = m.end()
+            consumed_end = m.end()
+            continue
+
+        u_addr = m.group("u_addr")
+        if u_addr is None:
+            pos = m.end()
+            continue
+        start = m.start("u_addr")
+        u_addr_end = m.end("u_addr")
+        match_end = m.end()
+        u_port = m.group("u_port")
+
+        if "%" in u_addr:
+            pct_idx = u_addr.find("%")
+            zone_start = start + pct_idx + 1
+            while zone_start < u_addr_end and text[zone_start] == "%":
+                zone_start += 1
+            trimmed_cand, trimmed_port, trimmed_end, _ = _trim_zone_range_continuation(
+                u_addr, u_port or "", text, start, match_end
+            )
+            keep_zone_id = (
+                trimmed_cand == u_addr[:pct_idx]
+                and u_port is None
+                and match_end < n
+                and text[match_end] == ":"
+                and (match_end + 1 >= n or text[match_end + 1] != ":")
+                and _has_leading_ipv6_prefix_at(text, match_end + 1)
+                and not (
+                    _leading_v6_is_private_at(text, zone_start)
+                    and not _leading_v6_is_private_at(text, match_end + 1)
+                )
+            )
+            if not keep_zone_id:
+                u_addr = trimmed_cand
+                u_addr_end = start + len(u_addr)
+                match_end = trimmed_end
+                u_port = trimmed_port or None
+
+        if _is_bridge_ipv6_continuation_prefix(text, start, consumed_end):
+            pos, consumed_end, endpoint_port_end = _bridge_no_span_advance(
+                text, start, u_addr, match_end, consumed_end, endpoint_port_end
+            )
+            continue
+        if match_end + 1 < n and text[match_end] == "." and text[match_end + 1].isdigit():
+            pos, consumed_end, endpoint_port_end = _bridge_no_span_advance(
+                text, start, u_addr, match_end, consumed_end, endpoint_port_end
+            )
+            continue
+        unambig_token = "%" in u_addr or "." in u_addr
+        if not unambig_token and _BRIDGE_NEXT_HEX_GROUP_RE.match(text, match_end):
+            pos, consumed_end, endpoint_port_end = _bridge_no_span_advance(
+                text, start, u_addr, match_end, consumed_end, endpoint_port_end
+            )
+            continue
+
+        if u_port is not None:
+            if not _is_bridge_valid_port(u_port) and not (
+                unambig_token or "::" in u_addr or len(u_port) > 4 or u_port == "0"
+            ):
+                pos, consumed_end, endpoint_port_end = _bridge_no_span_advance(
+                    text, start, u_addr, match_end, consumed_end, endpoint_port_end
+                )
+                continue
+            canon = _canonical_private_ip(u_addr)
+            if canon is not None:
+                spans.append((start, u_addr_end, canon, True))
+                pos = match_end
+                consumed_end = match_end
+                if _is_bridge_valid_port(u_port) or u_port == "0":
+                    endpoint_port_end = match_end
+            elif unambig_token and (_is_bridge_valid_port(u_port) or u_port == "0"):
+                pos = match_end
+                consumed_end = match_end
+                endpoint_port_end = match_end
+            else:
+                pos, consumed_end, endpoint_port_end = _bridge_no_span_advance(
+                    text, start, u_addr, match_end, consumed_end, endpoint_port_end
+                )
+            continue
+
+        split_canon: str | None = None
+        split_end = u_addr_end
+        is_unambig = True
+        if not unambig_token and "::" in u_addr:
+            last_colon = u_addr.rfind(":")
+            if last_colon > 0 and u_addr[last_colon - 1] != ":":
+                tail_port = u_addr[last_colon + 1 :]
+                if _is_bridge_valid_port(tail_port):
+                    head_canon = _canonical_private_ip(u_addr[:last_colon])
+                    full_canon = _canonical_private_ip(u_addr)
+                    has_port_ctx = (
+                        (match_end < n and text[match_end] == ":")
+                        or text.startswith("->", match_end)
+                        or (start >= 2 and text[start - 2 : start] in {"->", "//"})
+                        or endpoint_port_end == start - 1
+                        or _is_bridge_preceded_by_endpoint_port_colon(text, start)
+                    )
+                    if head_canon is not None:
+                        if has_port_ctx:
+                            if (
+                                unambig_ips is not None
+                                and full_canon in unambig_ips
+                                and head_canon not in unambig_ips
+                            ):
+                                split_canon = full_canon
+                            else:
+                                split_canon = head_canon
+                                split_end = start + last_colon
+                                is_unambig = False
+                        elif (
+                            unambig_ips is not None
+                            and head_canon in unambig_ips
+                            and full_canon not in unambig_ips
+                        ):
+                            split_canon = head_canon
+                            split_end = start + last_colon
+                            is_unambig = False
+
+        if split_canon is not None:
+            spans.append((start, split_end, split_canon, is_unambig))
+            pos = match_end
+            consumed_end = match_end
+            continue
+
+        canon = _canonical_private_ip(u_addr)
+        if canon is not None:
+            spans.append((start, u_addr_end, canon, True))
+            pos = match_end
+            consumed_end = match_end
+        else:
+            pos, consumed_end, endpoint_port_end = _bridge_no_span_advance(
+                text, start, u_addr, match_end, consumed_end, endpoint_port_end
+            )
+    return spans
+
+
+def _collect_bridge_ips_from_text(
+    text: str,
+    found: set[str],
+    unambig_ips: set[str] | None = None,
+    *,
+    unambig_only: bool = False,
+) -> None:
+    if "." not in text and ":" not in text:
+        return
+    v6_ranges: list[tuple[int, int]] = []
+    if ":" in text:
+        for s_idx, e_idx, canon, is_unambig in _iter_private_v6_spans(text, unambig_ips):
+            v6_ranges.append((s_idx, e_idx))
+            if not unambig_only or is_unambig:
+                found.add(canon)
+    if "." in text:
+        for m in _IPV4_RE.finditer(text):
+            ms, me = m.span(1)
+            if any(vs <= ms and me <= ve for vs, ve in v6_ranges):
+                continue
+            canon = _canonical_private_ip(m.group(1))
+            if canon is not None:
+                found.add(canon)
+
+
+def _rewrite_bridge_ips_in_text(
+    text: str,
+    mapping: dict[str, str],
+    unambig_ips: set[str] | None = None,
+) -> str:
+    if "." not in text and ":" not in text:
+        return text
+    out = text
+    if ":" in out:
+        v6_spans = _iter_private_v6_spans(out, unambig_ips)
+        if v6_spans:
+            parts: list[str] = []
+            pos = 0
+            for s_idx, e_idx, canon, _ in v6_spans:
+                parts.append(out[pos:s_idx])
+                parts.append(mapping.get(canon, out[s_idx:e_idx]))
+                pos = e_idx
+            parts.append(out[pos:])
+            out = "".join(parts)
+
+    if "." in out:
+
+        def _sub_v4(match: re.Match[str]) -> str:
+            raw = match.group(1)
+            canon = _canonical_private_ip(raw)
+            if canon is not None and canon in mapping:
+                return mapping[canon]
+            return raw
+
+        out = _IPV4_RE.sub(_sub_v4, out)
+    return out
+
+
+def _walk_collect_bridge_ips(
+    node: object,
+    found: set[str],
+    unambig_ips: set[str] | None = None,
+    *,
+    unambig_only: bool = False,
+) -> None:
+    if isinstance(node, str):
+        _collect_bridge_ips_from_text(node, found, unambig_ips, unambig_only=unambig_only)
+    elif isinstance(node, dict):
+        for k, v in node.items():
+            if isinstance(k, str):
+                _collect_bridge_ips_from_text(k, found, unambig_ips, unambig_only=unambig_only)
+            _walk_collect_bridge_ips(v, found, unambig_ips, unambig_only=unambig_only)
+    elif isinstance(node, list):
+        for item in node:
+            _walk_collect_bridge_ips(item, found, unambig_ips, unambig_only=unambig_only)
+
+
+def _walk_rewrite_bridge_ips(
+    node: object,
+    mapping: dict[str, str],
+    unambig_ips: set[str] | None = None,
+) -> object:
+    if isinstance(node, str):
+        return _rewrite_bridge_ips_in_text(node, mapping, unambig_ips)
+    if isinstance(node, dict):
+        return {
+            (
+                _rewrite_bridge_ips_in_text(k, mapping, unambig_ips)
+                if isinstance(k, str)
+                else k
+            ): _walk_rewrite_bridge_ips(v, mapping, unambig_ips)
+            for k, v in node.items()
+        }
+    if isinstance(node, list):
+        return [_walk_rewrite_bridge_ips(item, mapping, unambig_ips) for item in node]
+    return node
+
+
+def sanitize_bridge_ips(jsonl_texts: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
+    """Deterministically rewrite private/bridge IPs in lab JSONL to RFC 5737 192.0.2.10..250."""
+    parsed: dict[str, list[object]] = {}
+    unambig_ips: set[str] = set()
+    for name, content in sorted(jsonl_texts.items()):
+        records: list[object] = []
+        for line in content.splitlines():
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            _walk_collect_bridge_ips(rec, unambig_ips, unambig_only=True)
+            records.append(rec)
+        parsed[name] = records
+
+    found: set[str] = set()
+    for records in parsed.values():
+        for rec in records:
+            _walk_collect_bridge_ips(rec, found, unambig_ips, unambig_only=False)
+
+    mapping = _build_bridge_ip_mapping(found)
+    sanitized: dict[str, str] = {}
+    for name, records in parsed.items():
+        lines = [
+            json.dumps(_walk_rewrite_bridge_ips(rec, mapping, unambig_ips), separators=(",", ":"))
+            for rec in records
+        ]
+        sanitized[name] = ("\n".join(lines) + "\n") if lines else ""
+    return sanitized, mapping

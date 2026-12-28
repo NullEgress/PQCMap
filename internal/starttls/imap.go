@@ -19,7 +19,7 @@ func upgradeIMAP(bc *wireguard.BoundedConn) error {
 	br := bufio.NewReaderSize(bc, int(MaxPreTLSReadBytes)+64)
 
 	// 1. Read untagged greeting line.
-	greeting, err := readBoundedLine(br, imapMaxLineLen)
+	greeting, err := readCRLFLine(br, imapMaxLineLen, true)
 	if err != nil {
 		return err
 	}
@@ -45,7 +45,7 @@ func upgradeIMAP(bc *wireguard.BoundedConn) error {
 
 	// 3. Read tagged response lines, skipping untagged '*' lines (while rejecting PREAUTH).
 	for range imapMaxLines {
-		line, err := readBoundedLine(br, imapMaxLineLen)
+		line, err := readCRLFLine(br, imapMaxLineLen, true)
 		if err != nil {
 			return err
 		}

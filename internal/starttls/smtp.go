@@ -49,7 +49,7 @@ func upgradeSMTP(bc *wireguard.BoundedConn) error {
 	}
 	hasSTARTTLS := false
 	for _, line := range lines {
-		if strings.EqualFold(strings.TrimSpace(line), "STARTTLS") {
+		if strings.EqualFold(strings.Trim(line, " \t"), "STARTTLS") {
 			hasSTARTTLS = true
 			break
 		}
@@ -85,7 +85,7 @@ func readSMTPReply(br *bufio.Reader) (int, []string, error) {
 	firstCode := -1
 	var lines []string
 	for range smtpMaxLines {
-		line, err := readBoundedLine(br, smtpMaxLineLen)
+		line, err := readCRLFLine(br, smtpMaxLineLen, true)
 		if err != nil {
 			return 0, nil, err
 		}

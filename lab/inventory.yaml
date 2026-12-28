@@ -2,8 +2,7 @@ services:
   - name: pqc-cnsa2-proxy
     endpoint_pattern: "tls://pqc-cnsa2-proxy:*"
     owner: platform-security
-    image_ref: "alpine:3.21"
-    repo_path: "lab/simulators"
+    image_ref: "alpine@sha256:2dea97a48e36f00d50cb2bb9dda99384da355affd1e2041e85dcf20321d9cc83"
     exposure: dmz
     system_type: nss
     data_retention_years: 10
@@ -14,7 +13,8 @@ services:
   - name: hybrid-partial-proxy
     endpoint_pattern: "tls://hybrid-partial-proxy:*"
     owner: platform-security
-    image_ref: "alpine:3.21"
+    image_ref: "alpine@sha256:2dea97a48e36f00d50cb2bb9dda99384da355affd1e2041e85dcf20321d9cc83"
+    repo_path: "lab/simulators"
     exposure: internet
     system_type: nss
     data_retention_years: 10
@@ -25,6 +25,8 @@ services:
   - name: legacy-tls-server
     endpoint_pattern: "tls://legacy-tls-server:*"
     owner: legacy-ops
+    image_ref: "alpine@sha256:2dea97a48e36f00d50cb2bb9dda99384da355affd1e2041e85dcf20321d9cc83"
+    repo_path: "lab/simulators"
     exposure: internet
     system_type: nss
     data_retention_years: 15
@@ -35,6 +37,8 @@ services:
   - name: middlebox-mtu-sim
     endpoint_pattern: "tls://middlebox-mtu-sim:*"
     owner: neteng
+    image_ref: "alpine@sha256:2dea97a48e36f00d50cb2bb9dda99384da355affd1e2041e85dcf20321d9cc83"
+    repo_path: "lab/simulators"
     exposure: dmz
     system_type: hva
     data_retention_years: 7
@@ -45,6 +49,8 @@ services:
   - name: middlebox-dpi-sim
     endpoint_pattern: "tls://middlebox-dpi-sim:*"
     owner: neteng
+    image_ref: "alpine@sha256:2dea97a48e36f00d50cb2bb9dda99384da355affd1e2041e85dcf20321d9cc83"
+    repo_path: "lab/simulators"
     exposure: dmz
     system_type: hva
     data_retention_years: 7
@@ -55,6 +61,7 @@ services:
   - name: openssh-pqc
     endpoint_pattern: "ssh://openssh-pqc:*"
     owner: infra-ops
+    image_ref: "alpine@sha256:2dea97a48e36f00d50cb2bb9dda99384da355affd1e2041e85dcf20321d9cc83"
     exposure: internal
     system_type: nss
     data_retention_years: 7
@@ -65,9 +72,94 @@ services:
   - name: openssh-legacy
     endpoint_pattern: "ssh://openssh-legacy:*"
     owner: infra-ops
+    image_ref: "alpine@sha256:2dea97a48e36f00d50cb2bb9dda99384da355affd1e2041e85dcf20321d9cc83"
     exposure: internal
     system_type: fce
     data_retention_years: 7
     migration_years: 2
     criticality: medium
     notes: "OpenSSH classical curve25519-sha256 only"
+
+  - name: middlebox-ips-sim
+    endpoint_pattern: "tls://middlebox-ips-sim:*"
+    owner: neteng
+    image_ref: "alpine@sha256:2dea97a48e36f00d50cb2bb9dda99384da355affd1e2041e85dcf20321d9cc83"
+    repo_path: "lab/simulators"
+    exposure: dmz
+    system_type: hva
+    data_retention_years: 7
+    migration_years: 2
+    criticality: high
+    notes: "Stateful IPS appliance rate-limiting repeat probes inside a 600ms window"
+
+  - name: starttls-smtp
+    endpoint_pattern: "smtp://starttls-smtp:*"
+    owner: messaging-ops
+    image_ref: "alpine@sha256:2dea97a48e36f00d50cb2bb9dda99384da355affd1e2041e85dcf20321d9cc83"
+    repo_path: "lab/simulators"
+    exposure: dmz
+    system_type: fce
+    data_retention_years: 7
+    migration_years: 2
+    criticality: high
+    notes: "SMTP STARTTLS relay upgraded from classical to X25519MLKEM768 hybrid KEX"
+
+  - name: starttls-imap
+    endpoint_pattern: "imap://starttls-imap:*"
+    owner: messaging-ops
+    image_ref: "alpine@sha256:2dea97a48e36f00d50cb2bb9dda99384da355affd1e2041e85dcf20321d9cc83"
+    repo_path: "lab/simulators"
+    exposure: internal
+    system_type: fce
+    data_retention_years: 7
+    migration_years: 2
+    criticality: medium
+    notes: "IMAP STARTTLS mail access server with classical RSA-2048 certificate"
+
+  - name: starttls-ldap
+    endpoint_pattern: "ldap://starttls-ldap:*"
+    owner: identity-ops
+    image_ref: "alpine@sha256:2dea97a48e36f00d50cb2bb9dda99384da355affd1e2041e85dcf20321d9cc83"
+    repo_path: "lab/simulators"
+    exposure: internal
+    system_type: hva
+    data_retention_years: 10
+    migration_years: 2
+    criticality: high
+    notes: "LDAP directory service using STARTTLS with classical RSA-2048 certificate"
+
+  - name: starttls-postgres
+    endpoint_pattern: "postgres://starttls-postgres:*"
+    owner: data-platform
+    image_ref: "alpine@sha256:2dea97a48e36f00d50cb2bb9dda99384da355affd1e2041e85dcf20321d9cc83"
+    repo_path: "lab/simulators"
+    exposure: internal
+    system_type: hva
+    data_retention_years: 10
+    migration_years: 2
+    criticality: critical
+    notes: "PostgreSQL SSLRequest endpoint with classical RSA-2048 certificate"
+
+  - name: quic-pqc-proxy
+    endpoint_pattern: "quic://quic-pqc-proxy:*"
+    owner: platform-security
+    image_ref: "alpine@sha256:2dea97a48e36f00d50cb2bb9dda99384da355affd1e2041e85dcf20321d9cc83"
+    repo_path: "lab/simulators"
+    exposure: internet
+    system_type: nss
+    data_retention_years: 10
+    migration_years: 2
+    criticality: critical
+    notes: "UDP QUIC edge proxy upgraded from classical ECDHE to SecP384r1MLKEM1024 with ML-DSA-87 chain"
+
+  - name: h3-udp-mb-sim
+    endpoint_pattern: "h3://h3-udp-mb-sim:*"
+    owner: neteng
+    image_ref: "alpine@sha256:2dea97a48e36f00d50cb2bb9dda99384da355affd1e2041e85dcf20321d9cc83"
+    repo_path: "lab/simulators"
+    exposure: dmz
+    system_type: hva
+    data_retention_years: 7
+    migration_years: 2
+    criticality: high
+    notes: "HTTP/3 UDP middlebox dropping oversized PQC QUIC Initial datagrams"

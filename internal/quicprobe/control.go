@@ -5,13 +5,13 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"time"
 
+	"github.com/NullEgress/PQCMap/internal/quicwire"
 	"github.com/NullEgress/PQCMap/internal/schema"
 	"github.com/NullEgress/PQCMap/internal/tlswire"
 	"github.com/NullEgress/PQCMap/internal/wireguard"
@@ -54,7 +54,7 @@ func buildClassicalQUICClientHello(ctx context.Context, serverName string, alpn 
 		},
 	})
 	defer qc.Close()
-	qc.SetTransportParameters(encodeClientTransportParameters(scid))
+	qc.SetTransportParameters(quicwire.EncodeClientTransportParameters(scid))
 	if err := qc.Start(ctx); err != nil {
 		return nil, fmt.Errorf("start classical QUIC ClientHello: %w", err)
 	}
@@ -81,7 +81,7 @@ func buildClassicalQUICClientHello(ctx context.Context, serverName string, alpn 
 // two 1,200-byte padded QUIC v1 Initial datagrams (2,400 B total), replicating the exact UDP
 // datagram footprint of a multi-datagram PQC Initial flight without any PQC codepoints.
 func buildTwoDatagramInitialSplit(
-	prot *packetProtector,
+	prot *quicwire.PacketProtector,
 	dcid, scid, token []byte,
 	startPN uint64,
 	clientHello []byte,
@@ -92,20 +92,20 @@ func buildTwoDatagramInitialSplit(
 	split := len(clientHello) / 2
 	const pnLen = 2
 
-	f1, err := appendCryptoFrame(nil, 0, clientHello[:split])
+	f1, err := quicwire.AppendCryptoFrame(nil, 0, clientHello[:split])
 	if err != nil {
 		return nil, startPN, 0, err
 	}
-	p1, err := buildInitialPacket(prot, dcid, scid, token, startPN, pnLen, f1, MaxInitialDatagramSize)
+	p1, err := quicwire.BuildInitialPacket(prot, dcid, scid, token, startPN, pnLen, f1, MaxInitialDatagramSize)
 	if err != nil {
 		return nil, startPN, 0, err
 	}
 
-	f2, err := appendCryptoFrame(nil, uint64(split), clientHello[split:])
+	f2, err := quicwire.AppendCryptoFrame(nil, uint64(split), clientHello[split:])
 	if err != nil {
 		return nil, startPN, 0, err
 	}
-	p2, err := buildInitialPacket(prot, dcid, scid, token, startPN+1, pnLen, f2, MaxInitialDatagramSize)
+	p2, err := quicwire.BuildInitialPacket(prot, dcid, scid, token, startPN+1, pnLen, f2, MaxInitialDatagramSize)
 	if err != nil {
 		return nil, startPN, 0, err
 	}
@@ -151,7 +151,7 @@ func runQUICControlProbe(
 		return res
 	}
 
-	secrets, err := deriveInitialSecrets(dcid)
+	secrets, err := quicwire.DeriveInitialSecrets(dcid)
 	if err != nil {
 		res.Status = "error"
 		res.Error = err.Error()
@@ -179,8 +179,8 @@ func runQUICControlProbe(
 		_ = conn.SetDeadline(dl)
 	}
 
-	sendSplit := func(curDCID, token []byte, curSecrets *initialSecretPair) error {
-		dgrams, _, total, serr := buildTwoDatagramInitialSplit(curSecrets.client, curDCID, scid, token, 0, ch)
+	sendSplit := func(curDCID, token []byte, curSecrets *quicwire.InitialSecretPair) error {
+		dgrams, _, total, serr := buildTwoDatagramInitialSplit(curSecrets.Client, curDCID, scid, token, 0, ch)
 		if serr != nil {
 			return serr
 		}
@@ -203,7 +203,7 @@ func runQUICControlProbe(
 		retryCount       int
 		adoptedServerCID bool
 		largestPN        int64 = -1
-		reassembler            = newCryptoReassembler(MaxCryptoReassemblyBytes)
+		reassembler            = quicwire.NewCryptoReassembler(MaxCryptoReassemblyBytes)
 		shBuf            []byte
 		buf              = make([]byte, 65536)
 	)
@@ -218,14 +218,14 @@ func runQUICControlProbe(
 		}
 		rem := buf[:n]
 		for len(rem) > 0 {
-			pkt, next, perr := parseNextPacket(rem)
+			pkt, next, perr := quicwire.ParseNextPacket(rem)
 			if perr != nil {
 				break
 			}
 			rem = next
 
 			switch pkt.Type {
-			case packetTypeVersionNegotiation:
+			case quicwire.PacketTypeVersionNegotiation:
 				if !isValidVersionNegotiation(origDCID, scid, adoptedServerCID, retryCount, pkt) {
 					continue
 				}
@@ -233,7 +233,7 @@ func runQUICControlProbe(
 				res.Error = "server sent Version Negotiation without QUIC v1"
 				return res
 
-			case packetTypeRetry:
+			case quicwire.PacketTypeRetry:
 				// RFC 9000 §17.2.5.2: discard late Retry packets after an authenticated server Initial.
 				if adoptedServerCID {
 					continue
@@ -250,14 +250,14 @@ func runQUICControlProbe(
 				}
 				retryCount++
 				dcid = append([]byte(nil), pkt.SCID...)
-				secrets, err = deriveInitialSecrets(dcid)
+				secrets, err = quicwire.DeriveInitialSecrets(dcid)
 				if err != nil {
 					res.Status = "error"
 					res.Error = err.Error()
 					return res
 				}
 				largestPN = -1
-				reassembler = newCryptoReassembler(MaxCryptoReassemblyBytes)
+				reassembler = quicwire.NewCryptoReassembler(MaxCryptoReassemblyBytes)
 				shBuf = nil
 				if werr := sendSplit(dcid, pkt.Token, secrets); werr != nil {
 					res.Status = classifyControlIOErr(werr, subCtx, parentCtx)
@@ -265,16 +265,16 @@ func runQUICControlProbe(
 					return res
 				}
 
-			case packetTypeInitial:
+			case quicwire.PacketTypeInitial:
 				// RFC 9000 §17.2.2: server Initials MUST have empty Token and matching client SCID.
 				if len(pkt.Token) != 0 || !bytes.Equal(pkt.DCID, scid) {
 					continue
 				}
-				plain, pn, _, uerr := secrets.server.unprotectPacket(pkt.Raw, pkt.PNOffset, largestPN)
+				plain, pn, _, uerr := secrets.Server.UnprotectPacket(pkt.Raw, pkt.PNOffset, largestPN)
 				if uerr != nil {
 					continue
 				}
-				frames, ferr := parseFrames(plain)
+				frames, ferr := quicwire.ParseFramesForPacketType(pkt.Type, plain)
 				if ferr != nil {
 					if wireguard.IsWireLimitErr(ferr) {
 						res.Status = "wire_limit_exceeded"
@@ -329,7 +329,7 @@ func runQUICControlProbe(
 							}
 							// Valid TLS 1.3 ServerHello / HelloRetryRequest proves the server received
 							// both padded classical Initial datagrams cleanly.
-							sendBestEffortInitialClose(conn, secrets.client, dcid, scid, 2)
+							sendBestEffortInitialClose(conn, secrets.Client, dcid, scid, 2)
 							res.Status = "server_hello"
 							return res
 						}
@@ -340,130 +340,15 @@ func runQUICControlProbe(
 	}
 }
 
-// rewriteClientHelloCipherSuites replaces the cipher_suites list in a raw QUIC TLS 1.3
-// ClientHello handshake message (no 5-byte TLS record header) with suites.
-func rewriteClientHelloCipherSuites(ch []byte, suites []uint16) ([]byte, error) {
-	if len(ch) < 42 || ch[0] != 0x01 || len(suites) == 0 {
-		return nil, errors.New("quicprobe: invalid TLS ClientHello message")
-	}
-	bodyLen := int(ch[1])<<16 | int(ch[2])<<8 | int(ch[3])
-	if 4+bodyLen != len(ch) {
-		return nil, errors.New("quicprobe: ClientHello length mismatch")
-	}
-	// Layout: type(1) + len(3) + legacy_version(2) + random(32) + session_id_len(1)
-	sidLen := int(ch[38])
-	csOff := 39 + sidLen
-	if csOff+2 > len(ch) {
-		return nil, errors.New("quicprobe: truncated ClientHello session_id")
-	}
-	csLen := int(binary.BigEndian.Uint16(ch[csOff : csOff+2]))
-	if csLen < 2 || csLen%2 != 0 || csOff+2+csLen > len(ch) {
-		return nil, errors.New("quicprobe: invalid ClientHello cipher_suites length")
-	}
-	afterCS := ch[csOff+2+csLen:]
-	newCSLen := 2 * len(suites)
-	newBodyLen := bodyLen - csLen + newCSLen
-	if newBodyLen <= 0 || newBodyLen > 0xffffff {
-		return nil, errors.New("quicprobe: rewritten ClientHello length out of range")
-	}
-
-	out := make([]byte, 0, 4+newBodyLen)
-	out = append(out, 0x01, byte(newBodyLen>>16), byte(newBodyLen>>8), byte(newBodyLen))
-	out = append(out, ch[4:csOff]...)
-	out = binary.BigEndian.AppendUint16(out, uint16(newCSLen))
-	for _, s := range suites {
-		out = binary.BigEndian.AppendUint16(out, s)
-	}
-	out = append(out, afterCS...)
-	return out, nil
-}
-
-var aes256QUICSupportedGroups = []tls.CurveID{
-	tls.X25519,
-	tls.CurveP256,
-	tls.CurveP384,
-	tls.CurveP521,
-	tls.SecP384r1MLKEM1024,
-	tls.MLKEM1024,
-	tls.X25519MLKEM768,
-	tls.SecP256r1MLKEM768,
-}
-
-// rewriteClientHelloSupportedGroups replaces the supported_groups (0x000a) extension in a raw
-// QUIC TLS 1.3 ClientHello handshake message while keeping its single-datagram X25519 key share
-// intact so classical servers reply with ServerHello and PQC-only servers reply with HRR.
-func rewriteClientHelloSupportedGroups(ch []byte, groups []tls.CurveID) ([]byte, error) {
-	if len(ch) < 42 || ch[0] != 0x01 || len(groups) == 0 {
-		return nil, errors.New("quicprobe: invalid TLS ClientHello message")
-	}
-	bodyLen := int(ch[1])<<16 | int(ch[2])<<8 | int(ch[3])
-	if 4+bodyLen != len(ch) {
-		return nil, errors.New("quicprobe: ClientHello length mismatch")
-	}
-	sidLen := int(ch[38])
-	csOff := 39 + sidLen
-	if csOff+2 > len(ch) {
-		return nil, errors.New("quicprobe: truncated ClientHello session_id")
-	}
-	csLen := int(binary.BigEndian.Uint16(ch[csOff : csOff+2]))
-	compOff := csOff + 2 + csLen
-	if csLen < 2 || csLen%2 != 0 || compOff+1 > len(ch) {
-		return nil, errors.New("quicprobe: invalid ClientHello cipher_suites length")
-	}
-	compLen := int(ch[compOff])
-	extLenOff := compOff + 1 + compLen
-	if extLenOff+2 > len(ch) {
-		return nil, errors.New("quicprobe: truncated ClientHello compression methods")
-	}
-	extTotal := int(binary.BigEndian.Uint16(ch[extLenOff : extLenOff+2]))
-	extStart := extLenOff + 2
-	if extStart+extTotal != len(ch) {
-		return nil, errors.New("quicprobe: ClientHello extensions length mismatch")
-	}
-
-	var newExts []byte
-	replaced := false
-	for off := extStart; off < len(ch); {
-		if off+4 > len(ch) {
-			return nil, errors.New("quicprobe: truncated ClientHello extension header")
-		}
-		extType := binary.BigEndian.Uint16(ch[off : off+2])
-		extLen := int(binary.BigEndian.Uint16(ch[off+2 : off+4]))
-		if off+4+extLen > len(ch) {
-			return nil, errors.New("quicprobe: truncated ClientHello extension body")
-		}
-		if extType == 0x000a {
-			listLen := 2 * len(groups)
-			payloadLen := 2 + listLen
-			newExts = binary.BigEndian.AppendUint16(newExts, 0x000a)
-			newExts = binary.BigEndian.AppendUint16(newExts, uint16(payloadLen))
-			newExts = binary.BigEndian.AppendUint16(newExts, uint16(listLen))
-			for _, g := range groups {
-				newExts = binary.BigEndian.AppendUint16(newExts, uint16(g))
-			}
-			replaced = true
-		} else {
-			newExts = append(newExts, ch[off:off+4+extLen]...)
-		}
-		off += 4 + extLen
-	}
-	if !replaced {
-		return nil, errors.New("quicprobe: ClientHello missing supported_groups extension")
-	}
-	if len(newExts) > 0xffff {
-		return nil, errors.New("quicprobe: rewritten ClientHello extensions exceed 65535 bytes")
-	}
-	newBodyLen := (extLenOff - 4) + 2 + len(newExts)
-	if newBodyLen <= 0 || newBodyLen > 0xffffff {
-		return nil, errors.New("quicprobe: rewritten ClientHello length out of range")
-	}
-
-	out := make([]byte, 0, 4+newBodyLen)
-	out = append(out, 0x01, byte(newBodyLen>>16), byte(newBodyLen>>8), byte(newBodyLen))
-	out = append(out, ch[4:extLenOff]...)
-	out = binary.BigEndian.AppendUint16(out, uint16(len(newExts)))
-	out = append(out, newExts...)
-	return out, nil
+var aes256QUICSupportedGroups = []uint16{
+	uint16(tls.X25519),
+	uint16(tls.CurveP256),
+	uint16(tls.CurveP384),
+	uint16(tls.CurveP521),
+	uint16(tls.SecP384r1MLKEM1024),
+	uint16(tls.MLKEM1024),
+	uint16(tls.X25519MLKEM768),
+	uint16(tls.SecP256r1MLKEM768),
 }
 
 // probeQUICAES256Support sends a single QUIC v1 Initial flight offering ONLY
@@ -489,16 +374,16 @@ func probeQUICAES256Support(
 	if err != nil {
 		return false, err
 	}
-	aes256CH, err := rewriteClientHelloCipherSuites(ch, []uint16{tls.TLS_AES_256_GCM_SHA384})
+	aes256CH, err := tlswire.RewriteClientHelloCipherSuites(ch, []uint16{tls.TLS_AES_256_GCM_SHA384})
 	if err != nil {
 		return false, err
 	}
-	aes256CH, err = rewriteClientHelloSupportedGroups(aes256CH, aes256QUICSupportedGroups)
+	aes256CH, err = tlswire.RewriteClientHelloSupportedGroups(aes256CH, aes256QUICSupportedGroups)
 	if err != nil {
 		return false, err
 	}
 
-	secrets, err := deriveInitialSecrets(dcid)
+	secrets, err := quicwire.DeriveInitialSecrets(dcid)
 	if err != nil {
 		return false, err
 	}
@@ -516,8 +401,8 @@ func probeQUICAES256Support(
 		_ = conn.SetDeadline(dl)
 	}
 
-	sendFlight := func(curDCID, token []byte, curSecrets *initialSecretPair) (uint64, error) {
-		dgrams, nextPN, _, ferr := buildInitialFlight(curSecrets.client, curDCID, scid, token, 0, 0, aes256CH)
+	sendFlight := func(curDCID, token []byte, curSecrets *quicwire.InitialSecretPair) (uint64, error) {
+		dgrams, nextPN, _, ferr := quicwire.BuildInitialFlight(curSecrets.Client, curDCID, scid, token, 0, 0, aes256CH)
 		if ferr != nil {
 			return 0, ferr
 		}
@@ -538,7 +423,7 @@ func probeQUICAES256Support(
 		retryCount       int
 		adoptedServerCID bool
 		largestPN        int64 = -1
-		reassembler            = newCryptoReassembler(MaxCryptoReassemblyBytes)
+		reassembler            = quicwire.NewCryptoReassembler(MaxCryptoReassemblyBytes)
 		shBuf            []byte
 		buf              = make([]byte, 65536)
 	)
@@ -559,54 +444,54 @@ func probeQUICAES256Support(
 		}
 		rem := buf[:n]
 		for len(rem) > 0 {
-			pkt, next, perr := parseNextPacket(rem)
+			pkt, next, perr := quicwire.ParseNextPacket(rem)
 			if perr != nil {
 				break
 			}
 			rem = next
 
 			switch pkt.Type {
-			case packetTypeVersionNegotiation:
+			case quicwire.PacketTypeVersionNegotiation:
 				if !isValidVersionNegotiation(origDCID, scid, adoptedServerCID, retryCount, pkt) {
 					continue
 				}
-				return false, fmt.Errorf("%w: server sent Version Negotiation without QUIC v1", errProtocolMismatch)
+				return false, fmt.Errorf("%w: server sent Version Negotiation without QUIC v1", quicwire.ErrProtocolMismatch)
 
-			case packetTypeRetry:
+			case quicwire.PacketTypeRetry:
 				// RFC 9000 §17.2.5.2: discard late Retry packets after an authenticated server Initial.
 				if adoptedServerCID {
 					continue
 				}
 				if retryCount >= 1 {
-					return false, errProtocolMismatch
+					return false, quicwire.ErrProtocolMismatch
 				}
 				if err := validateRetryPacket(origDCID, dcid, scid, pkt); err != nil {
 					return false, err
 				}
 				retryCount++
 				dcid = append([]byte(nil), pkt.SCID...)
-				secrets, err = deriveInitialSecrets(dcid)
+				secrets, err = quicwire.DeriveInitialSecrets(dcid)
 				if err != nil {
 					return false, err
 				}
 				largestPN = -1
-				reassembler = newCryptoReassembler(MaxCryptoReassemblyBytes)
+				reassembler = quicwire.NewCryptoReassembler(MaxCryptoReassemblyBytes)
 				shBuf = nil
 				nextPN, err = sendFlight(dcid, pkt.Token, secrets)
 				if err != nil {
 					return false, err
 				}
 
-			case packetTypeInitial:
+			case quicwire.PacketTypeInitial:
 				// RFC 9000 §17.2.2: server Initials MUST have empty Token and matching client SCID.
 				if len(pkt.Token) != 0 || !bytes.Equal(pkt.DCID, scid) {
 					continue
 				}
-				plain, pn, _, uerr := secrets.server.unprotectPacket(pkt.Raw, pkt.PNOffset, largestPN)
+				plain, pn, _, uerr := secrets.Server.UnprotectPacket(pkt.Raw, pkt.PNOffset, largestPN)
 				if uerr != nil {
 					continue
 				}
-				frames, ferr := parseFrames(plain)
+				frames, ferr := quicwire.ParseFramesForPacketType(pkt.Type, plain)
 				if ferr != nil {
 					if wireguard.IsWireLimitErr(ferr) {
 						return false, ferr
@@ -625,7 +510,7 @@ func probeQUICAES256Support(
 						// Server rejected AES-256-only ClientHello with a TLS alert (e.g., handshake_failure).
 						return false, nil
 					}
-					return false, errProtocolMismatch
+					return false, quicwire.ErrProtocolMismatch
 				}
 				for _, cf := range frames.Crypto {
 					chunk, cerr := reassembler.Add(cf.Offset, cf.Data)
@@ -639,7 +524,7 @@ func probeQUICAES256Support(
 							return false, shErr
 						}
 						if complete {
-							sendBestEffortInitialClose(conn, secrets.client, dcid, scid, nextPN)
+							sendBestEffortInitialClose(conn, secrets.Client, dcid, scid, nextPN)
 							return isTLS13 && suite == tls.TLS_AES_256_GCM_SHA384, nil
 						}
 					}
@@ -661,15 +546,15 @@ func randomQUICIDs() (dcid, scid []byte, err error) {
 	return dcid, scid, nil
 }
 
-func sendBestEffortInitialClose(conn *wireguard.BoundedPacketConn, prot *packetProtector, dcid, scid []byte, pn uint64) {
+func sendBestEffortInitialClose(conn *wireguard.BoundedPacketConn, prot *quicwire.PacketProtector, dcid, scid []byte, pn uint64) {
 	if conn == nil || prot == nil {
 		return
 	}
-	frame, err := appendConnectionCloseFrame(nil, 0x00, 0x00, "")
+	frame, err := quicwire.AppendConnectionCloseFrame(nil, 0x00, 0x00, "")
 	if err != nil {
 		return
 	}
-	pkt, err := buildInitialPacket(prot, dcid, scid, nil, pn, 2, frame, MaxInitialDatagramSize)
+	pkt, err := quicwire.BuildInitialPacket(prot, dcid, scid, nil, pn, 2, frame, MaxInitialDatagramSize)
 	if err != nil {
 		return
 	}

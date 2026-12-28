@@ -32,9 +32,9 @@ PQCMap pairs a zero-dependency Go network scanner (`pqcmap`) with an optional of
 
 `pqcmap-cbom report --format html` generates a single self-contained, SHA-256-CSP-hardened HTML dashboard (zero external network calls, built-in dark/light theme toggle, interactive filters, SVG breakdowns, wire-to-disk drift, and AST call chains):
 
-![PQCMap standalone HTML dashboard preview (7-endpoint lab)](docs/demo/lab-dashboard-preview.png)
+![PQCMap standalone HTML dashboard preview](docs/demo/lab-dashboard-preview.png)
 
-<sub>Rendered from <a href="lab/telemetry/lab_dashboard.html"><code>lab/telemetry/lab_dashboard.html</code></a> across the 7-endpoint air-gapped lab (TLS 1.3 CNSA 2.0, hybrid KEX, OpenSSH PQC, MTU/DPI middleboxes, <code>cbomkit-theia</code> correlation, and Go AST findings).</sub>
+<sub>Captured directly from the live 14-endpoint air-gapped lab report (<a href="lab/telemetry/lab_dashboard.html"><code>lab/telemetry/lab_dashboard.html</code></a> — TLS 1.3 CNSA 2.0, Go 1.27 QUIC/HTTP3, zero-auth STARTTLS, non-root OpenSSH 10.6p2 PQC, MTU/DPI/IPS/QUIC-UDP middleboxes, <code>cbomkit-theia</code> + mTLS EKU correlation, baseline-to-migrated diff, and Go AST findings).</sub>
 
 > **Disclaimer:** PQCMap is an independent open-source engineering and discovery toolkit informed by public NSA CNSA 2.0, NIST PQC, OMB M-26-15, and EO 14412 guidance. It is **not** legal advice, an official government endorsement, or an accredited compliance audit/certification. Only scan endpoints you own or have explicit authorization to test.
 
@@ -179,30 +179,39 @@ make lint        # go vet + ruff check + shellcheck
 | **`pqcmap`** | Go 1.27 (`CGO_ENABLED=0`) | Single static cross-platform TLS, SSH, QUIC/HTTP3 (`quic://`, `h3://`), and zero-auth STARTTLS (`smtp://`, `imap://`, `ldap://`, `postgres://`) scanner with two-pass hybrid PQC probing, reverse-order RFC 7685 middlebox verification, repeatable `--ca-bundle` + `--system-roots` chain diagnostics, CT-log-safe `--redact`, and independent KEX vs. cert-chain grading (`pqcmap.scan.v1` NDJSON). |
 | **`pqcmap-cbom`** | Python 3.12 + DuckDB | Offline analyzer correlating wire scans with CycloneDX 1.6/1.7 CBOMs (`cbomkit-theia`), filtering non-server/CA certs with multi-scan dormancy gating, scoring HNDL risk, diffing scans (with `--redact`), exporting unified CycloneDX CBOMs, and rendering standalone dual-SHA-256-CSP HTML dashboards. |
 | **`ast_plugin`** | stdlib `ast` + optional `py-tree-sitter` | Traces entrypoints to pinned TLS cipher lists and legacy crypto calls across Python, Go, JS/TS, Java, and C without requiring a Rust toolchain. |
-| **Air-Gapped Lab** | Docker Compose (`internal: true`) + Go 1.27 + OpenSSL 3.5.10 + OpenSSH 10.6p2 | Reproducible 7-endpoint testbed with live `cbomkit-theia`, MTU/DPI middlebox simulators, 20-iteration latency telemetry, and reference configs for Nginx, HAProxy, Caddy, GitLab, OpenSSH, and a test ML-DSA-87 CA. |
+| **Air-Gapped Lab** | Docker Compose (`internal: true`) + Go 1.27 + OpenSSL 3.5.10 + OpenSSH 10.6p2 | Reproducible 14-endpoint testbed with TLS 1.3, QUIC/HTTP3, zero-auth STARTTLS, non-root OpenSSH (`:2222`), MTU/DPI/IPS/QUIC-UDP middlebox simulators, pre-to-post migration diff, live `cbomkit-theia` + mTLS EKU exclusion, 20-iteration latency telemetry, and reference configs for Nginx, HAProxy, Caddy, GitLab, OpenSSH, and a test ML-DSA-87 CA. |
 
 ---
 
 ## Reproducible Air-Gapped Lab & Measured Telemetry
 
-Run the self-contained 7-endpoint Docker lab locally (or on an optional remote Docker host over SSH) to observe real PQC handshakes, middlebox failures, and `cbomkit-theia` correlation:
+Run the self-contained 14-endpoint Docker lab locally (or on an optional remote Docker host over SSH) to observe real PQC handshakes, middlebox failures, baseline-to-migrated diffs, and `cbomkit-theia` correlation:
 
 ```bash
 ./scripts/run-pqcmap-lab.sh telemetry                                          # Runs on local Docker by default
 PQCMAP_REMOTE_HOST=user@lab-host.example ./scripts/run-pqcmap-lab.sh telemetry # Optional remote Docker host via SSH
 ```
 
-### Measured Lab Snapshot (20 Iterations per Endpoint)
+### Measured Lab Snapshot (20 Iterations per Endpoint — 280/280 Deterministic Samples)
 
-| Endpoint | Readiness | Negotiated KEX / Auth | p50 Pass 1 → Pass 2 | ClientHello / Cert DER |
-| :--- | :--- | :--- | :--- | :--- |
-| `pqc-cnsa2-proxy` (`:8443`) | `CNSA_2_0_READY` | `SecP384r1MLKEM1024` + `ML-DSA-87` + `AES-256` | `2 ms → 3 ms` | `1,539 B` / `22,666 B` (3 graded; 2 sent) |
-| `hybrid-partial-proxy` (`:8443`) | `PARTIAL_KEX_ONLY` | `X25519MLKEM768` + `RSA-2048` (`aes256_gcm_supported: true`) | `5 ms → 3 ms` | `1,544 B` / `1,731 B` (2 certs) |
-| `legacy-tls-server` (`:8443`) | `NONE` | `X25519` + `RSA-2048` (TLS 1.2) | `5 ms → 4 ms` | `1,541 B` / `1,731 B` (2 certs) |
-| `middlebox-mtu-sim` (`:8443`) | `BLOCKED_MIDDLEBOX` | `middlebox_mtu_intolerance` (ctrl: `timeout`) | `3 ms → 1,001 ms` | `1,541 B` (ctrl `1,600 B`) |
-| `middlebox-dpi-sim` (`:8443`) | `BLOCKED_MIDDLEBOX` | `pqc_codepoint_intolerance` (ctrl: `tls_alert`) | `4 ms → 0 ms` | `1,541 B` (ctrl `1,600 B`) |
-| `openssh-pqc` (`:22`) | `PARTIAL_KEX_ONLY` | `mlkem768x25519-sha256` + `ssh-ed25519` | `26 ms → 12 ms` | zero auth sent |
-| `openssh-legacy` (`:22`) | `NONE` | `curve25519-sha256` + `ssh-ed25519` | `26 ms → 0 ms` | zero auth sent |
+| Endpoint | Readiness | Negotiated KEX / Auth (or Middlebox Verdict) | p50 Pass 1 → Pass 2 | ClientHello / Cert DER | HNDL | Correlation |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `tls://pqc-cnsa2-proxy:8443` | `CNSA_2_0_READY` | `SecP384r1MLKEM1024` + `ML-DSA-87` + `AES-256` | `2 ms → 3 ms` | `1,539 B` / `15,185 B` wire (`22,697 B`, 3 graded) | `LOW (13)` | `matched` |
+| `quic://quic-pqc-proxy:8443` | `HYBRID_NIST_FULL` | `SecP384r1MLKEM1024` + `ML-DSA-87` (ALPN `h3`) | `4 ms → 3 ms` | `1,923 B` (`2,400 B` / 2 UDP) / `15,185 B` wire (`22,697 B`, 3 graded) | `LOW (25)` | `matched` |
+| `tls://hybrid-partial-proxy:8443` | `PARTIAL_KEX_ONLY` | `X25519MLKEM768` + `RSA-2048` (`aes256_gcm_supported: true`) | `2 ms → 2 ms` | `1,544 B` / `1,817 B` (2 certs) | `MEDIUM (58)` | `matched` |
+| `smtp://starttls-smtp:587` | `PARTIAL_KEX_ONLY` | `X25519MLKEM768` + `RSA-2048` (zero-auth STARTTLS) | `3 ms → 2 ms` | `1,519 B` / `1,817 B` (2 certs) | `MEDIUM (45)` | `matched` |
+| `imap://starttls-imap:143` | `PARTIAL_KEX_ONLY` | `X25519MLKEM768` + `RSA-2048` (zero-auth STARTTLS) | `5 ms → 5 ms` | `1,519 B` / `1,817 B` (2 certs) | `MEDIUM (42)` | `matched` |
+| `postgres://starttls-postgres:5432` | `PARTIAL_KEX_ONLY` | `X25519MLKEM768` + `RSA-2048` (zero-auth `SSLRequest`) | `5 ms → 5 ms` | `1,523 B` / `1,817 B` (2 certs) | `MEDIUM (42)` | `matched` |
+| `ldap://starttls-ldap:389` | `NONE` | `X25519` + `RSA-2048` (zero-auth `StartTLS`) | `5 ms → 5 ms` | `1,519 B` / `1,817 B` (2 certs) | `CRITICAL (90)` | `matched` |
+| `tls://legacy-tls-server:8443` | `NONE` | `X25519` + `RSA-2048` (TLS 1.2) | `3 ms → 2 ms` | `1,541 B` / `1,817 B` (2 certs) | `CRITICAL (93)` | `matched` |
+| `tls://middlebox-ips-sim:8443` | `NONE` | `stateful_ips_rate_limit` (rev-order ctrl: `server_hello`) | `3 ms → 0 ms` | `1,541 B` (ctrl `1,600 B`) / `1,817 B` (2 certs) | `CRITICAL (93)` | `matched` |
+| `tls://middlebox-mtu-sim:8443` | `BLOCKED_MIDDLEBOX` | `middlebox_mtu_intolerance` (rev-order ctrl: `timeout`) | `3 ms → 1,000 ms` | `1,541 B` (ctrl `1,600 B`) / `22,697 B` (3 certs) | `CRITICAL (93)` | `matched` |
+| `tls://middlebox-dpi-sim:8443` | `BLOCKED_MIDDLEBOX` | `pqc_codepoint_intolerance` (ctrl: `tls_alert`) | `3 ms → 0 ms` | `1,541 B` (ctrl `1,600 B`) / `22,697 B` (3 certs) | `CRITICAL (93)` | `matched` |
+| `h3://h3-udp-mb-sim:8443` | `BLOCKED_MIDDLEBOX` | `quic_udp_fragmentation_drop` (ctrl: `timeout`) | `5 ms → 2,000 ms` | `1,517 B` (`2,400 B` / 2 UDP) / `22,697 B` (3 certs) | `CRITICAL (93)` | `matched` |
+| `ssh://openssh-pqc:2222` | `PARTIAL_KEX_ONLY` | `mlkem768x25519-sha256` + `ssh-ed25519` | `23 ms → 12 ms` | zero auth sent | `MEDIUM (55)` | `shadow_wire_crypto` |
+| `ssh://openssh-legacy:2222` | `NONE` | `curve25519-sha256` + `ssh-ed25519` | `21 ms → 0 ms` | zero auth sent | `HIGH (70)` | `shadow_wire_crypto` |
+
+<sub><strong>Summary:</strong> 0 Pass-1 errors and 20/20 deterministic verdicts across all 14 endpoints; <code>ML-DSA-87</code> 2-cert wire chain (<code>15,185 B</code>) is <strong>8.4×</strong> larger than <code>RSA-2048</code> (<code>1,817 B</code>) and <strong>12.5×</strong> when including the verified root (<code>22,697 B</code>). Pre-to-post migration diff (<code>lab-baseline-v1</code> → <code>lab-migrated-v1</code> via <code>lab/docker-compose.baseline.yml</code>): <strong>+3 KEX upgrades</strong>, <strong>0 regressions</strong> (<code>pqcmap-cbom gate --fail-on REGRESSION</code> exits <code>0</code>). Correlation: <code>matched_tier1=63</code>, <code>shadow_wire_crypto=2</code>, <code>dormant_disk_crypto=2</code> (2-scan confirmed), <code>excluded_non_server=4</code> (2 CA + 2 mTLS <code>clientAuth</code> EKU); <code>13</code> AST findings; unified CycloneDX 1.6/1.7 CBOMs (<code>117</code> components, <code>81</code> dependency edges). Committed JSONL bridge IPs are deterministically sanitized to RFC 5737 <code>192.0.2.x</code>.</sub>
 
 ---
 
@@ -218,7 +227,7 @@ PQCMAP_REMOTE_HOST=user@lab-host.example ./scripts/run-pqcmap-lab.sh telemetry #
 - **Security & Threat Model:** [docs/security-threat-model.md](docs/security-threat-model.md)
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
 - **CI/CD & Release Pipelines:** `.github/workflows/ci.yml`, `.github/workflows/release-rehearsal.yml`, `.github/workflows/release.yml`, `.github/workflows/codeql.yml`, `.github/workflows/scorecard.yml`
-- **Lab Telemetry Artifacts:** `lab/telemetry/latency_mtu_summary.json`, `lab/telemetry/lab_dashboard.html`, `lab/telemetry/unified_lab.cdx-1.7.cbom.json`, `lab/telemetry/unified_lab.cdx-1.6.cbom.json`, `lab/telemetry/theia_lab.cbom.json`
+- **Lab Telemetry Artifacts:** `lab/telemetry/lab_report.md`, `lab/telemetry/lab_report.json`, `lab/telemetry/latency_mtu_summary.json`, `lab/telemetry/correlation_summary.json`, `lab/telemetry/lab_diff.json`, `lab/telemetry/lab_baseline.jsonl`, `lab/telemetry/lab_migrated.jsonl`, `lab/telemetry/lab_dashboard.html`, `lab/telemetry/unified_lab.cdx-1.7.cbom.json`, `lab/telemetry/unified_lab.cdx-1.6.cbom.json`, `lab/telemetry/theia_lab.cbom.json`, `lab/telemetry/lab_mtls.cdx.json`
 - **Reference Configs:** [init-mldsa-ca.sh](lab/configs/mldsa-ca/init-mldsa-ca.sh), [nginx-pqc.conf](lab/configs/reverse-proxy/nginx-pqc.conf), [haproxy-pqc.cfg](lab/configs/reverse-proxy/haproxy-pqc.cfg), [Caddyfile.pqc](lab/configs/reverse-proxy/Caddyfile.pqc), [gitlab-pqc.rb.snippet](lab/configs/gitlab/gitlab-pqc.rb.snippet), [10-pqc-hybrid.conf](lab/configs/openssh/10-pqc-hybrid.conf)
 
 ## License

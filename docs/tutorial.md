@@ -169,7 +169,7 @@ pqcmap-cbom --db my-audit.duckdb gate \
 
 ### Step 6: Try Everything Risk-Free in the Local Air-Gapped Lab
 
-Want to see `CNSA_2_0_READY`, `PARTIAL_KEX_ONLY`, `BLOCKED_MIDDLEBOX` (both MTU timeout and DPI reset), OpenSSH hybrid KEX, and live `cbomkit-theia` correlation without touching any real infrastructure? Run the self-contained Docker lab:
+Want to see `CNSA_2_0_READY`, `HYBRID_NIST_FULL` (QUIC/HTTP3), zero-auth STARTTLS (`smtp`, `imap`, `ldap`, `postgres`), `PARTIAL_KEX_ONLY`, `BLOCKED_MIDDLEBOX` (MTU, DPI, and QUIC UDP fragmentation drops), `stateful_ips_rate_limit`, non-root OpenSSH hybrid KEX (`:2222`), baseline-to-migrated diffs, and live `cbomkit-theia` + mTLS EKU-exclusion correlation without touching any real infrastructure? Run the self-contained 14-endpoint Docker lab:
 
 ```bash
 ./scripts/run-pqcmap-lab.sh telemetry

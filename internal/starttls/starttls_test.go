@@ -12,10 +12,15 @@ import (
 	"crypto/x509/pkix"
 	"encoding/binary"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
+	"io/fs"
 	"math/big"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1259,7 +1264,7 @@ func writeValid990KiBTLSStream(conn net.Conn) {
 
 func TestR2C02CumulativePreTLSPlusTLSWireCap(t *testing.T) {
 	t.Run("smtp_48kib_ehlo_plus_990kib_tls_trips_1mib_wire_limit", func(t *testing.T) {
-		ehloLine := "250-" + strings.Repeat("X", 2042) + "\r\n" // exact 2,048 B
+		ehloLine := "250-" + strings.Repeat("X", 2042) + "\r\n"        // exact 2,048 B
 		ehloBlock := strings.Repeat(ehloLine, 24) + "250 STARTTLS\r\n" // 48 KiB + 14 B (< 64 KiB)
 
 		addr, port := startMockTCPServer(t, func(conn net.Conn) {
@@ -1492,5 +1497,799 @@ func TestCVE20110411MultiLine4160ByteAlignmentRejected(t *testing.T) {
 		if st, skip := starttls.ClassifyErr(err); st != "starttls_protocol_error" || !skip {
 			t.Fatalf("ClassifyErr = (%q, %v), want (starttls_protocol_error, true)", st, skip)
 		}
+	})
+}
+
+// TestNoShadowClonesOutsideStartTLS is a permanent AST anti-clone gate verifying zero duplicate
+// BER or strict CRLF helper declarations exist across cmd/, internal/ (outside internal/starttls),
+// and lab/, and that the deleted readBoundedLine helper never reappears anywhere in cmd/,
+// internal/ (including internal/starttls itself), or lab/.
+func TestNoShadowClonesOutsideStartTLS(t *testing.T) {
+	cmdDir := filepath.Clean(filepath.Join("..", "..", "cmd"))
+	internalDir := filepath.Clean(filepath.Join("..", "..", "internal"))
+	labDir := filepath.Clean(filepath.Join("..", "..", "lab"))
+	starttlsDir := filepath.Clean(filepath.Join(internalDir, "starttls"))
+
+	isForbiddenDecl := func(name string) bool {
+		switch strings.ToLower(name) {
+		case "readstrictberlength",
+			"readldapdefiniteberlength",
+			"readberelement",
+			"readldapberelement",
+			"readstrictcrlfline",
+			"readstarttlsline",
+			"readboundedline":
+			return true
+		}
+		return false
+	}
+
+	pkgs := make(map[string]struct{})
+	starttlsFiles := 0
+	fset := token.NewFileSet()
+
+	for _, root := range []string{cmdDir, internalDir, labDir} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, werr error) error {
+			if werr != nil {
+				return werr
+			}
+			clean := filepath.Clean(path)
+			if d.IsDir() {
+				return nil
+			}
+			if !strings.HasSuffix(d.Name(), ".go") {
+				return nil
+			}
+			inStartTLS := filepath.Dir(clean) == starttlsDir ||
+				strings.HasPrefix(clean, starttlsDir+string(filepath.Separator))
+			f, perr := parser.ParseFile(fset, clean, nil, 0)
+			if perr != nil {
+				t.Errorf("failed to parse %s: %v", clean, perr)
+				return nil
+			}
+			if inStartTLS {
+				starttlsFiles++
+			} else {
+				pkgs[filepath.Dir(clean)] = struct{}{}
+			}
+			for _, decl := range f.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || fn.Name == nil {
+					continue
+				}
+				if inStartTLS {
+					if strings.EqualFold(fn.Name.Name, "readboundedline") {
+						pos := fset.Position(fn.Pos())
+						t.Errorf("forbidden deleted helper declaration %q inside internal/starttls at %s:%d",
+							fn.Name.Name, pos.Filename, pos.Line)
+					}
+					continue
+				}
+				if isForbiddenDecl(fn.Name.Name) {
+					pos := fset.Position(fn.Pos())
+					t.Errorf("forbidden shadow clone declaration %q outside internal/starttls at %s:%d",
+						fn.Name.Name, pos.Filename, pos.Line)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", root, err)
+		}
+	}
+	if len(pkgs) < 9 {
+		t.Fatalf("AST anti-clone gate scanned only %d packages across cmd/+internal/+lab/; expected >= 9", len(pkgs))
+	}
+	if starttlsFiles == 0 {
+		t.Fatal("AST anti-clone gate scanned 0 Go files inside internal/starttls")
+	}
+}
+func TestReadStrictBERLengthAndReadBERElement_LENS_A01(t *testing.T) {
+	t.Run("ValidShortFormDefiniteLengths", func(t *testing.T) {
+		for _, valLen := range []int{0, 1, 126, 127} {
+			br := bufio.NewReader(bytes.NewReader([]byte{byte(valLen)}))
+			gotVal, gotLen, err := starttls.ReadStrictBERLength(br, 256)
+			if err != nil {
+				t.Fatalf("valLen=%d: unexpected error: %v", valLen, err)
+			}
+			if gotVal != valLen || gotLen != 1 {
+				t.Fatalf("valLen=%d: got (%d, %d), want (%d, 1)", valLen, gotVal, gotLen, valLen)
+			}
+		}
+	})
+
+	t.Run("ValidLongFormDefiniteLengths", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			wire    []byte
+			wantVal int
+			wantLen int
+		}{
+			{"1_octet_0x81_0x05", []byte{0x81, 0x05}, 5, 2},
+			{"2_octets_0x82_0x01_0x00", []byte{0x82, 0x01, 0x00}, 256, 3},
+			{"3_octets_0x83_0x00_0x02_0x00", []byte{0x83, 0x00, 0x02, 0x00}, 512, 4},
+			{"4_octets_ad_style", []byte{0x84, 0x00, 0x00, 0x01, 0x00}, 256, 5},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				br := bufio.NewReader(bytes.NewReader(tc.wire))
+				gotVal, gotLen, err := starttls.ReadStrictBERLength(br, tc.wantVal)
+				if err != nil {
+					t.Fatalf("%s: unexpected error: %v", tc.name, err)
+				}
+				if gotVal != tc.wantVal || gotLen != tc.wantLen {
+					t.Fatalf("%s: got (%d, %d), want (%d, %d)", tc.name, gotVal, gotLen, tc.wantVal, tc.wantLen)
+				}
+			})
+		}
+	})
+
+	t.Run("ExactBoundaryMaxLDAPBERBytes", func(t *testing.T) {
+		// 1-byte tag (0x30) + 3-byte len (0x82 0x0f 0xfc) + 4092-byte value = exact 4096 bytes.
+		valLen := starttls.MaxLDAPBERBytes - 4
+		wire := make([]byte, 0, starttls.MaxLDAPBERBytes)
+		wire = append(wire, 0x30, 0x82, byte(valLen>>8), byte(valLen&0xff))
+		wire = append(wire, make([]byte, valLen)...)
+		tag, val, total, err := starttls.ReadBERElement(bufio.NewReader(bytes.NewReader(wire)), starttls.MaxLDAPBERBytes)
+		if err != nil {
+			t.Fatalf("exact 4096-byte TLV failed: %v", err)
+		}
+		if tag != 0x30 || len(val) != valLen || total != starttls.MaxLDAPBERBytes {
+			t.Fatalf("exact 4096-byte TLV: got (0x%02x, %d, %d), want (0x30, %d, %d)", tag, len(val), total, valLen, starttls.MaxLDAPBERBytes)
+		}
+	})
+
+	t.Run("Empty2ByteTLVMaxTotal", func(t *testing.T) {
+		tag, val, total, err := starttls.ReadBERElement(bufio.NewReader(bytes.NewReader([]byte{0x30, 0x00})), 2)
+		if err != nil {
+			t.Fatalf("empty TLV: unexpected error: %v", err)
+		}
+		if tag != 0x30 || len(val) != 0 || total != 2 {
+			t.Fatalf("empty TLV: got (0x%02x, len=%d, total=%d), want (0x30, 0, 2)", tag, len(val), total)
+		}
+	})
+
+	t.Run("FailClosedErrProtocolRejections", func(t *testing.T) {
+		if _, _, err := starttls.ReadStrictBERLength(nil, 10); !errors.Is(err, starttls.ErrProtocol) {
+			t.Fatalf("nil reader: expected ErrProtocol, got %v", err)
+		}
+		if _, _, _, err := starttls.ReadBERElement(nil, 10); !errors.Is(err, starttls.ErrProtocol) {
+			t.Fatalf("nil reader BER: expected ErrProtocol, got %v", err)
+		}
+		if _, _, err := starttls.ReadStrictBERLength(bufio.NewReader(bytes.NewReader([]byte{0x00})), -1); !errors.Is(err, starttls.ErrProtocol) {
+			t.Fatalf("negative maxLen: expected ErrProtocol, got %v", err)
+		}
+		if _, _, _, err := starttls.ReadBERElement(bufio.NewReader(bytes.NewReader([]byte{0x02, 0x01, 0x01})), 1); !errors.Is(err, starttls.ErrProtocol) {
+			t.Fatalf("maxTotal<2: expected ErrProtocol, got %v", err)
+		}
+		for _, tc := range []struct {
+			name   string
+			wire   []byte
+			maxLen int
+		}{
+			{"indefinite_0x80", []byte{0x80}, 10},
+			{"reserved_0xff", []byte{0xff}, 10},
+			{"five_len_octets_0x85", []byte{0x85, 0x00, 0x00, 0x00, 0x00, 0x01}, 10},
+			{"truncated_len_octets", []byte{0x82, 0x01}, 10},
+			{"valLen_exceeds_maxLen", []byte{0x05}, 4},
+		} {
+			if _, _, err := starttls.ReadStrictBERLength(bufio.NewReader(bytes.NewReader(tc.wire)), tc.maxLen); !errors.Is(err, starttls.ErrProtocol) {
+				t.Fatalf("%s: expected ErrProtocol, got %v", tc.name, err)
+			}
+		}
+		if _, _, _, err := starttls.ReadBERElement(bufio.NewReader(bytes.NewReader([]byte{0x04, 0x03, 0x01, 0x02})), 10); !errors.Is(err, starttls.ErrProtocol) {
+			t.Fatalf("truncated value: expected ErrProtocol, got %v", err)
+		}
+		// 1-byte tag + 3-byte len + 4093-byte val = 4097 > 4096 -> rejected BEFORE reading value bytes.
+		if _, _, _, err := starttls.ReadBERElement(bufio.NewReader(bytes.NewReader([]byte{0x30, 0x82, 0x0f, 0xfd})), starttls.MaxLDAPBERBytes); !errors.Is(err, starttls.ErrProtocol) {
+			t.Fatalf("4097-byte TLV: expected ErrProtocol, got %v", err)
+		}
+	})
+
+	t.Run("SequentialReadBERElementPreservesBuffer", func(t *testing.T) {
+		br := bufio.NewReader(bytes.NewReader([]byte{0x02, 0x01, 0x01, 0x02, 0x01, 0x02, 0xaa}))
+		tag1, val1, total1, err := starttls.ReadBERElement(br, 10)
+		if err != nil || tag1 != 0x02 || !bytes.Equal(val1, []byte{0x01}) || total1 != 3 {
+			t.Fatalf("first element = (0x%02x, %x, %d, %v)", tag1, val1, total1, err)
+		}
+		tag2, val2, total2, err := starttls.ReadBERElement(br, 10)
+		if err != nil || tag2 != 0x02 || !bytes.Equal(val2, []byte{0x02}) || total2 != 3 {
+			t.Fatalf("second element = (0x%02x, %x, %d, %v)", tag2, val2, total2, err)
+		}
+		if br.Buffered() != 1 {
+			t.Fatalf("expected 1 trailing buffered byte preserved, got %d", br.Buffered())
+		}
+	})
+}
+
+func TestReadStrictCRLFLine_LENS_A01(t *testing.T) {
+	t.Run("ValidCRLFLines", func(t *testing.T) {
+		tests := []struct {
+			name   string
+			data   string
+			want   string
+			maxLen int
+		}{
+			{"EHLO", "EHLO example.com\r\n", "EHLO example.com", 100},
+			{"STARTTLS", "STARTTLS\r\n", "STARTTLS", 100},
+			{"MaxLenBoundary", "ABCD\r\n", "ABCD", 6},
+			{"EmptyLine", "\r\n", "", 2},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				br := bufio.NewReader(strings.NewReader(tt.data))
+				got, err := starttls.ReadStrictCRLFLine(br, tt.maxLen)
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if got != tt.want {
+					t.Fatalf("got %q, want %q", got, tt.want)
+				}
+				if br.Buffered() != 0 {
+					t.Fatalf("expected 0 buffered bytes, got %d", br.Buffered())
+				}
+			})
+		}
+	})
+
+	t.Run("FailClosedErrProtocolRejections", func(t *testing.T) {
+		if _, err := starttls.ReadStrictCRLFLine(nil, 10); !errors.Is(err, starttls.ErrProtocol) {
+			t.Fatalf("nil reader: expected ErrProtocol, got %v", err)
+		}
+		for _, badMax := range []int{-1, 0, 1} {
+			if _, err := starttls.ReadStrictCRLFLine(bufio.NewReader(strings.NewReader("A\r\n")), badMax); !errors.Is(err, starttls.ErrProtocol) {
+				t.Fatalf("maxLen=%d: expected ErrProtocol, got %v", badMax, err)
+			}
+		}
+		badCases := []struct {
+			name   string
+			wire   string
+			maxLen int
+		}{
+			{"bare_lf", "STARTTLS\n", 100},
+			{"embedded_cr", "START\rTLS\r\n", 100},
+			{"double_cr", "STARTTLS\r\r\n", 100},
+			{"trailing_cr_eof", "STARTTLS\r", 100},
+			{"nul_byte", "A\x00B\r\n", 100},
+			{"tab_control", "EHLO\texample\r\n", 100},
+			{"esc_control", "\x1b[31m\r\n", 100},
+			{"del_0x7f", "a\x7fb\r\n", 100},
+			{"exceeds_maxLen_by_1", "ABCDE\r\n", 6},
+			{"unterminated_eof", "STARTTLS", 100},
+		}
+		for _, tc := range badCases {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := starttls.ReadStrictCRLFLine(bufio.NewReader(strings.NewReader(tc.wire)), tc.maxLen); !errors.Is(err, starttls.ErrProtocol) {
+					t.Fatalf("%s: expected ErrProtocol, got %v", tc.name, err)
+				}
+			})
+		}
+	})
+
+	t.Run("TrailingBytesPreserved", func(t *testing.T) {
+		br := bufio.NewReader(strings.NewReader("STARTTLS\r\nTRAILING"))
+		line, err := starttls.ReadStrictCRLFLine(br, 100)
+		if err != nil || line != "STARTTLS" {
+			t.Fatalf("got (%q, %v), want (STARTTLS, nil)", line, err)
+		}
+		if br.Buffered() != len("TRAILING") {
+			t.Fatalf("expected %d buffered trailing bytes, got %d", len("TRAILING"), br.Buffered())
+		}
+	})
+}
+
+func TestLDAPExtendedResponseStrictOptionalFieldsAndPipelining_LENS_A06(t *testing.T) {
+	makeTLV := func(tag byte, val []byte) []byte {
+		out := []byte{tag, byte(len(val))}
+		return append(out, val...)
+	}
+	buildLDAPMsg := func(resultCode byte, optFields ...[]byte) []byte {
+		extInner := []byte{
+			0x0a, 0x01, resultCode,
+			0x04, 0x00,
+			0x04, 0x00,
+		}
+		for _, f := range optFields {
+			extInner = append(extInner, f...)
+		}
+		extResp := makeTLV(0x78, extInner)
+		msgBody := append([]byte{0x02, 0x01, 0x01}, extResp...)
+		return makeTLV(0x30, msgBody)
+	}
+	runLDAPExchange := func(t *testing.T, resp []byte) error {
+		t.Helper()
+		c1, c2 := net.Pipe()
+		release := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer c2.Close()
+			req := make([]byte, len(expectedLDAPStartTLSReq))
+			if _, err := io.ReadFull(c2, req); err != nil {
+				return
+			}
+			if _, err := c2.Write(resp); err != nil {
+				return
+			}
+			// Keep the peer side open until Upgrade finishes (like a real StartTLS server
+			// waiting for the client TLS ClientHello), avoiding a net.Pipe SetDeadline race.
+			<-release
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, err := starttls.Upgrade(ctx, c1, schema.ProtocolLDAP)
+		close(release)
+		_ = c1.Close()
+		<-done
+		return err
+	}
+
+	oidTLV := makeTLV(0x8a, []byte(starttls.LDAPStartTLSOID))
+	refTLV := makeTLV(0xa3, []byte{0x04, 0x00})
+	valTLV := makeTLV(0x8b, []byte("ok"))
+
+	t.Run("ValidMonotonicOptionalFields", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			resp []byte
+		}{
+			{"0xa3_0x8a_0x8b", buildLDAPMsg(0, refTLV, oidTLV, valTLV)},
+			{"0xa3_0x8b", buildLDAPMsg(0, refTLV, valTLV)},
+			{"0x8a_0x8b", buildLDAPMsg(0, oidTLV, valTLV)},
+			{"0x8a_only", buildLDAPMsg(0, oidTLV)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if err := runLDAPExchange(t, tc.resp); err != nil {
+					t.Fatalf("%s: expected nil error, got %v", tc.name, err)
+				}
+			})
+		}
+	})
+
+	t.Run("InvalidOptionalFieldsRejected", func(t *testing.T) {
+		badCases := []struct {
+			name string
+			resp []byte
+		}{
+			{"wrong_0x8a_oid_1.2.3.4", buildLDAPMsg(0, makeTLV(0x8a, []byte("1.2.3.4")))},
+			{"empty_0x8a_oid", buildLDAPMsg(0, makeTLV(0x8a, nil))},
+			{"duplicate_0x8a", buildLDAPMsg(0, oidTLV, oidTLV)},
+			{"duplicate_0xa3", buildLDAPMsg(0, refTLV, refTLV)},
+			{"duplicate_0x8b", buildLDAPMsg(0, valTLV, valTLV)},
+			{"reversed_0x8b_before_0x8a", buildLDAPMsg(0, valTLV, oidTLV)},
+			{"reversed_0x8a_before_0xa3", buildLDAPMsg(0, oidTLV, refTLV)},
+			{"reversed_0x8b_before_0xa3", buildLDAPMsg(0, valTLV, refTLV)},
+		}
+		for _, tc := range badCases {
+			t.Run(tc.name, func(t *testing.T) {
+				if err := runLDAPExchange(t, tc.resp); !errors.Is(err, starttls.ErrProtocol) {
+					t.Fatalf("%s: expected ErrProtocol, got %v", tc.name, err)
+				}
+			})
+		}
+	})
+
+	t.Run("PipelinedTrailingBytesAfterNonZeroResultCodeRejectedAsErrProtocol", func(t *testing.T) {
+		smuggled := append(buildLDAPMsg(52), []byte("TRAILING")...)
+		err := runLDAPExchange(t, smuggled)
+		if !errors.Is(err, starttls.ErrProtocol) {
+			t.Fatalf("expected ErrProtocol (not ErrUnsupported) on pipelined trailing bytes with resultCode=52, got %v", err)
+		}
+		if errors.Is(err, starttls.ErrUnsupported) {
+			t.Fatalf("pipelined trailing bytes must not classify as ErrUnsupported: %v", err)
+		}
+	})
+}
+
+func TestStartTLSStrictCRLFAndBEROverflow_LENS_A_R2_02(t *testing.T) {
+	t.Run("SMTPAndIMAPBareLFRejected", func(t *testing.T) {
+		t.Run("SMTPBareLFGreeting", func(t *testing.T) {
+			c1, c2 := net.Pipe()
+			release := make(chan struct{})
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer c2.Close()
+				if _, err := c2.Write([]byte("220 mx\n")); err != nil {
+					return
+				}
+				<-release
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err := starttls.Upgrade(ctx, c1, schema.ProtocolSMTP)
+			close(release)
+			_ = c1.Close()
+			<-done
+			if !errors.Is(err, starttls.ErrProtocol) {
+				t.Fatalf("expected ErrProtocol on bare-LF greeting, got %v", err)
+			}
+		})
+
+		t.Run("SMTPBareLFEHLO", func(t *testing.T) {
+			c1, c2 := net.Pipe()
+			release := make(chan struct{})
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer c2.Close()
+				if _, err := c2.Write([]byte("220 mx\r\n")); err != nil {
+					return
+				}
+				br := bufio.NewReader(c2)
+				if _, err := br.ReadString('\n'); err != nil {
+					return
+				}
+				if _, err := c2.Write([]byte("250 STARTTLS\n")); err != nil {
+					return
+				}
+				<-release
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err := starttls.Upgrade(ctx, c1, schema.ProtocolSMTP)
+			close(release)
+			_ = c1.Close()
+			<-done
+			if !errors.Is(err, starttls.ErrProtocol) {
+				t.Fatalf("expected ErrProtocol on bare-LF EHLO reply, got %v", err)
+			}
+		})
+
+		t.Run("SMTPBareLFSTARTTLSReply", func(t *testing.T) {
+			c1, c2 := net.Pipe()
+			release := make(chan struct{})
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer c2.Close()
+				if _, err := c2.Write([]byte("220 mx\r\n")); err != nil {
+					return
+				}
+				br := bufio.NewReader(c2)
+				if _, err := br.ReadString('\n'); err != nil {
+					return
+				}
+				if _, err := c2.Write([]byte("250 STARTTLS\r\n")); err != nil {
+					return
+				}
+				if _, err := br.ReadString('\n'); err != nil {
+					return
+				}
+				if _, err := c2.Write([]byte("220 Ready\n")); err != nil {
+					return
+				}
+				<-release
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err := starttls.Upgrade(ctx, c1, schema.ProtocolSMTP)
+			close(release)
+			_ = c1.Close()
+			<-done
+			if !errors.Is(err, starttls.ErrProtocol) {
+				t.Fatalf("expected ErrProtocol on bare-LF STARTTLS reply, got %v", err)
+			}
+		})
+
+		t.Run("IMAPBareLFGreeting", func(t *testing.T) {
+			c1, c2 := net.Pipe()
+			release := make(chan struct{})
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer c2.Close()
+				if _, err := c2.Write([]byte("* OK Ready\n")); err != nil {
+					return
+				}
+				<-release
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err := starttls.Upgrade(ctx, c1, schema.ProtocolIMAP)
+			close(release)
+			_ = c1.Close()
+			<-done
+			if !errors.Is(err, starttls.ErrProtocol) {
+				t.Fatalf("expected ErrProtocol on bare-LF IMAP greeting, got %v", err)
+			}
+		})
+
+		t.Run("IMAPBareLFTaggedOK", func(t *testing.T) {
+			c1, c2 := net.Pipe()
+			release := make(chan struct{})
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer c2.Close()
+				if _, err := c2.Write([]byte("* OK Ready\r\n")); err != nil {
+					return
+				}
+				br := bufio.NewReader(c2)
+				if _, err := br.ReadString('\n'); err != nil {
+					return
+				}
+				if _, err := c2.Write([]byte("a001 OK\n")); err != nil {
+					return
+				}
+				<-release
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err := starttls.Upgrade(ctx, c1, schema.ProtocolIMAP)
+			close(release)
+			_ = c1.Close()
+			<-done
+			if !errors.Is(err, starttls.ErrProtocol) {
+				t.Fatalf("expected ErrProtocol on bare-LF IMAP tagged OK, got %v", err)
+			}
+		})
+	})
+
+	t.Run("SMTPAndIMAPC0AndDELControlsRejected", func(t *testing.T) {
+		t.Run("SMTPESCInGreeting", func(t *testing.T) {
+			c1, c2 := net.Pipe()
+			release := make(chan struct{})
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer c2.Close()
+				if _, err := c2.Write([]byte("220 \x1b[31mReady\r\n")); err != nil {
+					return
+				}
+				<-release
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err := starttls.Upgrade(ctx, c1, schema.ProtocolSMTP)
+			close(release)
+			_ = c1.Close()
+			<-done
+			if !errors.Is(err, starttls.ErrProtocol) {
+				t.Fatalf("expected ErrProtocol on ESC in greeting, got %v", err)
+			}
+		})
+
+		t.Run("SMTPVerticalTabInEHLO", func(t *testing.T) {
+			c1, c2 := net.Pipe()
+			release := make(chan struct{})
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer c2.Close()
+				if _, err := c2.Write([]byte("220 mx\r\n")); err != nil {
+					return
+				}
+				br := bufio.NewReader(c2)
+				if _, err := br.ReadString('\n'); err != nil {
+					return
+				}
+				if _, err := c2.Write([]byte("250 \x0bSTARTTLS\r\n")); err != nil {
+					return
+				}
+				<-release
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err := starttls.Upgrade(ctx, c1, schema.ProtocolSMTP)
+			close(release)
+			_ = c1.Close()
+			<-done
+			if !errors.Is(err, starttls.ErrProtocol) {
+				t.Fatalf("expected ErrProtocol on VT in EHLO, got %v", err)
+			}
+		})
+
+		t.Run("SMTPFormFeedInEHLO", func(t *testing.T) {
+			c1, c2 := net.Pipe()
+			release := make(chan struct{})
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer c2.Close()
+				if _, err := c2.Write([]byte("220 mx\r\n")); err != nil {
+					return
+				}
+				br := bufio.NewReader(c2)
+				if _, err := br.ReadString('\n'); err != nil {
+					return
+				}
+				if _, err := c2.Write([]byte("250 \x0cSTARTTLS\r\n")); err != nil {
+					return
+				}
+				<-release
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err := starttls.Upgrade(ctx, c1, schema.ProtocolSMTP)
+			close(release)
+			_ = c1.Close()
+			<-done
+			if !errors.Is(err, starttls.ErrProtocol) {
+				t.Fatalf("expected ErrProtocol on FF in EHLO, got %v", err)
+			}
+		})
+
+		t.Run("IMAPDELInGreeting", func(t *testing.T) {
+			c1, c2 := net.Pipe()
+			release := make(chan struct{})
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer c2.Close()
+				if _, err := c2.Write([]byte("* OK \x7fReady\r\n")); err != nil {
+					return
+				}
+				<-release
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err := starttls.Upgrade(ctx, c1, schema.ProtocolIMAP)
+			close(release)
+			_ = c1.Close()
+			<-done
+			if !errors.Is(err, starttls.ErrProtocol) {
+				t.Fatalf("expected ErrProtocol on DEL in greeting, got %v", err)
+			}
+		})
+
+		t.Run("IMAPESCInTaggedOK", func(t *testing.T) {
+			c1, c2 := net.Pipe()
+			release := make(chan struct{})
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer c2.Close()
+				if _, err := c2.Write([]byte("* OK Ready\r\n")); err != nil {
+					return
+				}
+				br := bufio.NewReader(c2)
+				if _, err := br.ReadString('\n'); err != nil {
+					return
+				}
+				if _, err := c2.Write([]byte("a001 OK \x1b[31mBegin\r\n")); err != nil {
+					return
+				}
+				<-release
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err := starttls.Upgrade(ctx, c1, schema.ProtocolIMAP)
+			close(release)
+			_ = c1.Close()
+			<-done
+			if !errors.Is(err, starttls.ErrProtocol) {
+				t.Fatalf("expected ErrProtocol on ESC in tagged OK, got %v", err)
+			}
+		})
+
+		t.Run("IMAPStrictSPSeparatorRejected", func(t *testing.T) {
+			c1, c2 := net.Pipe()
+			release := make(chan struct{})
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer c2.Close()
+				if _, err := c2.Write([]byte("* OK\tReady\r\n")); err != nil {
+					return
+				}
+				<-release
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err := starttls.Upgrade(ctx, c1, schema.ProtocolIMAP)
+			close(release)
+			_ = c1.Close()
+			<-done
+			if !errors.Is(err, starttls.ErrProtocol) {
+				t.Fatalf("expected ErrProtocol on tab separator in greeting, got %v", err)
+			}
+		})
+	})
+
+	t.Run("SMTPAndIMAPHorizontalTabInTextSucceeds", func(t *testing.T) {
+		t.Run("SMTPHTABSucceeds", func(t *testing.T) {
+			c1, c2 := net.Pipe()
+			release := make(chan struct{})
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer c2.Close()
+				if _, err := c2.Write([]byte("220 mx\tESMTP\r\n")); err != nil {
+					return
+				}
+				br := bufio.NewReader(c2)
+				if _, err := br.ReadString('\n'); err != nil {
+					return
+				}
+				if _, err := c2.Write([]byte("250-mx\tESMTP\r\n250 STARTTLS\t\r\n")); err != nil {
+					return
+				}
+				if _, err := br.ReadString('\n'); err != nil {
+					return
+				}
+				if _, err := c2.Write([]byte("220 Ready\tTLS\r\n")); err != nil {
+					return
+				}
+				<-release
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err := starttls.Upgrade(ctx, c1, schema.ProtocolSMTP)
+			close(release)
+			_ = c1.Close()
+			<-done
+			if err != nil {
+				t.Fatalf("expected nil error on SMTP HTAB, got %v", err)
+			}
+		})
+
+		t.Run("IMAPHTABSucceeds", func(t *testing.T) {
+			c1, c2 := net.Pipe()
+			release := make(chan struct{})
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer c2.Close()
+				if _, err := c2.Write([]byte("* OK Ready\tnow\r\n")); err != nil {
+					return
+				}
+				br := bufio.NewReader(c2)
+				if _, err := br.ReadString('\n'); err != nil {
+					return
+				}
+				if _, err := c2.Write([]byte("a001 OK Begin\tTLS\r\n")); err != nil {
+					return
+				}
+				<-release
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err := starttls.Upgrade(ctx, c1, schema.ProtocolIMAP)
+			close(release)
+			_ = c1.Close()
+			<-done
+			if err != nil {
+				t.Fatalf("expected nil error on IMAP HTAB, got %v", err)
+			}
+		})
+	})
+
+	t.Run("ReadBERElementLenBytesOverflowGuard", func(t *testing.T) {
+		t.Run("LenBytes3ExceedsMaxTotal3", func(t *testing.T) {
+			data := []byte{0x30, 0x82, 0x00, 0x00}
+			r := bufio.NewReader(bytes.NewReader(data))
+			_, _, _, err := starttls.ReadBERElement(r, 3)
+			if !errors.Is(err, starttls.ErrProtocol) {
+				t.Fatalf("expected ErrProtocol for lenBytes=3 >= maxTotal=3, got %v", err)
+			}
+		})
+
+		t.Run("LenBytes2ExceedsMaxTotal2", func(t *testing.T) {
+			data := []byte{0x30, 0x81, 0x00}
+			r := bufio.NewReader(bytes.NewReader(data))
+			_, _, _, err := starttls.ReadBERElement(r, 2)
+			if !errors.Is(err, starttls.ErrProtocol) {
+				t.Fatalf("expected ErrProtocol for lenBytes=2 >= maxTotal=2, got %v", err)
+			}
+		})
+
+		t.Run("ExactBoundarySucceeds", func(t *testing.T) {
+			data := []byte{0x30, 0x81, 0x00}
+			r := bufio.NewReader(bytes.NewReader(data))
+			tag, val, total, err := starttls.ReadBERElement(r, 3)
+			if err != nil {
+				t.Fatalf("expected nil error at exact boundary, got %v", err)
+			}
+			if tag != 0x30 {
+				t.Fatalf("expected tag 0x30, got 0x%02x", tag)
+			}
+			if len(val) != 0 {
+				t.Fatalf("expected empty value, got %v", val)
+			}
+			if total != 3 {
+				t.Fatalf("expected total=3, got %d", total)
+			}
+		})
 	})
 }

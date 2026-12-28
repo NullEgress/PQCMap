@@ -245,20 +245,13 @@ func ResolveKeyWithPresence(redact bool, keyVal string, keySet bool, keyFile str
 		if strings.TrimSpace(keyFile) == "" {
 			return "", errors.New("--redact-key-file must not be empty or whitespace-only")
 		}
-		f, err := safefile.OpenRegularReadOnly(keyFile)
+		data, err := safefile.ReadRegularFileBounded(keyFile, MaxKeyFileBytes)
+		defer clear(data)
 		if err != nil {
-			return "", fmt.Errorf("open redact key file: %w", err)
-		}
-		data, rerr := io.ReadAll(io.LimitReader(f, MaxKeyFileBytes+1))
-		cerr := f.Close()
-		if rerr != nil {
-			return "", fmt.Errorf("read redact key file: %w", rerr)
-		}
-		if cerr != nil {
-			return "", fmt.Errorf("close redact key file: %w", cerr)
-		}
-		if len(data) > MaxKeyFileBytes {
-			return "", fmt.Errorf("redact key file %q exceeds %d-byte limit", keyFile, MaxKeyFileBytes)
+			if errors.Is(err, safefile.ErrMaxBytesExceeded) {
+				return "", fmt.Errorf("redact key file %q exceeds %d-byte limit", keyFile, MaxKeyFileBytes)
+			}
+			return "", fmt.Errorf("read redact key file: %w", err)
 		}
 		if !utf8.Valid(data) {
 			return "", fmt.Errorf("redact key file %q must be valid UTF-8", keyFile)

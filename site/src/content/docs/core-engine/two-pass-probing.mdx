@@ -28,7 +28,7 @@ A classical TLS 1.3 `ClientHello` fits comfortably inside a single `~300–520 B
 
 When Pass 1 succeeds but Pass 2 drops, times out, or resets, `pqcmap` automatically executes a diagnostic sequence:
 
-1. **Matched-Size Classical Control Probe (RFC 7685):** Sends a pure-classical TLS `ClientHello` padded with the standard RFC 7685 `padding` extension (`0x0015`) to match the exact byte length of the failed hybrid PQC `ClientHello` (capped at `16,384 B`).
+1. **Matched-Size Classical Control Probe (RFC 7685):** Sends a pure-classical TLS `ClientHello` padded with the standard RFC 7685 `padding` extension (`0x0015`) to match the exact byte length of the failed hybrid PQC `ClientHello` (capped at `8,192 B` per `maxControlHelloSize`; individual TLS record fragments cap at `16,384 B`).
    - If the padded classical packet **succeeds or returns a normal TLS alert**, packet size wasn't the issue → **`pqc_codepoint_intolerance`** (a DPI/IPS device is specifically objecting to PQC key-share group IDs).
    - If the padded classical packet **also drops or times out**, packet size/fragmentation is suspected—so `pqcmap` verifies against stateful IPS rate-limiting!
 2. **Reverse-Order Verification (`--reverse-order-probe`, `--verify-cooldown` default `1s`):** Waits for the cooldown window, sends the large padded classical control probe **first** on a fresh connection, and follows with a tiny `~200 B` unpadded classical sanity probe:
@@ -55,7 +55,7 @@ Enterprise mail relays, directory servers, and databases don't accept raw TLS on
 
 ### Pure Go 1.27 QUIC / HTTP3 (`quic://`, `h3://`)
 
-QUIC Initial packets run over UDP and enforce a strict `1,200`-byte minimum packet size (RFC 9000 §14.1), while hybrid `ML-KEM` key shares push Initial frames across **multiple UDP datagrams** and `ML-DSA-87` certificate chains (`~22 KB`) easily trigger RFC 9000 §8.1's `3×` anti-amplification limit if the client doesn't acknowledge packets cleanly.
+QUIC Initial packets run over UDP and enforce a strict `1,200`-byte minimum packet size (RFC 9000 §14.1), while hybrid `ML-KEM` key shares push Initial frames across **multiple UDP datagrams** (`2,400 B` across `2` datagrams in the 14-endpoint lab) and `ML-DSA-87` certificate chains (`22,697 B` 3-cert graded chain / `15,185 B` on-wire) easily trigger RFC 9000 §8.1's `3×` anti-amplification limit if the client doesn't acknowledge packets cleanly.
 
 `internal/quicprobe` implements a pure Go 1.27 QUIC v1 cryptographic framer using `crypto/tls.QUICClient` (zero external QUIC dependencies, zero HTTP/3 frames sent):
 - Pads multi-packet Initial flights to RFC 9000 §14.1 (`>= 1,200 B`).

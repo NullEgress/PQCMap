@@ -206,25 +206,47 @@ func writeAll(w io.Writer, data []byte) error {
 	return nil
 }
 
-func readBoundedLine(br *bufio.Reader, maxBytes int) (string, error) {
-	buf := make([]byte, 0, min(maxBytes, 256))
-	for len(buf) < maxBytes {
-		b, err := br.ReadByte()
+// ReadStrictCRLFLine reads a single strict CRLF-terminated ("\r\n") line bounded to at most
+// maxLen total wire bytes (including the trailing "\r\n") from r, returning the line content
+// without "\r\n". It fails closed on bare LF ("\n"), bare or embedded CR ("\r" not followed
+// by "\n"), NUL bytes, and all ASCII control characters (< 0x20 or 0x7f).
+func ReadStrictCRLFLine(r *bufio.Reader, maxLen int) (string, error) {
+	return readCRLFLine(r, maxLen, false)
+}
+
+func readCRLFLine(r *bufio.Reader, maxLen int, allowHT bool) (string, error) {
+	if r == nil {
+		return "", fmt.Errorf("%w: nil line reader", ErrProtocol)
+	}
+	if maxLen < 2 {
+		return "", fmt.Errorf("%w: invalid strict CRLF maxLen %d (must be >= 2)", ErrProtocol, maxLen)
+	}
+	buf := make([]byte, 0, min(maxLen, 256))
+	for len(buf) < maxLen {
+		b, err := r.ReadByte()
 		if err != nil {
 			return "", wrapIOErr("read line", err)
 		}
-		if b == 0x00 {
-			return "", fmt.Errorf("%w: NUL byte in plaintext response line", ErrProtocol)
+		if b == '\r' {
+			if len(buf)+1 >= maxLen {
+				return "", fmt.Errorf("%w: line exceeds %d bytes", ErrProtocol, maxLen)
+			}
+			next, err := r.ReadByte()
+			if err != nil {
+				return "", wrapIOErr("read line LF", err)
+			}
+			if next != '\n' {
+				return "", fmt.Errorf("%w: bare or embedded CR not followed by LF", ErrProtocol)
+			}
+			return string(buf), nil
+		}
+		if b == '\n' {
+			return "", fmt.Errorf("%w: bare LF without preceding CR", ErrProtocol)
+		}
+		if (b < 0x20 && !(allowHT && b == '\t')) || b == 0x7f {
+			return "", fmt.Errorf("%w: control byte 0x%02x in plaintext line", ErrProtocol, b)
 		}
 		buf = append(buf, b)
-		if b == '\n' {
-			line := strings.TrimSuffix(string(buf), "\n")
-			line = strings.TrimSuffix(line, "\r")
-			if strings.ContainsRune(line, '\r') {
-				return "", fmt.Errorf("%w: bare CR in plaintext response line", ErrProtocol)
-			}
-			return line, nil
-		}
 	}
-	return "", fmt.Errorf("%w: response line exceeds %d bytes", ErrProtocol, maxBytes)
+	return "", fmt.Errorf("%w: line exceeds %d bytes", ErrProtocol, maxLen)
 }

@@ -9,6 +9,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -770,6 +773,93 @@ func TestTextLinearScalingAndResolveKeyWithPresence(t *testing.T) {
 	}
 	if _, err := ResolveKeyWithPresence(true, "", true, "/tmp/some.key", true, "env-secret"); err == nil {
 		t.Fatal("expected explicit empty --redact-key + --redact-key-file mutual exclusion to fail closed")
+	}
+}
+
+// TestResolveKeyWithPresenceZeroizesKeyBuffer proves via AST inspection that
+// ResolveKeyWithPresence schedules defer clear(data) immediately after reading the key file
+// so all exit paths (read error, invalid UTF-8, empty/whitespace, and success) zeroize data.
+func TestResolveKeyWithPresenceZeroizesKeyBuffer(t *testing.T) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "redact.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parse redact.go: %v", err)
+	}
+	var fn *ast.FuncDecl
+	for _, decl := range f.Decls {
+		if d, ok := decl.(*ast.FuncDecl); ok && d.Name != nil && d.Name.Name == "ResolveKeyWithPresence" {
+			fn = d
+			break
+		}
+	}
+	if fn == nil || fn.Body == nil {
+		t.Fatal("ResolveKeyWithPresence not found in redact.go")
+	}
+
+	foundImmediateDefer := false
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		block, ok := n.(*ast.BlockStmt)
+		if !ok {
+			return true
+		}
+		for i, stmt := range block.List {
+			assign, ok := stmt.(*ast.AssignStmt)
+			if !ok || len(assign.Rhs) != 1 {
+				continue
+			}
+			call, ok := assign.Rhs[0].(*ast.CallExpr)
+			if !ok {
+				continue
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel == nil || sel.Sel.Name != "ReadRegularFileBounded" {
+				continue
+			}
+			if i+1 < len(block.List) {
+				if ds, ok := block.List[i+1].(*ast.DeferStmt); ok && ds.Call != nil {
+					if ident, ok := ds.Call.Fun.(*ast.Ident); ok && ident.Name == "clear" && len(ds.Call.Args) == 1 {
+						if arg, ok := ds.Call.Args[0].(*ast.Ident); ok && arg.Name == "data" {
+							foundImmediateDefer = true
+						}
+					}
+				}
+			}
+		}
+		return true
+	})
+	if !foundImmediateDefer {
+		t.Fatal("ResolveKeyWithPresence must schedule defer clear(data) immediately after safefile.ReadRegularFileBounded")
+	}
+
+	// Runtime smoke across every post-read exit path of ResolveKeyWithPresence.
+	tmpDir := t.TempDir()
+	validPath := filepath.Join(tmpDir, "valid.key")
+	if err := os.WriteFile(validPath, []byte("top-secret-key\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if k, err := ResolveKeyWithPresence(true, "", false, validPath, true, ""); err != nil || k != "top-secret-key" {
+		t.Fatalf("valid key file = (%q, %v), want (top-secret-key, nil)", k, err)
+	}
+	badUTF8Path := filepath.Join(tmpDir, "badutf8.key")
+	if err := os.WriteFile(badUTF8Path, []byte{0xff, 0xfe, 0xfd}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveKeyWithPresence(true, "", false, badUTF8Path, true, ""); err == nil {
+		t.Fatal("expected invalid UTF-8 key file rejected")
+	}
+	wsPath := filepath.Join(tmpDir, "ws.key")
+	if err := os.WriteFile(wsPath, []byte("   \r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveKeyWithPresence(true, "", false, wsPath, true, ""); err == nil {
+		t.Fatal("expected whitespace-only key file rejected")
+	}
+	bigPath := filepath.Join(tmpDir, "big.key")
+	if err := os.WriteFile(bigPath, bytes.Repeat([]byte{'a'}, MaxKeyFileBytes+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveKeyWithPresence(true, "", false, bigPath, true, ""); err == nil {
+		t.Fatal("expected oversized key file rejected")
 	}
 }
 

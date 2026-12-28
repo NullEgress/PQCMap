@@ -59,7 +59,7 @@ Do not wait until 2030 to test internal PKI issuance, verification, and wire siz
 
 1. Deploy an isolated test `ML-DSA-87` internal CA on any Linux VM or container with OpenSSL 3.5+/4.x using [init-mldsa-ca.sh](../lab/configs/mldsa-ca/init-mldsa-ca.sh).
 2. Test full 3-tier chain verification (`Root -> Intermediate -> Leaf`) with `pqcmap scan --probe-pqc --ca-bundle mldsa87-root.pem`. Because `--ca-bundle` replaces OS default roots by default, add `--system-roots` (`--ca-bundle mldsa87-root.pem --system-roots`) when scanning mixed public and private PKI fleets.
-3. Measure actual wire sizes: in the PQCMap lab, the 2 `ML-DSA-87` certs sent on the wire (leaf + intermediate) totaled `15,154 B` DER (**8.8× larger** than the 2-cert `1,731 B` `RSA-2048` chain), and the full 3-tier graded chain including the verified root CA totaled `22,666 B`—expect larger TLS `Certificate` flights and size proxy send buffers and load-balancer limits accordingly.
+3. Measure actual wire sizes: in the 14-endpoint PQCMap lab, the 2 `ML-DSA-87` certs sent on the wire (leaf + intermediate: `7,629 + 7,556 B`) totaled `15,185 B` DER (**8.4× larger** than the 2-cert `1,817 B` `RSA-2048` chain of `984 + 833 B`), and the full 3-tier graded chain including the `7,512 B` verified root CA totaled `22,697 B` (**12.5×** vs. 2-cert `RSA-2048`). Hybrid QUIC Initials also spanned `2` UDP datagrams totaling `2,400 B` (`ClientHello` `1,923 B`). Expect larger TLS `Certificate` flights and size proxy send buffers and load-balancer limits accordingly.
 
 ---
 

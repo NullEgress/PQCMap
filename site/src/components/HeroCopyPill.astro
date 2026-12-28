@@ -3,7 +3,7 @@ interface Props {
   command?: string;
 }
 
-const { command = 'pqcmap scan --probe-pqc targets.txt -o scan.ndjson' } = Astro.props;
+const { command = 'pqcmap scan --probe-pqc -f targets.txt -o scan.ndjson' } = Astro.props;
 ---
 
 <div class="pqc-copy-pill" data-pqc-copy-wrap>

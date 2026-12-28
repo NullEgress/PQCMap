@@ -239,6 +239,26 @@ func MkdirAllNoFollow(dir string, perm os.FileMode) error {
 	return unix.Close(dirFD)
 }
 
+// MkdirAllNoFollowExactMode creates path and any missing parent directories segment-by-segment
+// without following symlinks or collapsing ".." segments lexically, then applies perm&0o777
+// via fchmod strictly to the verified leaf directory descriptor (never ancestor directories)
+// so pre-existing looser directories are tightened and process umask cannot alter the target mode.
+func MkdirAllNoFollowExactMode(path string, perm os.FileMode) error {
+	mode := uint32(perm & 0o777)
+	dirFD, err := openDirNoFollow(path, true, mode)
+	if err != nil {
+		return err
+	}
+	chmodErr := ignoringEINTR(func() error {
+		return unix.Fchmod(dirFD, mode)
+	})
+	closeErr := unix.Close(dirFD)
+	if chmodErr != nil {
+		return fmt.Errorf("fchmod dir %q: %w", path, chmodErr)
+	}
+	return closeErr
+}
+
 // SyncDir traverses every component of dir without following symlinks, collapsing ".."
 // lexically, or blocking on FIFOs, verifies via fstat that each traversed segment and the
 // final target is a directory, and calls fsync. Only filesystem-unsupported errnos

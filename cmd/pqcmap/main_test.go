@@ -373,9 +373,11 @@ func TestCLIOutputAndLabPKISymlinkTraversalFailClosed(t *testing.T) {
 		t.Fatalf("expected labpki --out %q to succeed, got %v\n%s", validOut, rerr, string(runOut))
 	}
 	for _, wantFile := range []string{
-		filepath.Join(validOut, "mldsa87-root.pem"),
-		filepath.Join(validOut, "lab-ca-bundle.pem"),
-		filepath.Join(validOut, "dormant", "legacy-rsa-1024.pem"),
+		filepath.Join(validOut, "certs", "mldsa87-root.pem"),
+		filepath.Join(validOut, "certs", "lab-ca-bundle.pem"),
+		filepath.Join(validOut, "certs", "dormant", "legacy-rsa-1024.pem"),
+		filepath.Join(validOut, "private", "mldsa87-server-key.pem"),
+		filepath.Join(validOut, "ssh", "openssh-pqc-ed25519.key"),
 	} {
 		if _, serr := os.Stat(wantFile); serr != nil {
 			t.Fatalf("expected labpki output %q to exist: %v", wantFile, serr)

@@ -42,7 +42,7 @@ flowchart TD
 
 ### Why RFC 7685 Padded Classical Control Probes & Reverse-Order Verification Matter
 
-A hybrid `X25519MLKEM768` TLS 1.3 ClientHello spans ~1,529 bytes (exceeding a single standard 1,500-byte Ethernet MTU frame). When Pass 2 stalls or resets after a classical Pass 1 succeeded, teams cannot tell from a naive probe whether a firewall is dropping oversized/fragmented packets, actively resetting unrecognized PQC `key_share` group IDs (`0x11eb`, `0x11ec`, `0x11ed`), or simply throttling repeated handshakes.
+A hybrid `X25519MLKEM768` or `SecP384r1MLKEM1024` TLS 1.3 ClientHello spans ~1,539–1,544 bytes in the lab (exceeding a single standard 1,500-byte Ethernet MTU frame). When Pass 2 stalls or resets after a classical Pass 1 succeeded, teams cannot tell from a naive probe whether a firewall is dropping oversized/fragmented packets, actively resetting unrecognized PQC `key_share` group IDs (`0x11eb`, `0x11ec`, `0x11ed`), or simply throttling repeated handshakes.
 
 `internal/tlsprobe/rawhello.go` constructs a valid RFC 8446 TLS 1.3 ClientHello containing:
 - A fresh ephemeral X25519 key share (`crypto/ecdh.X25519()`)
@@ -58,9 +58,9 @@ On Pass-2/control-probe drops (`timeout`/`reset`/`eof`, `dial_timeout`/`dial_res
 
 ### Pure Go 1.27 QUIC v1 / HTTP/3 Probing (`internal/quicprobe`)
 
-`quic://` and `h3://` (`:443`/UDP) execute a pure Go 1.27 QUIC v1 TLS 1.3 handshake built on `crypto/tls.QUICClient` over a connected UDP socket (`internal/quicprobe/{probe,framer,control}.go`) with zero HTTP/3 frames transmitted:
+`quic://` and `h3://` (`:443`/UDP) execute a pure Go 1.27 QUIC v1 TLS 1.3 handshake built on `crypto/tls.QUICClient` over a connected UDP socket (`internal/quicprobe/{probe,control}.go` and `internal/quicwire/{crypto,framer}.go`) with zero HTTP/3 frames transmitted:
 - **Multi-packet RFC 9000 §14.1 Initials:** Client Initial datagrams are segmented and padded to exactly `MaxInitialDatagramSize` (`1200` B).
-- **Encrypted ACKs lifting 3× anti-amplification:** `ackTracker` (`maxTrackedAckPNs = 256`, `maxAckEncodedRanges = 32`, `maxAckFrameBytes = 256`) emits encrypted Initial and Handshake ACKs so servers validate the client address and lift RFC 9000 §8.1 3× anti-amplification limits—allowing ~22 KB `ML-DSA-87` certificate chains to finish cleanly.
+- **Encrypted ACKs lifting 3× anti-amplification:** `quicwire.AckTracker` (`MaxTrackedAckPNs = 256`, `MaxAckEncodedRanges = 32`, `MaxAckFrameBytes = 256`) emits encrypted Initial and Handshake ACKs so servers validate the client address and lift RFC 9000 §8.1 3× anti-amplification limits—allowing ~22 KB `ML-DSA-87` certificate chains to finish cleanly.
 - **Retry & Version Negotiation:** Accepts at most `1` verified RFC 9001 §5.8 Retry (`maxRetryTokenLen = 512`) and validates Version Negotiation CIDs before any authenticated server Initial/Retry.
 - **QUIC middlebox verdicts:**
   - `quic_anti_amplification_stall` — timeout after the server sent `ServerHello` or server `CRYPTO` data with `retryCount == 0` and `rxBytes <= 3 * txBytes + 1200`.
@@ -86,6 +86,15 @@ On Pass-2/control-probe drops (`timeout`/`reset`/`eof`, `dial_timeout`/`dial_res
 `internal/sshprobe` uses a two-layer exchange:
 1. `CaptureKEXInit` exchanges banners (identifying as `SSH-2.0-pqcmap-<version>`) and a minimal client `SSH_MSG_KEXINIT` (type 20) with strict framing caps (max 32 pre-banner lines, 255-byte line cap (257 bytes incl. CRLF), 8 KiB pre-banner cap, 65,536-byte packet cap) to record all advertised RFC 4253 name-lists.
 2. `golang.org/x/crypto/ssh.NewClientConn` completes Pass 1 (classical KEX) and Pass 2 (`mlkem768x25519-sha256`), returning sentinel `errHostKeyCaptured` inside `HostKeyCallback` immediately after recording host-key type, bit size, and SHA-256 fingerprint. **Zero user authentication requests are ever transmitted.**
+
+## Shared Wire & Safe-File Primitives
+
+To avoid parallel protocol parsers or duplicated OS containment logic across probes and lab simulators, PQCMap consolidates four shared internal packages:
+
+- **`internal/tlswire`** — TLS record/ClientHello/ServerHello parsing, PQC/CNSA 2.0 group-codepoint predicates, ClientHello cipher/group rewriters, and bounded record reading (`MaxTLSPlaintextRecordLen = 16384`, `MaxServerHelloLen = 256 KiB`, `MaxClientHelloRecords = 64`), shared by `internal/tlsprobe`, `internal/quicprobe`, and `lab/simulators/cmd/labserver`.
+- **`internal/quicwire`** — QUIC v1 varint, packet header, `CRYPTO`/`ACK`/`Retry`/Version-Negotiation framing, and RFC 9001 Initial packet protection, shared by `internal/quicprobe` and `lab/simulators/cmd/labserver/quic.go`.
+- **`internal/safefile`** — Cross-platform symlink-safe, regular-file-only helpers (`OpenRegularReadOnly`, `ReadRegularDirFiles`, `ReadRegularFileBounded`, `WriteAtomicFile`, `MkdirAllNoFollow`, `MkdirAllNoFollowExactMode`, `SyncDir`), shared by `internal/x509diag`, `internal/redact`, `internal/target`, `lab/simulators/cmd/labpki`, and `lab/simulators/cmd/labserver`.
+- **`internal/starttls`** — Zero-auth plaintext-to-TLS upgrade and framing helpers (`Upgrade`, `NewDialFn`, `ClassifyErr`, `ReadStrictCRLFLine`) enforcing CVE-2011-0411 trailing-byte rejection across SMTP, IMAP, LDAP, and PostgreSQL, shared with `lab/simulators/cmd/labserver/starttls.go`.
 
 ## `pqcmap.scan.v1` NDJSON Schema
 

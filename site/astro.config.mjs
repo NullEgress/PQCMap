@@ -81,7 +81,7 @@ export default defineConfig({
               slug: 'operations/architecture-threat-model',
             },
             {
-              label: 'Air-Gapped 7-Endpoint Lab',
+              label: 'Air-Gapped 14-Endpoint Lab',
               slug: 'operations/air-gapped-lab',
             },
             {

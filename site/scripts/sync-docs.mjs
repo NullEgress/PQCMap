@@ -233,34 +233,41 @@ writeSyncedDoc(
   `${archBody}\n\n---\n\n## Security & Threat Model\n\n${threatBody}`
 );
 
-// 4. Sync Air-Gapped 7-Endpoint Lab (wrapper + live lab/telemetry/lab_report.md)
+// 4. Sync Air-Gapped 14-Endpoint Lab (wrapper + live lab/telemetry/lab_report.md)
 const labReportBody = rewriteLinks(
   demoteHeadings(stripLeadingH1(readRepoDoc('lab/telemetry/lab_report.md'))),
   'lab/telemetry'
 );
-const labIntro = `PQCMap includes a reproducible, rootless-friendly Docker Compose benchmark lab that exercises **seven live topologies** side-by-side—without touching production networks:
+const labIntro = `PQCMap includes a reproducible, hardened non-root Docker Compose benchmark lab that exercises **14 live topologies** side-by-side (\`20\` iterations each = \`280/280\` deterministic samples, \`0\` Pass-1 errors)—without touching production networks:
 
 | Lab Endpoint | Topology Simulated | Expected Grade |
 | :--- | :--- | :--- |
-| \`tls://pqc-cnsa2-proxy:8443\` | OpenSSL 3.5.10 + \`SecP384r1MLKEM1024\` + \`ML-DSA-87\` chain | \`CNSA_2_0_READY\` |
+| \`tls://pqc-cnsa2-proxy:8443\` | OpenSSL 3.5.10 + \`SecP384r1MLKEM1024\` + \`ML-DSA-87\` + \`AES-256\` | \`CNSA_2_0_READY\` |
+| \`quic://quic-pqc-proxy:8443\` | Go 1.27 \`tls.QUICServer\` (ALPN \`h3\`) + \`SecP384r1MLKEM1024\` + \`ML-DSA-87\` | \`HYBRID_NIST_FULL\` |
 | \`tls://hybrid-partial-proxy:8443\` | \`X25519MLKEM768\` + classical \`RSA-2048\` cert | \`PARTIAL_KEX_ONLY\` |
+| \`smtp://starttls-smtp:587\` | Zero-auth STARTTLS SMTP + \`X25519MLKEM768\` + \`RSA-2048\` | \`PARTIAL_KEX_ONLY\` |
+| \`imap://starttls-imap:143\` | Zero-auth STARTTLS IMAP + \`X25519MLKEM768\` + \`RSA-2048\` | \`PARTIAL_KEX_ONLY\` |
+| \`postgres://starttls-postgres:5432\` | Zero-auth PostgreSQL \`SSLRequest\` + \`X25519MLKEM768\` + \`RSA-2048\` | \`PARTIAL_KEX_ONLY\` |
+| \`ldap://starttls-ldap:389\` | Zero-auth LDAPv3 \`StartTLS\` + \`X25519\` + \`RSA-2048\` | \`NONE\` |
 | \`tls://legacy-tls-server:8443\` | Classical TLS 1.2 + \`RSA-2048\` | \`NONE\` |
+| \`tls://middlebox-ips-sim:8443\` | Stateful IPS rate-limiter (verified via \`--reverse-order-probe\`) | \`NONE\` (\`stateful_ips_rate_limit\`) |
 | \`tls://middlebox-mtu-sim:8443\` | Firewall blackholing \`>1,200 B\` ClientHello packets | \`BLOCKED_MIDDLEBOX\` (\`middlebox_mtu_intolerance\`) |
 | \`tls://middlebox-dpi-sim:8443\` | DPI appliance resetting PQC key-share group IDs | \`BLOCKED_MIDDLEBOX\` (\`pqc_codepoint_intolerance\`) |
-| \`ssh://openssh-pqc:22\` | OpenSSH 10.6p2 with \`mlkem768x25519-sha256\` | \`PARTIAL_KEX_ONLY\` |
-| \`ssh://openssh-legacy:22\` | Classical OpenSSH (\`curve25519-sha256\`) | \`NONE\` |
+| \`h3://h3-udp-mb-sim:8443\` | QUIC/HTTP3 UDP middlebox dropping multi-datagram Initials | \`BLOCKED_MIDDLEBOX\` (\`quic_udp_fragmentation_drop\`) |
+| \`ssh://openssh-pqc:2222\` | Non-root OpenSSH 10.6p2 (\`mlkem768x25519-sha256\`, ephemeral host key) | \`PARTIAL_KEX_ONLY\` |
+| \`ssh://openssh-legacy:2222\` | Non-root classical OpenSSH (\`curve25519-sha256\`, ephemeral host key) | \`NONE\` |
 
 ### Reproduce Locally
 
 \`\`\`bash
-# Run the complete 7-endpoint air-gapped benchmark, cbomkit-theia correlation, and dashboard build
+# Run the complete 14-endpoint air-gapped benchmark, baseline-to-migrated diff, cbomkit-theia + mTLS correlation, and dashboard build
 ./scripts/run-pqcmap-lab.sh telemetry
 
 # Tear down lab containers cleanly when finished
 ./scripts/run-pqcmap-lab.sh down
 \`\`\`
 
-> **Tip:** Browse the reference Nginx, HAProxy, Caddy, OpenSSH, and test ML-DSA-87 PKI scripts directly in [\`lab/configs/\`](${GH_BLOB}/lab/configs/reverse-proxy/nginx-hybrid-pqc.conf).
+> **Tip:** Browse the reference Nginx, HAProxy, Caddy, OpenSSH, and test ML-DSA-87 PKI scripts directly in [\`lab/configs/\`](${GH_BLOB}/lab/configs/reverse-proxy/nginx-pqc.conf).
 
 ---
 
@@ -271,9 +278,9 @@ ${labReportBody}`;
 writeSyncedDoc(
   'src/content/docs/operations/air-gapped-lab.md',
   {
-    title: 'Air-Gapped 7-Endpoint Lab',
+    title: 'Air-Gapped 14-Endpoint Lab',
     description:
-      'Reproducible Docker Compose PQC lab topologies, measured latency and MTU telemetry, and live cbomkit-theia correlation output.',
+      'Reproducible 14-endpoint Docker Compose PQC lab topologies (TLS, QUIC/HTTP3, STARTTLS, SSH :2222, MTU/DPI/IPS/QUIC-UDP middleboxes), measured latency telemetry, and live cbomkit-theia + mTLS EKU correlation.',
   },
   labIntro
 );

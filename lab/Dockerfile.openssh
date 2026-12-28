@@ -1,9 +1,9 @@
 FROM alpine@sha256:2dea97a48e36f00d50cb2bb9dda99384da355affd1e2041e85dcf20321d9cc83
-RUN apk add --no-cache openssh-server openssh-client bash && \
-    ssh-keygen -A && \
+RUN apk add --no-cache openssh-server openssh-client && \
     mkdir -p /run/sshd && \
     echo "=== OpenSSH version & PQC KEX support ===" && \
     ssh -V 2>&1 && ssh -Q kex | grep -q mlkem768x25519-sha256 && \
     echo "=== Host key algorithms ===" && ssh -Q key
-EXPOSE 22
-CMD ["/usr/sbin/sshd", "-D", "-e"]
+USER 65534:65534
+EXPOSE 2222
+CMD ["/usr/sbin/sshd", "-D", "-e", "-f", "/etc/ssh/sshd_config"]

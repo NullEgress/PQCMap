@@ -328,6 +328,13 @@ func MkdirAllNoFollow(dir string, _ os.FileMode) error {
 	return windows.CloseHandle(h)
 }
 
+// MkdirAllNoFollowExactMode creates path and any missing parent directories segment-by-segment
+// without following reparse points/symlinks or collapsing ".." segments lexically. On Windows,
+// directory ACLs are inherited from the parent directory and POSIX mode bits are not applied.
+func MkdirAllNoFollowExactMode(path string, perm os.FileMode) error {
+	return MkdirAllNoFollow(path, perm)
+}
+
 // SyncDir traverses every component of dir without following reparse points/symlinks or
 // collapsing ".." lexically, verifies every traversed segment and final target is a real
 // disk directory (FILE_ATTRIBUTE_DIRECTORY set and FILE_ATTRIBUTE_REPARSE_POINT clear),

@@ -2787,13 +2787,22 @@ def test_r6_c_findings_symlink_root_atomic_fsync_and_lab_script(
         encoding="utf-8"
     )
     assert "--rmi all" not in lab_sh
-    rm_cmd = (
-        'docker image rm -f "${PROJECT_NAME}-openssl-cnsa2:ephemeral" '
-        '"${PROJECT_NAME}-openssh:ephemeral"'
+    assert (
+        lab_sh.count('docker images -q --filter "reference=${PROJECT_NAME}-*:ephemeral"') >= 3
     )
-    assert lab_sh.count(rm_cmd) >= 3
+    assert lab_sh.count("docker image rm -f") >= 3
     assert "rsync -az -e" not in lab_sh
-    assert "rsync -rtz --no-links --no-devices --no-specials --no-owner --no-group" in lab_sh
+    assert "rsync -az " not in lab_sh
+    assert (
+        "rsync -rtz --executability --delete --no-links --no-devices "
+        "--no-specials --no-owner --no-group"
+        in lab_sh
+    )
+    inbound_idx = lab_sh.index('"$REMOTE_HOST:$REMOTE_WORK/lab/telemetry/" "$RUN_TEL_DIR/"')
+    inbound_block = lab_sh[max(0, inbound_idx - 420) : inbound_idx + 80]
+    assert "rsync -dtz" in inbound_block
+    assert "--no-links --no-devices --no-specials --no-owner --no-group" in inbound_block
+    assert "--max-size=64m" in inbound_block
     assert 'cp -a "$RUN_TEL_DIR/."' not in lab_sh
     assert "read_bounded_regular_file(" in lab_sh
     assert "write_atomic_text(" in lab_sh

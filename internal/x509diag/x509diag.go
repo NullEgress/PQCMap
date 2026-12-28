@@ -16,7 +16,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 	"time"
@@ -93,20 +92,12 @@ func LoadCABundles(paths []string, includeSystemRoots bool) (*x509.CertPool, err
 			return nil, fmt.Errorf("CA bundles exceed %d-byte cumulative limit", MaxCABundleBytes)
 		}
 
-		// Try opening as a regular file first (O_NOFOLLOW|O_NONBLOCK + fstat S_IFREG).
-		f, fileErr := safefile.OpenRegularReadOnly(p)
+		// Try reading as a bounded regular file first (O_NOFOLLOW|O_NONBLOCK + fstat S_IFREG).
+		data, fileErr := safefile.ReadRegularFileBounded(p, remainingBytes)
+		if errors.Is(fileErr, safefile.ErrMaxBytesExceeded) {
+			return nil, fmt.Errorf("CA bundles exceed %d-byte cumulative limit", MaxCABundleBytes)
+		}
 		if fileErr == nil {
-			data, rerr := io.ReadAll(io.LimitReader(f, remainingBytes+1))
-			cerr := f.Close()
-			if rerr != nil {
-				return nil, fmt.Errorf("read CA bundle %q: %w", p, rerr)
-			}
-			if cerr != nil {
-				return nil, fmt.Errorf("close CA bundle %q: %w", p, cerr)
-			}
-			if int64(len(data)) > remainingBytes {
-				return nil, fmt.Errorf("CA bundles exceed %d-byte cumulative limit", MaxCABundleBytes)
-			}
 			certs, perr := parseStrictPEMCerts(data, p)
 			if perr != nil {
 				return nil, perr

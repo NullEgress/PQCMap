@@ -10,6 +10,14 @@ import (
 // Zero StartupMessage, authentication, or SQL packets are ever sent.
 var pgSSLRequest = [8]byte{0x00, 0x00, 0x00, 0x08, 0x04, 0xd2, 0x16, 0x2f}
 
+// PostgresSSLRequest returns a fresh copy of the canonical 8-byte PostgreSQL SSLRequest
+// packet (length=8, request code=80877103).
+func PostgresSSLRequest() []byte {
+	out := make([]byte, len(pgSSLRequest))
+	copy(out, pgSSLRequest[:])
+	return out
+}
+
 func upgradePostgres(bc *wireguard.BoundedConn) error {
 	if err := writeAll(bc, pgSSLRequest[:]); err != nil {
 		return err

@@ -1,0 +1,123 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.7",
+  "serialNumber": "urn:uuid:ea8b79aa-19d6-4254-b528-abbb3747c1be",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-28T17:14:44Z"
+  },
+  "components": [
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "alg-rsa-2048-mtls",
+      "name": "RSA-2048",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "oid": "1.2.840.113549.1.1.1",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "parameterSetIdentifier": "2048"
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "key-mtls-client-pub",
+      "name": "mtls-workload-client-spki",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "format": "SPKI",
+          "size": 2048,
+          "value": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1McflcOOKh2MF/HYlOrKQ9adklfE/ooizDhdvyDZYSKs4BcOX6N7P4eXgJO0PqtGCpjfrNxfQAxM7FZ/Rs0+X1cGQEINj/muVSR3077NsBqA4Ed2b1hEfvfmEz3K/ZeLkc+XRPFXa81KdpsCQwRVTAjbmbpn2lF5Mkr+GfiRQI6cI7SR+b2E9l1O0VRgxuKVXttvOaAyE+aZHHjJ2ZK0oRlY+tDuk/sFSe8PVwYFpuDuoxl/H+hEWbrhRUuJNeI2cwFwdPjhFw5zOS8Gn4Ip8JnHewomOh5jTuZ8CksxFg27n6La9RhH8YuwpmftyVQgWUQPjA9gzp7SgX2frfD2KQIDAQAB",
+          "relatedCryptographicAssets": [
+            {
+              "type": "algorithm",
+              "ref": "alg-rsa-2048-mtls"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "cert-mtls-client-auth",
+      "name": "mtls-workload-client.pem",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "478101ed522c7587ab4a348232413153adb4684f3eef4cd3bc73180fd23dd393"
+        }
+      ],
+      "properties": [
+        {
+          "name": "eku",
+          "value": "clientAuth"
+        }
+      ],
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "/etc/pqcmap-lab/mtls/mtls-workload-client.pem"
+          }
+        ]
+      },
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "serialNumber": "64",
+          "subjectName": "CN=mtls-workload-client.internal.lab,O=PQCMap Lab",
+          "issuerName": "CN=PQCMap Lab Classical RSA Root CA,O=PQCMap Lab",
+          "notValidBefore": "2026-12-28T16:14:44Z",
+          "notValidAfter": "2027-03-28T17:14:44Z",
+          "certificateFormat": "X.509",
+          "certificateFileExtension": "pem",
+          "certificateExtensions": [
+            {
+              "commonExtensionName": "basicConstraints",
+              "commonExtensionValue": "CA:FALSE"
+            },
+            {
+              "commonExtensionName": "keyUsage",
+              "commonExtensionValue": "digitalSignature"
+            },
+            {
+              "commonExtensionName": "extendedKeyUsage",
+              "commonExtensionValue": "clientAuth"
+            }
+          ],
+          "relatedCryptographicAssets": [
+            {
+              "type": "publicKey",
+              "ref": "key-mtls-client-pub"
+            },
+            {
+              "type": "signatureAlgorithm",
+              "ref": "alg-rsa-2048-mtls"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "cert-mtls-client-auth",
+      "dependsOn": [
+        "key-mtls-client-pub",
+        "alg-rsa-2048-mtls"
+      ]
+    },
+    {
+      "ref": "key-mtls-client-pub",
+      "dependsOn": [
+        "alg-rsa-2048-mtls"
+      ]
+    },
+    {
+      "ref": "alg-rsa-2048-mtls",
+      "dependsOn": []
+    }
+  ]
+}

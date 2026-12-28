@@ -66,7 +66,7 @@ func InferProtocolByPort(port int) string {
 func ReadSSHBanner(r *bufio.Reader) (string, error) {
 	total := 0
 	for range MaxBannerLines {
-		line, err := readBoundedLine(r, MaxBannerLineLen+2) // allow \r\n
+		line, err := readSSHPreBannerLine(r, MaxBannerLineLen+2) // allow \r\n
 		if err != nil {
 			return "", err
 		}
@@ -93,7 +93,7 @@ func ReadSSHBanner(r *bufio.Reader) (string, error) {
 	return "", errors.New("SSH server did not emit banner within 32 lines")
 }
 
-func readBoundedLine(r *bufio.Reader, maxBytes int) (string, error) {
+func readSSHPreBannerLine(r *bufio.Reader, maxBytes int) (string, error) {
 	var buf []byte
 	for len(buf) < maxBytes {
 		b, err := r.ReadByte()

@@ -1,0 +1,13 @@
+# Pre-migration baseline override (t0) for lab-baseline-v1
+# Applies +3 KEX upgrades across TLS, STARTTLS SMTP, and QUIC
+# with zero regressions against the current production topology.
+
+services:
+  hybrid-partial-proxy:
+    command: ["/usr/local/bin/labserver", "--mode=legacy", "--listen=:8443", "--cert=/certs/rsa-server-chain.pem", "--key=/private/rsa-server-key.pem"]
+
+  starttls-smtp:
+    command: ["/usr/local/bin/labserver", "--mode=starttls-smtp-legacy", "--listen=:587", "--cert=/certs/rsa-server-chain.pem", "--key=/private/rsa-server-key.pem"]
+
+  quic-pqc-proxy:
+    command: ["/usr/local/bin/labserver", "--mode=quic-classical", "--listen=:8443", "--cert=/certs/mldsa87-server-chain.pem", "--key=/private/mldsa87-server-key.pem"]

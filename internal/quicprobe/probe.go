@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/NullEgress/PQCMap/internal/quicwire"
 	"github.com/NullEgress/PQCMap/internal/schema"
 	"github.com/NullEgress/PQCMap/internal/tlswire"
 	"github.com/NullEgress/PQCMap/internal/wireguard"
@@ -21,6 +22,12 @@ import (
 )
 
 const (
+	// MaxInitialDatagramSize re-exports quicwire.MaxInitialDatagramSize for callers.
+	MaxInitialDatagramSize = quicwire.MaxInitialDatagramSize
+
+	// MaxCryptoReassemblyBytes re-exports quicwire.MaxCryptoReassemblyBytes for callers.
+	MaxCryptoReassemblyBytes = quicwire.MaxCryptoReassemblyBytes
+
 	// Defensive UDP wire caps enforced per QUIC connection attempt (SEC-11).
 	maxUDPReadBytes      = 1024 * 1024 // 1 MiB
 	maxUDPWriteBytes     = 128 * 1024  // 128 KiB
@@ -680,35 +687,35 @@ func dialBoundedUDP(ctx context.Context, dialer *net.Dialer, dialAddr string) (*
 // isValidVersionNegotiation enforces RFC 9000 §6.2 validation on a Version Negotiation packet:
 // it must arrive before any authenticated server Initial or Retry, must echo the client's
 // original SCID and DCID verbatim, and must not list QUIC v1 (0x00000001).
-func isValidVersionNegotiation(origDCID, clientSCID []byte, adoptedServerCID bool, retryCount int, pkt parsedPacketHeader) bool {
+func isValidVersionNegotiation(origDCID, clientSCID []byte, adoptedServerCID bool, retryCount int, pkt quicwire.ParsedPacketHeader) bool {
 	if adoptedServerCID || retryCount > 0 {
 		return false
 	}
 	if !bytes.Equal(pkt.DCID, clientSCID) || !bytes.Equal(pkt.SCID, origDCID) {
 		return false
 	}
-	if len(pkt.SupportedVersions) == 0 || slices.Contains(pkt.SupportedVersions, quicVersion1) {
+	if len(pkt.SupportedVersions) == 0 || slices.Contains(pkt.SupportedVersions, quicwire.Version1) {
 		return false
 	}
 	return true
 }
 
 // validateRetryPacket enforces RFC 9000 §17.2.5 and RFC 9001 §5.8 checks on a Retry packet.
-func validateRetryPacket(origDCID, curDCID, clientSCID []byte, pkt parsedPacketHeader) error {
+func validateRetryPacket(origDCID, curDCID, clientSCID []byte, pkt quicwire.ParsedPacketHeader) error {
 	if len(pkt.Token) == 0 {
-		return fmt.Errorf("%w: empty QUIC Retry token", errProtocolMismatch)
+		return fmt.Errorf("%w: empty QUIC Retry token", quicwire.ErrProtocolMismatch)
 	}
 	if len(pkt.Token) > maxRetryTokenLen {
-		return fmt.Errorf("%w: %w (len=%d, max=%d)", errProtocolMismatch, errOversizedToken, len(pkt.Token), maxRetryTokenLen)
+		return fmt.Errorf("%w: %w (len=%d, max=%d)", quicwire.ErrProtocolMismatch, quicwire.ErrOversizedToken, len(pkt.Token), maxRetryTokenLen)
 	}
 	if !bytes.Equal(pkt.DCID, clientSCID) {
-		return fmt.Errorf("%w: QUIC Retry DCID mismatch", errProtocolMismatch)
+		return fmt.Errorf("%w: QUIC Retry DCID mismatch", quicwire.ErrProtocolMismatch)
 	}
 	if bytes.Equal(pkt.SCID, curDCID) {
-		return fmt.Errorf("%w: QUIC Retry SCID identical to client DCID", errProtocolMismatch)
+		return fmt.Errorf("%w: QUIC Retry SCID identical to client DCID", quicwire.ErrProtocolMismatch)
 	}
-	if err := verifyRetryIntegrityTag(origDCID, pkt.Raw); err != nil {
-		return fmt.Errorf("%w: %v", errProtocolMismatch, err)
+	if err := quicwire.VerifyRetryIntegrityTag(origDCID, pkt.Raw); err != nil {
+		return fmt.Errorf("%w: %v", quicwire.ErrProtocolMismatch, err)
 	}
 	return nil
 }
@@ -731,7 +738,7 @@ func runQUICHandshake(
 	}
 	origDCID := append([]byte(nil), dcid...)
 
-	secrets, err := deriveInitialSecrets(dcid)
+	secrets, err := quicwire.DeriveInitialSecrets(dcid)
 	if err != nil {
 		out.err = err
 		return out
@@ -769,7 +776,7 @@ func runQUICHandshake(
 		},
 	})
 	defer qc.Close()
-	qc.SetTransportParameters(encodeClientTransportParameters(scid))
+	qc.SetTransportParameters(quicwire.EncodeClientTransportParameters(scid))
 
 	if err := qc.Start(subCtx); err != nil {
 		out.err = err
@@ -787,13 +794,13 @@ func runQUICHandshake(
 		sentHandshakePkt bool
 		handshakeDone    bool
 
-		serverHSProt *packetProtector
-		clientHSProt *packetProtector
+		serverHSProt *quicwire.PacketProtector
+		clientHSProt *quicwire.PacketProtector
 
-		initReasm = newCryptoReassembler(MaxCryptoReassemblyBytes)
-		hsReasm   = newCryptoReassembler(MaxCryptoReassemblyBytes)
-		initAck   = newAckTracker()
-		hsAck     = newAckTracker()
+		initReasm = quicwire.NewCryptoReassembler(MaxCryptoReassemblyBytes)
+		hsReasm   = quicwire.NewCryptoReassembler(MaxCryptoReassemblyBytes)
+		initAck   = quicwire.NewAckTracker()
+		hsAck     = quicwire.NewAckTracker()
 
 		needInitAck bool
 		needHSAck   bool
@@ -801,7 +808,7 @@ func runQUICHandshake(
 		pendingInitWrite []byte
 		pendingHSWrite   []byte
 
-		pendingHSPkts      []parsedPacketHeader
+		pendingHSPkts      []quicwire.ParsedPacketHeader
 		pendingHSByteCount int
 	)
 
@@ -813,7 +820,7 @@ func runQUICHandshake(
 				return nil
 			case tls.QUICSetReadSecret:
 				if ev.Level == tls.QUICEncryptionLevelHandshake {
-					p, perr := newPacketProtector(ev.Suite, append([]byte(nil), ev.Data...))
+					p, perr := quicwire.NewPacketProtector(ev.Suite, append([]byte(nil), ev.Data...))
 					if perr != nil {
 						return perr
 					}
@@ -822,7 +829,7 @@ func runQUICHandshake(
 				}
 			case tls.QUICSetWriteSecret:
 				if ev.Level == tls.QUICEncryptionLevelHandshake {
-					p, perr := newPacketProtector(ev.Suite, append([]byte(nil), ev.Data...))
+					p, perr := quicwire.NewPacketProtector(ev.Suite, append([]byte(nil), ev.Data...))
 					if perr != nil {
 						return perr
 					}
@@ -866,7 +873,7 @@ func runQUICHandshake(
 	pendingInitWrite = nil
 
 	sendInitialFlight := func(data []byte, baseOffset uint64, recordFlightStats bool) error {
-		dgrams, nextPN, totalBytes, ferr := buildInitialFlight(secrets.client, dcid, scid, retryToken, clientInitPN, baseOffset, data)
+		dgrams, nextPN, totalBytes, ferr := quicwire.BuildInitialFlight(secrets.Client, dcid, scid, retryToken, clientInitPN, baseOffset, data)
 		if ferr != nil {
 			return ferr
 		}
@@ -889,10 +896,10 @@ func runQUICHandshake(
 			return nil
 		}
 		// Handshake packet overhead: flags(1)+ver(4)+dcidLen(1)+dcid+scidLen(1)+scid+lenVarint(2)+pn(2)+tag(16).
-		const hsFixedOverhead = 1 + 4 + 1 + 1 + 2 + 2 + aeadTagSize
+		const hsFixedOverhead = 1 + 4 + 1 + 1 + 2 + 2 + quicwire.AEADTagSize
 		maxPlaintext := MaxInitialDatagramSize - hsFixedOverhead - len(dcid) - len(scid)
 		if maxPlaintext < 64 {
-			return errMalformedPacket
+			return quicwire.ErrMalformedPacket
 		}
 		if len(cryptoData) == 0 {
 			if !includeAck || !hsAck.HasPackets() {
@@ -902,7 +909,7 @@ func runQUICHandshake(
 			if err != nil {
 				return err
 			}
-			pkt, err := buildHandshakePacket(clientHSProt, dcid, scid, clientHSPN, 2, plain)
+			pkt, err := quicwire.BuildHandshakePacket(clientHSProt, dcid, scid, clientHSPN, 2, plain)
 			if err != nil {
 				return err
 			}
@@ -925,11 +932,11 @@ func runQUICHandshake(
 				}
 			}
 			streamOff := clientHSOffset + uint64(pos)
-			cryptoHdrLen := 1 + varintLen(streamOff) + 2 // type + offset varint + worst-case 2-byte len varint
+			cryptoHdrLen := 1 + quicwire.VarintLen(streamOff) + 2 // type + offset varint + worst-case 2-byte len varint
 			avail := maxPlaintext - len(plain) - cryptoHdrLen
 			if avail < 1 {
 				// Flush ACK-only Handshake packet if ACK left insufficient room for CRYPTO bytes.
-				ackPkt, err := buildHandshakePacket(clientHSProt, dcid, scid, clientHSPN, 2, plain)
+				ackPkt, err := quicwire.BuildHandshakePacket(clientHSProt, dcid, scid, clientHSPN, 2, plain)
 				if err != nil {
 					return err
 				}
@@ -943,11 +950,11 @@ func runQUICHandshake(
 			}
 			chunkEnd := min(pos+avail, len(cryptoData))
 			var err error
-			plain, err = appendCryptoFrame(plain, streamOff, cryptoData[pos:chunkEnd])
+			plain, err = quicwire.AppendCryptoFrame(plain, streamOff, cryptoData[pos:chunkEnd])
 			if err != nil {
 				return err
 			}
-			pkt, err := buildHandshakePacket(clientHSProt, dcid, scid, clientHSPN, 2, plain)
+			pkt, err := quicwire.BuildHandshakePacket(clientHSProt, dcid, scid, clientHSPN, 2, plain)
 			if err != nil {
 				return err
 			}
@@ -963,34 +970,34 @@ func runQUICHandshake(
 	}
 
 	sendBestEffortClose := func() {
-		closeFrame, ferr := appendConnectionCloseFrame(nil, 0x00, 0x00, "")
+		closeFrame, ferr := quicwire.AppendConnectionCloseFrame(nil, 0x00, 0x00, "")
 		if ferr != nil {
 			return
 		}
 		if clientHSProt != nil {
-			pkt, perr := buildHandshakePacket(clientHSProt, dcid, scid, clientHSPN, 2, closeFrame)
+			pkt, perr := quicwire.BuildHandshakePacket(clientHSProt, dcid, scid, clientHSPN, 2, closeFrame)
 			if perr == nil {
 				_, _ = conn.Write(pkt)
 				clientHSPN++
 				return
 			}
 		}
-		pkt, perr := buildInitialPacket(secrets.client, dcid, scid, retryToken, clientInitPN, 2, closeFrame, MaxInitialDatagramSize)
+		pkt, perr := quicwire.BuildInitialPacket(secrets.Client, dcid, scid, retryToken, clientInitPN, 2, closeFrame, MaxInitialDatagramSize)
 		if perr == nil {
 			_, _ = conn.Write(pkt)
 			clientInitPN++
 		}
 	}
 
-	processHandshakePacket := func(pkt parsedPacketHeader) error {
+	processHandshakePacket := func(pkt quicwire.ParsedPacketHeader) error {
 		if !bytes.Equal(pkt.DCID, scid) {
 			return nil
 		}
-		plain, pn, _, uerr := serverHSProt.unprotectPacket(pkt.Raw, pkt.PNOffset, hsAck.largestPN)
+		plain, pn, _, uerr := serverHSProt.UnprotectPacket(pkt.Raw, pkt.PNOffset, hsAck.LargestPN())
 		if uerr != nil {
 			return nil // Silently discard unauthenticatable packet per RFC 9001 §6.
 		}
-		frames, ferr := parseFrames(plain)
+		frames, ferr := quicwire.ParseFramesForPacketType(pkt.Type, plain)
 		if ferr != nil {
 			if wireguard.IsWireLimitErr(ferr) {
 				return ferr
@@ -1041,28 +1048,28 @@ func runQUICHandshake(
 		rem := buf[:n]
 
 		for len(rem) > 0 && !handshakeDone {
-			pkt, next, perr := parseNextPacket(rem)
+			pkt, next, perr := quicwire.ParseNextPacket(rem)
 			if perr != nil {
 				break
 			}
 			rem = next
 
 			switch pkt.Type {
-			case packetTypeVersionNegotiation:
+			case quicwire.PacketTypeVersionNegotiation:
 				if !isValidVersionNegotiation(origDCID, scid, adoptedServerCID, out.retryCount, pkt) {
 					continue
 				}
-				out.err = fmt.Errorf("%w: server sent Version Negotiation without QUIC v1", errProtocolMismatch)
+				out.err = fmt.Errorf("%w: server sent Version Negotiation without QUIC v1", quicwire.ErrProtocolMismatch)
 				return out
 
-			case packetTypeRetry:
+			case quicwire.PacketTypeRetry:
 				// RFC 9000 §17.2.5.2: ignore late Retry packets once an authenticated server Initial arrived.
 				if adoptedServerCID {
 					continue
 				}
 				// Max 1 verified Retry per handshake attempt (SEC-16).
 				if out.retryCount >= 1 {
-					out.err = fmt.Errorf("%w: server sent more than one QUIC Retry packet", errProtocolMismatch)
+					out.err = fmt.Errorf("%w: server sent more than one QUIC Retry packet", quicwire.ErrProtocolMismatch)
 					return out
 				}
 				if err := validateRetryPacket(origDCID, dcid, scid, pkt); err != nil {
@@ -1072,7 +1079,7 @@ func runQUICHandshake(
 				out.retryCount++
 				dcid = append([]byte(nil), pkt.SCID...)
 				retryToken = append([]byte(nil), pkt.Token...)
-				secrets, err = deriveInitialSecrets(dcid)
+				secrets, err = quicwire.DeriveInitialSecrets(dcid)
 				if err != nil {
 					out.err = err
 					return out
@@ -1082,8 +1089,8 @@ func runQUICHandshake(
 				clientInitOffset = 0
 				out.serverCryptoBytes = 0
 				out.serverHelloReceived = false
-				initReasm = newCryptoReassembler(MaxCryptoReassemblyBytes)
-				initAck = newAckTracker()
+				initReasm = quicwire.NewCryptoReassembler(MaxCryptoReassemblyBytes)
+				initAck = quicwire.NewAckTracker()
 				pendingHSPkts = nil
 				pendingHSByteCount = 0
 				if werr := sendInitialFlight(initialCHData, 0, true); werr != nil {
@@ -1091,16 +1098,16 @@ func runQUICHandshake(
 					return out
 				}
 
-			case packetTypeInitial:
+			case quicwire.PacketTypeInitial:
 				// RFC 9000 §17.2.2: server Initials MUST have empty Token and matching client SCID.
 				if len(pkt.Token) != 0 || !bytes.Equal(pkt.DCID, scid) {
 					continue
 				}
-				plain, pn, _, uerr := secrets.server.unprotectPacket(pkt.Raw, pkt.PNOffset, initAck.largestPN)
+				plain, pn, _, uerr := secrets.Server.UnprotectPacket(pkt.Raw, pkt.PNOffset, initAck.LargestPN())
 				if uerr != nil {
 					continue
 				}
-				frames, ferr := parseFrames(plain)
+				frames, ferr := quicwire.ParseFramesForPacketType(pkt.Type, plain)
 				if ferr != nil {
 					if wireguard.IsWireLimitErr(ferr) {
 						out.err = ferr
@@ -1155,7 +1162,7 @@ func runQUICHandshake(
 					}
 				}
 
-			case packetTypeHandshake:
+			case quicwire.PacketTypeHandshake:
 				if !bytes.Equal(pkt.DCID, scid) {
 					continue
 				}
@@ -1200,7 +1207,7 @@ func runQUICHandshake(
 				out.err = err
 				return out
 			}
-			ackPkt, perr := buildInitialPacket(secrets.client, dcid, scid, retryToken, clientInitPN, 2, ackPlain, MaxInitialDatagramSize)
+			ackPkt, perr := quicwire.BuildInitialPacket(secrets.Client, dcid, scid, retryToken, clientInitPN, 2, ackPlain, MaxInitialDatagramSize)
 			if perr != nil {
 				out.err = perr
 				return out
@@ -1230,7 +1237,7 @@ func runQUICHandshake(
 	return out
 }
 
-func closeFrameToErr(cf *parsedCloseFrame, out *handshakeOutcome) error {
+func closeFrameToErr(cf *quicwire.ParsedCloseFrame, out *handshakeOutcome) error {
 	ce := &quicCloseError{
 		IsApplication: cf.IsApplication,
 		ErrorCode:     cf.ErrorCode,
@@ -1280,7 +1287,7 @@ func classifyHandshakeErr(res handshakeOutcome, parentCtx context.Context) strin
 	if res.alertCode != nil {
 		return "tls_alert"
 	}
-	if errors.Is(res.err, errProtocolMismatch) || errors.Is(res.err, errUnsupportedVer) || errors.Is(res.err, errOversizedToken) {
+	if errors.Is(res.err, quicwire.ErrProtocolMismatch) || errors.Is(res.err, quicwire.ErrUnsupportedVersion) || errors.Is(res.err, quicwire.ErrOversizedToken) {
 		return "protocol_mismatch"
 	}
 	var ce *quicCloseError
