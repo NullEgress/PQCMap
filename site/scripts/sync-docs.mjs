@@ -19,6 +19,8 @@ const GH_BLOB = 'https://github.com/NullEgress/PQCMap/blob/main';
 const DOC_ROUTE_MAP = new Map([
   ['tutorial.md', `${BASE}/start-here/tutorial/`],
   ['docs/tutorial.md', `${BASE}/start-here/tutorial/`],
+  ['glossary.md', `${BASE}/start-here/glossary/`],
+  ['docs/glossary.md', `${BASE}/start-here/glossary/`],
   ['cli-reference.md', `${BASE}/core-engine/cli-reference/`],
   ['docs/cli-reference.md', `${BASE}/core-engine/cli-reference/`],
   ['migration-playbook.md', `${BASE}/operations/migration-playbook/`],
@@ -165,6 +167,7 @@ copyAsset('assets/pqcmap-logo-light.png', 'public/assets/pqcmap-logo-light.png')
 copyAsset('docs/demo/pqcmap-demo.gif', 'public/assets/pqcmap-demo.gif');
 copyAsset('docs/demo/lab-dashboard-preview.png', 'public/assets/lab-dashboard-preview.png');
 copyAsset('docs/vendor-procurement-rubric.csv', 'public/assets/vendor-procurement-rubric.csv');
+copyAsset('lab/telemetry/lab_dashboard.html', 'public/demo/lab-dashboard.html');
 
 // 2. Sync canonical single-file docs
 const tutorialBody = rewriteLinks(stripLeadingH1(readRepoDoc('docs/tutorial.md')), 'docs');
@@ -176,6 +179,17 @@ writeSyncedDoc(
       'A jargon-free walkthrough of what post-quantum migration problems PQCMap solves and how to run your first scan step by step.',
   },
   tutorialBody
+);
+
+const glossaryBody = rewriteLinks(stripLeadingH1(readRepoDoc('docs/glossary.md')), 'docs');
+writeSyncedDoc(
+  'src/content/docs/start-here/glossary.md',
+  {
+    title: 'Glossary & Classification Guide',
+    description:
+      'Plain-English and machine-enum reference for Middlebox Blockers, Shadow Endpoints, Dormant Artifacts, readiness grades, Mosca HNDL risk tiers, and chain diagnostics.',
+  },
+  glossaryBody
 );
 
 const cliBody = rewriteLinks(stripLeadingH1(readRepoDoc('docs/cli-reference.md')), 'docs');
@@ -280,4 +294,4 @@ writeSyncedDoc(
   `${execBody}\n\n---\n\n## Vendor PQC Readiness Rubric\n\nDownload the spreadsheet-ready questionnaire directly: [**vendor-procurement-rubric.csv**](${BASE}/assets/vendor-procurement-rubric.csv).\n\n${rubricBody}`
 );
 
-console.log('SYNC_DOCS_OK: synced 7 static assets and 6 canonical Markdown pages into Starlight.');
+console.log('SYNC_DOCS_OK: synced 7 static assets and 7 canonical Markdown pages into Starlight.');

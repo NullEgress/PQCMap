@@ -16,7 +16,7 @@ PQCMap separates every endpoint into **four independent signals** and pairs them
 Every scan record computes:
 1. **`kex_grade`** — Classical (`CLASSICAL_WEAK`, `CLASSICAL_STRONG`), NIST Hybrid (`HYBRID_NIST`), or CNSA 2.0 (`CNSA_2_0`: `SecP384r1MLKEM1024` / `ML-KEM-1024`).
 2. **`auth_grade` & `chain_auth_grade`** — Grades the leaf certificate *and* every verified intermediate and trust-anchor root. **Weakest link wins**: an `ML-DSA-87` leaf signed by an RSA-2048 intermediate still grades `chain_auth_grade: CLASSICAL_STRONG`.
-3. **`middlebox_status`** — `none`, `middlebox_mtu_intolerance`, `pqc_codepoint_intolerance`, `downgrade_detected`, `pqc_rejected_tls_alert`, `quic_udp_fragmentation_drop`, `quic_anti_amplification_stall`, or `stateful_ips_rate_limit`.
+3. **`middlebox_status`** — `none`, `middlebox_mtu_intolerance`, `pqc_codepoint_intolerance`, `downgrade_detected`, `pqc_rejected_tls_alert`, `quic_udp_fragmentation_drop`, `quic_anti_amplification_stall`, `stateful_ips_rate_limit`, `inconclusive`, or `unknown_interference`.
 4. **`pqc_readiness`** — Deterministic rollup:
 
 | Readiness Grade | Meaning |
@@ -51,10 +51,10 @@ When `X + Y > Z` and an endpoint lacks hybrid/PQC key exchange, passive traffic 
 
 | Risk Tier | Score Range | Typical Profile |
 | :--- | :---: | :--- |
-| <span class="pqc-badge pqc-badge-crit">CRITICAL</span> | `80–100` | Internet-facing or NSS/High-Impact system with `NONE` or `BLOCKED_MIDDLEBOX` readiness and long data retention (`X + Y > Z`). |
-| <span class="pqc-badge pqc-badge-warn">HIGH</span> | `60–79` | Classical internal/partner endpoint or unmigrated SSH bastion with meaningful retention window. |
-| <span class="pqc-badge pqc-badge-wire">MEDIUM</span> | `35–59` | `PARTIAL_KEX_ONLY` service (HNDL key-exchange risk mitigated; classical certificate/auth migration still pending). |
-| <span class="pqc-badge pqc-badge-ready">LOW</span> | `0–34` | `HYBRID_NIST_FULL` or `CNSA_2_0_READY` endpoint with verified chains and zero middlebox blockers. |
+| <span class="pqc-badge pqc-badge-crit">CRITICAL</span> | `90–98` | Internet/DMZ or NSS/HVA system with classical KEX and Mosca horizon exceeded (`X + Y > Z`), including `BLOCKED_MIDDLEBOX` endpoints whose underlying Pass-1 classical KEX independently triggers `CRITICAL`. |
+| <span class="pqc-badge pqc-badge-warn">HIGH</span> | `70–81` | Classical internal/standard endpoint with Mosca exceeded or weak KEX, or a `BLOCKED_MIDDLEBOX` endpoint on `internet`/`dmz`/`nss`/`hva` escalated to a floor of `HIGH` (`78`–`81`). |
+| <span class="pqc-badge pqc-badge-wire">MEDIUM</span> | `40–67` | `PARTIAL_KEX_ONLY` service (HNDL key-exchange risk mitigated; classical certificate/auth migration still pending), classical KEX within Mosca horizon, non-NIST hybrid KEX, internal `BLOCKED_MIDDLEBOX` (`58`), or `ERROR` (`40`). |
+| <span class="pqc-badge pqc-badge-ready">LOW</span> | `10–25` | Verified `CNSA_2_0_READY` (`10`) or `HYBRID_NIST_FULL` (`22`), plus `+3` for `internet`/`dmz` exposure (`HYBRID_NON_NIST` KEX remains `PARTIAL_KEX_ONLY` / `MEDIUM` until migrated to FIPS 203 ML-KEM). |
 
 <Aside type="note" title="Monotonic Guarantee">
 Adding hybrid PQC key exchange (`NONE` → `PARTIAL_KEX_ONLY`) or moving to full CNSA 2.0 is strictly monotonic—improving your cryptography never raises your HNDL risk score.
@@ -66,7 +66,7 @@ Adding hybrid PQC key exchange (`NONE` → `PARTIAL_KEX_ONLY`) or moving to full
 
 `pqcmap-cbom correlate` links live wire scans (`pqcmap`) with filesystem/container CBOMs (`cbomkit-theia`) in two tiers:
 
-- **Tier-1 (Cryptographic Proof):** Exact SHA-256 match on certificate DER (`sha256`), SubjectPublicKeyInfo (`spki_sha256`), normalized certificate serial number, or SSH host-key SHA-256 fingerprint.
+- **Tier-1 (Cryptographic Proof):** Exact SHA-256 match on certificate DER (`sha256`), SubjectPublicKeyInfo (`spki_sha256`), normalized certificate issuer + serial number (`exact_issuer_serial` on a verified TLS chain), or SSH host-key / SHA-256 fingerprint.
 - **Tier-2 (Contextual Match):** Hostname, service inventory `image_ref`, or repository path correlation when cryptographic material differs or isn't present in the CBOM.
 
 ### Classifying Unmatched Assets Safely
@@ -74,3 +74,5 @@ Adding hybrid PQC key exchange (`NONE` → `PARTIAL_KEX_ONLY`) or moving to full
 - **`shadow_wire_crypto`:** Observed live on the network, but absent from every ingested disk/container CBOM—typically undocumented proxies, managed appliances, or forgotten SSH hosts.
 - **`dormant_disk_crypto`:** Present in a disk/container CBOM, never observed on the wire across **`--min-dormant-scans` consecutive scans (default `2`)**, and verified to be a **server-auth leaf key** (CA certificates and non-server EKUs like `clientAuth` and `codeSigning` are automatically excluded to prevent false retirement).
 - **`unverified_single_scan`:** Present on disk and unobserved in a single scan only—run a second baseline scan before retiring the key.
+
+For a side-by-side reference mapping every plain-English HTML dashboard label to its raw enum, classification rule, and recommended action, see the [Glossary & Classification Guide](/PQCMap/start-here/glossary/).

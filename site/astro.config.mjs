@@ -25,6 +25,10 @@ export default defineConfig({
         },
       ],
       customCss: ['./src/styles/custom.css'],
+      components: {
+        SiteTitle: './src/components/SiteTitle.astro',
+        Header: './src/components/Header.astro',
+      },
       head: [
         {
           tag: 'script',
@@ -40,6 +44,7 @@ export default defineConfig({
             { label: 'Quickstart (5 Minutes)', slug: 'start-here/quickstart' },
             { label: 'Use-Case Recipes', slug: 'start-here/use-cases' },
             { label: 'Plain-English Tutorial', slug: 'start-here/tutorial' },
+            { label: 'Glossary & Classification Guide', slug: 'start-here/glossary' },
             {
               label: 'Installation & Air-Gap Setup',
               slug: 'start-here/installation',

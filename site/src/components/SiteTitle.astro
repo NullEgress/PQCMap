@@ -1,0 +1,73 @@
+---
+import { logos } from 'virtual:starlight/user-images';
+import config from 'virtual:starlight/user-config';
+import pkg from '../../package.json';
+
+const { siteTitle, siteTitleHref } = Astro.locals.starlightRoute;
+const versionLabel = `v${pkg.version}`;
+---
+
+<div class="pqc-brand-wrap sl-flex">
+  <a href={siteTitleHref} class="site-title sl-flex">
+    {config.logo && logos.dark && (
+      <>
+        <img
+          class:list={{ 'light:sl-hidden print:hidden': !('src' in config.logo) }}
+          alt={config.logo.alt}
+          src={logos.dark.src}
+          width={logos.dark.width}
+          height={logos.dark.height}
+        />
+        {!('src' in config.logo) && (
+          <img
+            class="dark:sl-hidden print:block"
+            alt={config.logo.alt}
+            src={logos.light?.src}
+            width={logos.light?.width}
+            height={logos.light?.height}
+          />
+        )}
+      </>
+    )}
+    <span class:list={{ 'sr-only': config.logo?.replacesTitle }} translate="no">{siteTitle}</span>
+  </a>
+  <a
+    href="https://github.com/NullEgress/PQCMap/releases"
+    class="pqc-version-pill"
+    target="_blank"
+    rel="noopener noreferrer"
+    title={`PQCMap ${versionLabel} releases`}
+  >
+    {versionLabel}
+  </a>
+</div>
+
+<style>
+  @layer starlight.core {
+    .pqc-brand-wrap {
+      align-items: center;
+      gap: 0.55rem;
+      min-width: 0;
+    }
+    .site-title {
+      align-items: center;
+      gap: var(--sl-nav-gap);
+      font-size: var(--sl-text-h4);
+      font-weight: 700;
+      color: var(--sl-color-text-accent);
+      text-decoration: none;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    span {
+      overflow: hidden;
+    }
+    img {
+      height: calc(var(--sl-nav-height) - 2 * var(--sl-nav-pad-y));
+      width: auto;
+      max-width: 100%;
+      object-fit: contain;
+      object-position: 0 50%;
+    }
+  }
+</style>

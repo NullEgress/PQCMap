@@ -39,6 +39,37 @@ ALLOWED_MIDDLEBOX_VERDICTS: frozenset[str] = BLOCKING_MIDDLEBOX_VERDICTS | froze
     }
 )
 
+MIDDLEBOX_RECOMMENDED_ACTIONS: dict[str, str] = {
+    "middlebox_mtu_intolerance": (
+        "Allow ICMP/ICMPv6 PMTUD or clamp TCP MSS along the firewall/VPN path "
+        "so >1,500 B hybrid ClientHello packets are not dropped."
+    ),
+    "pqc_codepoint_intolerance": (
+        "Update inline DPI/IPS signatures or bypass TLS inspection for hybrid "
+        "ML-KEM key-share group IDs (0x11EC / 0x11EB)."
+    ),
+    "stateful_ips_rate_limit": (
+        "Allowlist the scanner IP or lower --rate / --per-host-concurrency; "
+        "the IPS throttled rapid probes rather than blocking PQC."
+    ),
+    "quic_udp_fragmentation_drop": (
+        "Inspect UDP path MTU and firewall fragmentation policies so multi-datagram "
+        "QUIC hybrid Initial flights reach the server."
+    ),
+    "quic_anti_amplification_stall": (
+        "Enable QUIC Retry address validation or shorten the PQC certificate chain "
+        "to avoid RFC 9000 3x anti-amplification stalls."
+    ),
+    "downgrade_detected": (
+        "Audit reverse proxies and TLS termination policies stripping or rejecting "
+        "hybrid PQC extensions during Pass-2 negotiation."
+    ),
+    "pqc_rejected_tls_alert": (
+        "Audit reverse proxies and TLS termination policies stripping or rejecting "
+        "hybrid PQC extensions during Pass-2 negotiation."
+    ),
+}
+
 ALLOWED_CHAIN_DIAGNOSTICS: frozenset[str] = frozenset(
     {
         "expired",

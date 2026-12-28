@@ -17,6 +17,7 @@ from pqcmap_cbom.crypto_norm import (
     ALLOWED_MATCH_REASONS,
     ALLOWED_MIDDLEBOX_VERDICTS,
     KNOWN_TLS_KEX_GROUPS,
+    MIDDLEBOX_RECOMMENDED_ACTIONS,
     TLS_BEARING_PROTOCOLS,
     redact_ssh_algo,
 )
@@ -59,6 +60,153 @@ _ALLOWED_CORR_STATUSES: frozenset[str] = frozenset(
         "uncorrelated",
     }
 )
+_ALLOWED_TLS_VERSIONS: frozenset[str] = frozenset(
+    {"TLS 1.3", "TLS 1.2", "TLS 1.1", "TLS 1.0", "SSL 3.0", "QUIC v1"}
+)
+_KNOWN_LEAF_AUTH_RE = re.compile(
+    r"^(?:RSA-(?:512|1024|1536|2048|3072|4096|8192)|"
+    r"ECDSA-(?:224|256|384|521)|Ed25519|Ed448|"
+    r"ML-DSA-(?:44|65|87)|SLH-DSA-[A-Za-z0-9-]+|"
+    r"DSA-(?:1024|2048|3072)|RSA|ECDSA|DSA|ML-DSA)$"
+)
+
+
+def _format_leaf_auth_detail(
+    proto_norm: str,
+    cert_row: tuple[str | None, int | None, str | None] | None,
+    ssh_algo: str | None,
+    redactor=None,
+) -> str:
+    """Format a safe, concise leaf key/auth algorithm label for drawer display."""
+    if proto_norm == "ssh":
+        raw = (ssh_algo or "").strip()
+        if not raw:
+            return ""
+        return redact_ssh_algo(raw, redactor) if redactor else raw
+
+    if not cert_row:
+        return ""
+    algo, bits, param = cert_row
+    algo_s = (algo or "").strip()
+    param_s = (param or "").strip()
+    label = ""
+    if param_s.upper().startswith(("ML-DSA", "SLH-DSA")):
+        label = param_s
+    elif algo_s.upper().startswith(("ML-DSA", "SLH-DSA")):
+        label = algo_s
+    elif algo_s.upper() in ("RSA", "DSA") and bits:
+        label = f"{algo_s.upper()}-{int(bits)}"
+    elif algo_s.upper() == "ECDSA" and bits:
+        label = f"ECDSA-{int(bits)}"
+    elif algo_s:
+        label = algo_s
+    elif param_s:
+        label = param_s
+
+    if not label:
+        return ""
+    if redactor and not _KNOWN_LEAF_AUTH_RE.match(label):
+        return redactor.token(label)
+    return label
+
+
+def _recommended_action(
+    *,
+    proto_norm: str,
+    ready: str,
+    mb: str,
+    chain_diags: list[str],
+    corr_status: str,
+) -> str:
+    """Return a deterministic, closed plain-English action with zero raw user text."""
+    mb_action = MIDDLEBOX_RECOMMENDED_ACTIONS.get(mb)
+    if mb_action is not None:
+        return mb_action
+    if ready == "CNSA_2_0_READY":
+        if corr_status == "shadow_wire_crypto":
+            return (
+                "Endpoint is CNSA 2.0 ready; ingest its host/container CBOM so this "
+                "live asset is tracked in inventory."
+            )
+        return (
+            "Maintain CNSA 2.0 posture and enforce pqcmap-cbom gate --fail-on REGRESSION in CI."
+        )
+    if ready == "HYBRID_NIST_FULL":
+        return (
+            "Upgrade hybrid key exchange to SecP384r1MLKEM1024 + AES-256-GCM-SHA384 "
+            "and ML-DSA-87 chain if targeting strict CNSA 2.0."
+        )
+    if ready == "PARTIAL_KEX_ONLY":
+        if proto_norm == "ssh":
+            return (
+                "Hybrid SSH KEX mitigates HNDL today; track OpenSSH post-quantum host-key "
+                "standardization and register this host in inventory."
+            )
+        if chain_diags:
+            return (
+                "Fix certificate chain verification issues (see diagnostics) and plan "
+                "migration from classical certs to an ML-DSA-87 PKI."
+            )
+        return (
+            "Hybrid KEX mitigates passive HNDL today; schedule certificate authority "
+            "and leaf migration to ML-DSA-87 to close classical auth risk."
+        )
+    if ready == "PARTIAL_AUTH_ONLY":
+        return (
+            "Enable TLS 1.3 hybrid ML-KEM key exchange (X25519MLKEM768 or "
+            "SecP384r1MLKEM1024) on the server/proxy to close HNDL exposure."
+        )
+    if ready == "NONE":
+        if proto_norm == "ssh":
+            return (
+                "Upgrade OpenSSH to 9.9+/10.x and enable mlkem768x25519-sha256 "
+                "in sshd_config KexAlgorithms."
+            )
+        return (
+            "Enable TLS 1.3 with hybrid ML-KEM key exchange first to stop HNDL "
+            "recording, then migrate classical certificates to ML-DSA-87."
+        )
+    return "Verify endpoint reachability, firewall rules, and protocol configuration, then re-scan."
+
+
+def _extract_asset_display(
+    name: str | None,
+    locations_json: str | None,
+    redactor=None,
+) -> tuple[str, str]:
+    """Return (asset_name, asset_location) safely redacted when redactor is active."""
+    loc_str = ""
+    try:
+        locs = json.loads(locations_json or "[]")
+        if isinstance(locs, list) and locs:
+            first = locs[0]
+            if isinstance(first, str):
+                loc_str = first.strip()
+            elif isinstance(first, dict):
+                for key in ("path", "filePath", "location", "value"):
+                    val = first.get(key)
+                    if isinstance(val, str) and val.strip():
+                        loc_str = val.strip()
+                        break
+    except (json.JSONDecodeError, TypeError):
+        loc_str = ""
+
+    raw_name = (name or "").strip()
+    base_loc = loc_str.rsplit("/", 1)[-1].rsplit("\\", 1)[-1] if loc_str else ""
+    chosen_name = base_loc or raw_name
+
+    if redactor:
+        red_loc = redactor.path(loc_str) if loc_str else ""
+        if chosen_name:
+            red_name = (
+                redactor.path(chosen_name)
+                if ("/" in chosen_name or "\\" in chosen_name or "." in chosen_name)
+                else redactor.token(chosen_name)
+            )
+        else:
+            red_name = ""
+        return red_name, red_loc
+    return chosen_name, loc_str
 _MD_LINE_BREAK_RE = re.compile(r"[\r\n\t\u0085\u2028\u2029]")
 _MD_STRIP_CTRL_RE = re.compile(
     r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]"
@@ -151,6 +299,12 @@ def build_report_payload(
     ).fetchall():
         risks[ep] = (tier, int(score))
 
+    cbom_meta: dict[tuple[str, str], tuple[str | None, str | None]] = {}
+    for c_imp, c_ref, c_name, c_locs in con.execute(
+        "SELECT import_id, bom_ref, name, locations_json FROM cbom_assets"
+    ).fetchall():
+        cbom_meta[(c_imp, c_ref)] = (c_name, c_locs)
+
     ep_corr: dict[str, str] = {}
     drift_assets: list[dict] = []
     excluded_assets: list[dict] = []
@@ -172,27 +326,75 @@ def build_report_payload(
         safe_reason = r_reason(reason)
         if status == "shadow_wire_crypto":
             shadow_count += 1
-            drift_assets.append({"status": status, "target": r_ep(ep or ""), "reason": safe_reason})
-        elif status == "dormant_disk_crypto":
-            dormant_count += 1
+            drift_assets.append(
+                {
+                    "status": status,
+                    "target": r_ep(ep or ""),
+                    "asset_name": "",
+                    "asset_location": "",
+                    "reason": safe_reason,
+                }
+            )
+        elif status in ("dormant_disk_crypto", "unverified_single_scan", "excluded_non_server"):
             label = f"{r_tok(imp_id or '')}:{r_tok(bref or '')}" if redactor else f"{imp_id}:{bref}"
-            drift_assets.append({"status": status, "target": label, "reason": safe_reason})
-        elif status == "unverified_single_scan":
-            unverified_count += 1
-            label = f"{r_tok(imp_id or '')}:{r_tok(bref or '')}" if redactor else f"{imp_id}:{bref}"
-            drift_assets.append({"status": status, "target": label, "reason": safe_reason})
-        elif status == "excluded_non_server":
-            excluded_count += 1
-            label = f"{r_tok(imp_id or '')}:{r_tok(bref or '')}" if redactor else f"{imp_id}:{bref}"
-            excluded_assets.append({"status": status, "target": label, "reason": safe_reason})
+            raw_cname, raw_clocs = cbom_meta.get((imp_id or "", bref or ""), (None, None))
+            a_name, a_loc = _extract_asset_display(raw_cname, raw_clocs, redactor=redactor)
+            entry = {
+                "status": status,
+                "target": label,
+                "asset_name": a_name,
+                "asset_location": a_loc,
+                "reason": safe_reason,
+            }
+            if status == "dormant_disk_crypto":
+                dormant_count += 1
+                drift_assets.append(entry)
+            elif status == "unverified_single_scan":
+                unverified_count += 1
+                drift_assets.append(entry)
+            else:
+                excluded_count += 1
+                excluded_assets.append(entry)
+
+    leaf_certs: dict[str, tuple[str | None, int | None, str | None, str | None]] = {}
+    for c_ep, c_algo, c_bits, c_param, c_spki in con.execute(
+        """
+        SELECT endpoint_key, pubkey_algo, pubkey_bits, pubkey_param, spki_sha256
+        FROM cert_chain_entries
+        WHERE scan_id = ? AND position = 0
+        """,
+        [scan_id],
+    ).fetchall():
+        leaf_certs[c_ep] = (c_algo, c_bits, c_param, c_spki)
 
     wire_cols = {row[1] for row in con.execute("PRAGMA table_info('wire_observations')").fetchall()}
     has_diag_quic = {"chain_diagnostics_json", "quic_info_json"}.issubset(wire_cols)
-    if has_diag_quic:
+    has_ssh_cols = {"ssh_host_key_algo", "ssh_host_key_sha256"}.issubset(wire_cols)
+    if has_diag_quic and has_ssh_cols:
         wire_sql = """
         SELECT endpoint_key, protocol, tls_version, pass1_kex, pass2_kex, kex_grade,
                auth_grade, chain_auth_grade, pqc_readiness, cnsa2_compliant, middlebox_verdict,
-               chain_diagnostics_json, quic_info_json
+               chain_diagnostics_json, quic_info_json, ssh_host_key_algo, ssh_host_key_sha256
+        FROM wire_observations
+        WHERE scan_id = ?
+        ORDER BY endpoint_key ASC
+        """
+    elif has_diag_quic:
+        wire_sql = """
+        SELECT endpoint_key, protocol, tls_version, pass1_kex, pass2_kex, kex_grade,
+               auth_grade, chain_auth_grade, pqc_readiness, cnsa2_compliant, middlebox_verdict,
+               chain_diagnostics_json, quic_info_json,
+               NULL AS ssh_host_key_algo, NULL AS ssh_host_key_sha256
+        FROM wire_observations
+        WHERE scan_id = ?
+        ORDER BY endpoint_key ASC
+        """
+    elif has_ssh_cols:
+        wire_sql = """
+        SELECT endpoint_key, protocol, tls_version, pass1_kex, pass2_kex, kex_grade,
+               auth_grade, chain_auth_grade, pqc_readiness, cnsa2_compliant, middlebox_verdict,
+               '[]' AS chain_diagnostics_json, '{}' AS quic_info_json,
+               ssh_host_key_algo, ssh_host_key_sha256
         FROM wire_observations
         WHERE scan_id = ?
         ORDER BY endpoint_key ASC
@@ -201,7 +403,8 @@ def build_report_payload(
         wire_sql = """
         SELECT endpoint_key, protocol, tls_version, pass1_kex, pass2_kex, kex_grade,
                auth_grade, chain_auth_grade, pqc_readiness, cnsa2_compliant, middlebox_verdict,
-               '[]' AS chain_diagnostics_json, '{}' AS quic_info_json
+               '[]' AS chain_diagnostics_json, '{}' AS quic_info_json,
+               NULL AS ssh_host_key_algo, NULL AS ssh_host_key_sha256
         FROM wire_observations
         WHERE scan_id = ?
         ORDER BY endpoint_key ASC
@@ -245,6 +448,8 @@ def build_report_payload(
         mb,
         diag_json,
         quic_json,
+        ssh_hk_algo,
+        ssh_hk_sha,
     ) in wire_rows:
         tier, score = risks[ep]
         proto_norm = (proto or "").strip().lower()
@@ -310,23 +515,58 @@ def build_report_payload(
             ):
                 quic_info[qk] = qv
 
+        cert_info = leaf_certs.get(ep)
+        leaf_auth_detail = _format_leaf_auth_detail(
+            proto_norm,
+            (cert_info[0], cert_info[1], cert_info[2]) if cert_info else None,
+            ssh_hk_algo,
+            redactor=redactor,
+        )
+        raw_spki = ""
+        if proto_norm == "ssh":
+            raw_spki = (ssh_hk_sha or "").strip()
+            spki_out = (
+                raw_spki
+                if (not raw_spki or not redactor or scan_already_redacted)
+                else redactor.ssh_fingerprint(raw_spki)
+            )
+        else:
+            raw_spki = (cert_info[3] or "").strip() if cert_info else ""
+            spki_out = (
+                raw_spki
+                if (not raw_spki or not redactor or scan_already_redacted)
+                else redactor.sha256_digest(raw_spki)
+            )
+
+        tls_ver_out = r_enum(tls_ver, _ALLOWED_TLS_VERSIONS)
+        corr_out = r_enum(ep_corr.get(ep, "uncorrelated"), _ALLOWED_CORR_STATUSES)
+        mb_out = r_enum(mb or "none", ALLOWED_MIDDLEBOX_VERDICTS)
+
         endpoints.append(
             {
                 "endpoint_key": r_ep(ep),
                 "protocol": proto,
+                "tls_version": tls_ver_out,
                 "kex_grade": r_enum(kex_g, _ALLOWED_KEX_GRADES),
                 "kex_detail": kex_detail,
+                "leaf_auth_detail": leaf_auth_detail,
                 "chain_auth_grade": r_enum(chain_g, _ALLOWED_AUTH_GRADES),
                 "pqc_readiness": ready_out,
                 "cnsa2_compliant": bool(cnsa2_ok),
-                "middlebox_verdict": r_enum(mb or "none", ALLOWED_MIDDLEBOX_VERDICTS),
+                "middlebox_verdict": mb_out,
                 "hndl_tier": tier_out,
                 "hndl_score": score,
-                "correlation_status": r_enum(
-                    ep_corr.get(ep, "uncorrelated"), _ALLOWED_CORR_STATUSES
-                ),
+                "correlation_status": corr_out,
                 "chain_diagnostics": chain_diags,
                 "quic_info": quic_info,
+                "spki_sha256": spki_out,
+                "recommended_action": _recommended_action(
+                    proto_norm=proto_norm,
+                    ready=ready_out,
+                    mb=mb_out,
+                    chain_diags=chain_diags,
+                    corr_status=corr_out,
+                ),
             }
         )
 

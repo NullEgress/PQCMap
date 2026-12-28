@@ -181,6 +181,7 @@ Then open `lab/telemetry/lab_dashboard.html` in your browser to explore the comp
 
 ### Next Steps
 
+- Dashboard badges & classification rules: [Glossary & Classification Guide](glossary.md)
 - Full flag & subcommand reference: [CLI Reference](cli-reference.md)
 - Step-by-step rollout & middlebox troubleshooting: [Migration Playbook](migration-playbook.md)
 - Under-the-hood protocol & wire details: [Architecture](architecture.md)

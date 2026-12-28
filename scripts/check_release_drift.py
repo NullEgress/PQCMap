@@ -217,6 +217,18 @@ def check_version_parity(
     if not versions:
         return errors, None
 
+    site_pkg = repo_root / "site" / "package.json"
+    if site_pkg.is_file():
+        try:
+            versions["site/package.json"] = _extract_single(
+                site_pkg,
+                r'^\s*"version"\s*:\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*,?$',
+                "version",
+                repo_root,
+            )
+        except ValueError as exc:
+            errors.append(str(exc))
+
     unique = set(versions.values())
     if len(unique) != 1:
         errors.append(f"version mismatch across sources: {versions}")

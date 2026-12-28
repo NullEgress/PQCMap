@@ -37,8 +37,10 @@ site/node_modules/
 site/dist/
 site/.astro/
 site/public/assets/
+site/public/demo/
 site/src/assets/
 site/src/content/docs/start-here/tutorial.md
+site/src/content/docs/start-here/glossary.md
 site/src/content/docs/core-engine/cli-reference.md
 site/src/content/docs/operations/migration-playbook.md
 site/src/content/docs/operations/architecture-threat-model.md

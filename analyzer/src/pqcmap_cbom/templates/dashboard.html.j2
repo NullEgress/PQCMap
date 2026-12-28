@@ -7,52 +7,553 @@
 <title>PQCMap — CNSA 2.0 Readiness Dashboard</title>
 <style>
 :root {
-  --bg: #0f172a; --surface: #1e293b; --surface2: #283548; --border: #334155;
-  --text: #f1f5f9; --muted: #94a3b8; --accent: #38bdf8;
-  --crit: #ef4444; --high: #f97316; --med: #eab308; --low: #22c55e; --info: #6366f1;
+  --bg: #0B0F17;
+  --surface: #111827;
+  --surface2: #1F2937;
+  --border: #263042;
+  --text: #F3F4F6;
+  --muted: #9CA3AF;
+  --accent: #38BDF8;
+  --ready: #10B981;
+  --warn: #F59E0B;
+  --crit: #EF4444;
+  --high: #F97316;
+  --info: #818CF8;
 }
 [data-theme="light"] {
-  --bg: #f8fafc; --surface: #ffffff; --surface2: #f1f5f9; --border: #cbd5e1;
-  --text: #0f172a; --muted: #475569; --accent: #0284c7;
+  --bg: #F8FAFC;
+  --surface: #FFFFFF;
+  --surface2: #F1F5F9;
+  --border: #CBD5E1;
+  --text: #0F172A;
+  --muted: #475569;
+  --accent: #0284C7;
+  --ready: #059669;
+  --warn: #D97706;
+  --crit: #DC2626;
+  --high: #EA580C;
+  --info: #4F46E5;
 }
 * { box-sizing: border-box; }
-body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 1rem; padding: 1.25rem 1.75rem; background: var(--surface); border-bottom: 1px solid var(--border); }
-header h1 { margin: 0; font-size: 1.35rem; letter-spacing: -0.02em; }
-.meta { color: var(--muted); font-size: 0.85rem; }
-button, select, input { background: var(--surface2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 0.45rem 0.75rem; font-size: 0.875rem; }
-button { cursor: pointer; }
-main { max-width: 1360px; margin: 0 auto; padding: 1.5rem; display: grid; gap: 1.25rem; }
-.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 1rem; }
-.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 1rem 1.25rem; }
-.kpi-val { font-size: 1.9rem; font-weight: 700; margin-top: 0.25rem; }
-.kpi-lbl { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; }
-.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 1rem; }
-h2 { margin: 0 0 0.75rem; font-size: 1rem; }
-.controls { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-bottom: 0.85rem; }
-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
-th, td { text-align: left; padding: 0.55rem 0.65rem; border-bottom: 1px solid var(--border); vertical-align: top; }
-th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; }
-.badge { display: inline-block; padding: 0.15rem 0.45rem; border-radius: 999px; font-size: 0.75rem; font-weight: 600; }
-.b-CRITICAL, .b-BLOCKED_MIDDLEBOX { background: rgba(239,68,68,0.18); color: #fca5a5; }
-.b-HIGH, .b-NONE, .b-shadow_wire_crypto { background: rgba(249,115,22,0.18); color: #fdba74; }
-.b-MEDIUM, .b-PARTIAL_KEX_ONLY, .b-PARTIAL_AUTH_ONLY, .b-dormant_disk_crypto { background: rgba(234,179,8,0.18); color: #fde047; }
-.b-LOW, .b-CNSA_2_0_READY, .b-HYBRID_NIST_FULL, .b-matched { background: rgba(34,197,94,0.18); color: #86efac; }
-.b-unverified_single_scan { background: rgba(99,102,241,0.18); color: #a5b4fc; }
-.b-ERROR, .b-excluded_non_server { background: rgba(100,116,139,0.22); color: #cbd5e1; }
-[data-theme="light"] .b-CRITICAL, [data-theme="light"] .b-BLOCKED_MIDDLEBOX { color: #b91c1c; }
-[data-theme="light"] .b-HIGH, [data-theme="light"] .b-NONE, [data-theme="light"] .b-shadow_wire_crypto { color: #c2410c; }
-[data-theme="light"] .b-MEDIUM, [data-theme="light"] .b-PARTIAL_KEX_ONLY, [data-theme="light"] .b-PARTIAL_AUTH_ONLY, [data-theme="light"] .b-dormant_disk_crypto { color: #854d0e; }
-[data-theme="light"] .b-LOW, [data-theme="light"] .b-CNSA_2_0_READY, [data-theme="light"] .b-HYBRID_NIST_FULL, [data-theme="light"] .b-matched { color: #15803d; }
-[data-theme="light"] .b-unverified_single_scan { color: #4338ca; }
+body {
+  margin: 0;
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.5;
+}
+code, .mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.82rem;
+}
+.num { font-variant-numeric: tabular-nums; }
+header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  padding: 1.15rem 1.75rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+header h1 {
+  margin: 0;
+  font-size: 1.28rem;
+  letter-spacing: -0.02em;
+}
+.meta {
+  color: var(--muted);
+  font-size: 0.84rem;
+  margin-top: 0.2rem;
+  font-variant-numeric: tabular-nums;
+}
+.header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  align-items: center;
+}
+button, select, input {
+  background: var(--surface2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.45rem 0.78rem;
+  font-size: 0.85rem;
+  font-family: inherit;
+}
+button {
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+button:hover, button:focus-visible, select:focus-visible, input:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+.btn-toggle[aria-pressed="true"] {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+main {
+  max-width: 1380px;
+  margin: 0 auto;
+  padding: 1.35rem 1.5rem 2.25rem;
+  display: grid;
+  gap: 1.2rem;
+}
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 1.05rem 1.25rem;
+  min-width: 0;
+}
+h2 {
+  margin: 0 0 0.8rem;
+  font-size: 0.98rem;
+  letter-spacing: -0.01em;
+}
+
+/* 4 Clickable Triage KPI Cards */
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.95rem;
+}
+.kpi-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--border);
+  border-radius: 10px;
+  padding: 1rem 1.15rem;
+  gap: 0.2rem;
+}
+.kpi-btn:hover { background: var(--surface2); }
+.kpi-btn.kpi-crit { border-top-color: var(--crit); }
+.kpi-btn.kpi-warn { border-top-color: var(--warn); }
+.kpi-btn.kpi-dormant { border-top-color: var(--muted); }
+.kpi-btn.kpi-ready { border-top-color: var(--ready); }
+.kpi-btn.is-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  background: var(--surface2);
+}
+.kpi-lbl {
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.055em;
+}
+.kpi-val {
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1.15;
+  margin: 0.15rem 0;
+  font-variant-numeric: tabular-nums;
+}
+.kpi-crit .kpi-val { color: var(--crit); }
+.kpi-warn .kpi-val { color: var(--warn); }
+.kpi-dormant .kpi-val { color: var(--text); }
+.kpi-ready .kpi-val { color: var(--ready); }
+.kpi-hint {
+  color: var(--muted);
+  font-size: 0.79rem;
+  line-height: 1.35;
+}
+.triage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.65rem 1rem;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 8px;
+  font-size: 0.86rem;
+}
+.triage-clear {
+  padding: 0.3rem 0.65rem;
+  font-size: 0.8rem;
+}
+
+/* Charts & NSA Priority Actions */
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+.actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 0.7rem;
+}
+.action-box {
+  background: var(--surface2);
+  border-radius: 8px;
+  padding: 0.72rem 0.85rem;
+  border: 1px solid var(--border);
+}
+.action-title {
+  font-weight: 700;
+  font-size: 0.84rem;
+  margin-bottom: 0.2rem;
+}
+
+/* Full-Width Tabbed Workspace */
+.tabs-card {
+  padding: 0;
+  overflow: hidden;
+}
+.tab-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  padding: 0.65rem 1rem 0;
+  background: var(--surface2);
+  border-bottom: 1px solid var(--border);
+}
+.tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  padding: 0.6rem 1rem;
+  font-weight: 600;
+  color: var(--muted);
+  position: relative;
+  top: 1px;
+}
+.tab-btn:hover { color: var(--text); }
+.tab-btn[aria-selected="true"] {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--border);
+  border-bottom: 1px solid var(--surface);
+}
+.tab-count {
+  display: inline-block;
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+  padding: 0.08rem 0.45rem;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.tab-btn[aria-selected="true"] .tab-count {
+  color: var(--accent);
+  border-color: rgba(56, 189, 248, 0.4);
+}
+.tab-panel {
+  padding: 1.1rem 1.25rem 1.25rem;
+}
+
+/* Controls & Wide Search Input */
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  margin-bottom: 0.9rem;
+  align-items: center;
+}
+.search-input {
+  min-width: 280px;
+  flex: 1 1 280px;
+}
+.pill-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-bottom: 0.85rem;
+}
+.pill-btn {
+  font-size: 0.8rem;
+  padding: 0.34rem 0.7rem;
+  border-radius: 999px;
+}
+.pill-btn.is-active {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* Tables & Progressive Disclosure Drawers */
+.scroll-x {
+  overflow-x: auto;
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.86rem;
+}
+th, td {
+  text-align: left;
+  padding: 0.65rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+  font-variant-numeric: tabular-nums;
+}
+th {
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: var(--surface2);
+  white-space: nowrap;
+}
+.ep-row {
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+.ep-row:hover { background: var(--surface2); }
+.ep-row.is-expanded { background: var(--surface2); }
+.ep-cell {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.chevron {
+  display: inline-block;
+  width: 1rem;
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.72rem;
+  flex-shrink: 0;
+  transition: transform 0.15s ease;
+}
+.ep-row.is-expanded .chevron {
+  transform: rotate(90deg);
+  color: var(--accent);
+}
+.proto-pill {
+  display: inline-block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.69rem;
+  font-weight: 700;
+  padding: 0.1rem 0.4rem;
+  border-radius: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--accent);
+  text-transform: uppercase;
+}
+.issue-cell {
+  color: var(--text);
+  font-size: 0.84rem;
+}
+.issue-muted {
+  color: var(--muted);
+}
+
+/* Inline Detail Drawer */
+.drawer-row td {
+  background: var(--bg);
+  padding: 0.95rem 1.2rem 1.05rem 2.25rem;
+  border-bottom: 1px solid var(--border);
+}
+.drawer-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.85rem 1.25rem;
+  margin-bottom: 0.8rem;
+}
+.drawer-lbl {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin-bottom: 0.2rem;
+}
+.drawer-val {
+  font-size: 0.84rem;
+  word-break: break-word;
+}
+.fp-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.copy-mini {
+  padding: 0.18rem 0.5rem;
+  font-size: 0.74rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.copy-mini.is-copied {
+  border-color: var(--ready);
+  color: var(--ready);
+}
+.rec-box {
+  padding: 0.65rem 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  font-size: 0.84rem;
+}
+.rec-box strong {
+  color: var(--accent);
+  margin-right: 0.35rem;
+}
+
+/* Asset Short UUID Cell */
+.asset-primary {
+  font-weight: 600;
+  display: block;
+  margin-bottom: 0.18rem;
+}
+.asset-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+/* Semantic Badges (Preserving All Allowed Class Names & Light-Mode Overrides) */
+.badge {
+  display: inline-block;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.b-CRITICAL, .b-BLOCKED_MIDDLEBOX { background: rgba(239, 68, 68, 0.18); color: #FCA5A5; }
+.b-HIGH, .b-NONE, .b-shadow_wire_crypto { background: rgba(245, 158, 11, 0.18); color: #FCD34D; }
+.b-MEDIUM, .b-PARTIAL_KEX_ONLY, .b-PARTIAL_AUTH_ONLY, .b-dormant_disk_crypto { background: rgba(245, 158, 11, 0.15); color: #FDE68A; }
+.b-LOW, .b-CNSA_2_0_READY, .b-HYBRID_NIST_FULL, .b-matched { background: rgba(16, 185, 129, 0.18); color: #6EE7B7; }
+.b-unverified_single_scan { background: rgba(129, 140, 248, 0.18); color: #A5B4FC; }
+.b-ERROR, .b-excluded_non_server { background: rgba(156, 163, 175, 0.2); color: #D1D5DB; }
+
+[data-theme="light"] .b-CRITICAL, [data-theme="light"] .b-BLOCKED_MIDDLEBOX { color: #B91C1C; }
+[data-theme="light"] .b-HIGH, [data-theme="light"] .b-NONE, [data-theme="light"] .b-shadow_wire_crypto { color: #B45309; }
+[data-theme="light"] .b-MEDIUM, [data-theme="light"] .b-PARTIAL_KEX_ONLY, [data-theme="light"] .b-PARTIAL_AUTH_ONLY, [data-theme="light"] .b-dormant_disk_crypto { color: #92400E; }
+[data-theme="light"] .b-LOW, [data-theme="light"] .b-CNSA_2_0_READY, [data-theme="light"] .b-HYBRID_NIST_FULL, [data-theme="light"] .b-matched { color: #047857; }
+[data-theme="light"] .b-unverified_single_scan { color: #4338CA; }
 [data-theme="light"] .b-ERROR, [data-theme="light"] .b-excluded_non_server { color: #334155; }
-.actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.75rem; }
-.action-box { background: var(--surface2); border-radius: 8px; padding: 0.75rem; border: 1px solid var(--border); }
-.action-title { font-weight: 700; font-size: 0.85rem; margin-bottom: 0.2rem; }
-.header-actions { display: flex; gap: 0.5rem; align-items: center; }
+
+.empty-state {
+  color: var(--muted);
+  text-align: center;
+  padding: 1.5rem 1rem;
+  font-size: 0.88rem;
+}
 .is-hidden { display: none; }
-.scroll-x { overflow-x: auto; }
-code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.8rem; }
+
+/* Collapsible Offline Glossary & Classification Guide */
+.glossary-card {
+  padding: 0;
+  overflow: hidden;
+}
+.glossary-summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.95rem 1.25rem;
+  font-weight: 600;
+  font-size: 0.95rem;
+  user-select: none;
+}
+.glossary-summary::-webkit-details-marker { display: none; }
+.glossary-summary:hover { background: var(--surface2); }
+.glossary-summary-left {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+.glossary-chevron {
+  display: inline-block;
+  color: var(--accent);
+  font-size: 0.8rem;
+  transition: transform 0.15s ease;
+}
+.glossary-card[open] .glossary-chevron { transform: rotate(90deg); }
+.glossary-hint {
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-weight: 400;
+}
+.glossary-body {
+  padding: 0.35rem 1.25rem 1.25rem;
+  border-top: 1px solid var(--border);
+  display: grid;
+  gap: 1.15rem;
+}
+.glossary-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.75rem;
+  margin-top: 0.65rem;
+}
+.glossary-item {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.75rem 0.9rem;
+  font-size: 0.82rem;
+}
+.glossary-item-title {
+  font-weight: 700;
+  margin-bottom: 0.3rem;
+  color: var(--text);
+}
+.glossary-item p {
+  margin: 0;
+  color: var(--muted);
+}
+.glossary-subhead {
+  margin: 0 0 0.5rem;
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--accent);
+}
+.glossary-diags {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 0.45rem 1rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.glossary-diags strong {
+  color: var(--text);
+}
+
+@media (max-width: 960px) {
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid-2 { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 600px) {
+  header { padding: 1rem; }
+  main { padding: 1rem; }
+  .kpis { grid-template-columns: minmax(0, 1fr); }
+  .search-input { min-width: 0; flex: 1 1 100%; }
+  .drawer-row td { padding: 0.85rem; }
+}
 </style>
 </head>
 <body>
@@ -62,108 +563,693 @@ code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.8rem; 
     <div class="meta" id="meta-line"></div>
   </div>
   <div class="header-actions">
+    <button id="raw-enum-toggle" class="btn-toggle" type="button" aria-pressed="false">Show Raw Enums</button>
     <button id="theme-toggle" type="button">Toggle Light/Dark</button>
   </div>
 </header>
 <main>
-  <section class="kpis" id="kpis"></section>
+  <section class="kpis" id="kpis" aria-label="Triage KPI filters"></section>
+  <div class="triage-bar is-hidden" id="triage-bar" role="status">
+    <span id="triage-bar-text"></span>
+    <button type="button" class="triage-clear" id="triage-clear-btn">Clear Filter</button>
+  </div>
+
   <section class="grid-2">
-    <div class="card"><h2>PQC Readiness Breakdown</h2><svg id="chart-readiness" width="100%" height="210" viewBox="0 0 420 210"></svg></div>
-    <div class="card"><h2>Mosca HNDL Risk Distribution</h2><svg id="chart-risk" width="100%" height="210" viewBox="0 0 420 210"></svg></div>
+    <div class="card"><h2>PQC Readiness Breakdown</h2><svg id="chart-readiness" width="100%" height="210" viewBox="0 0 460 210"></svg></div>
+    <div class="card"><h2>Mosca HNDL Risk Distribution</h2><svg id="chart-risk" width="100%" height="210" viewBox="0 0 460 210"></svg></div>
   </section>
+
   <section class="card">
     <h2>NSA Dec 2, 2026 Six Priority Actions (PP-26-4956)</h2>
     <div class="actions" id="nsa-actions"></div>
   </section>
-  <section class="card">
-    <h2>Wire Endpoints — KEX vs. Auth &amp; Middlebox Posture</h2>
-    <div class="controls">
-      <input id="search-box" type="search" placeholder="Filter endpoint, host, or algorithm…">
-      <select id="filter-tier"><option value="">All HNDL Tiers</option><option value="CRITICAL">CRITICAL</option><option value="HIGH">HIGH</option><option value="MEDIUM">MEDIUM</option><option value="LOW">LOW</option></select>
-      <select id="filter-ready"><option value="">All Readiness</option><option value="CNSA_2_0_READY">CNSA_2_0_READY</option><option value="HYBRID_NIST_FULL">HYBRID_NIST_FULL</option><option value="PARTIAL_KEX_ONLY">PARTIAL_KEX_ONLY</option><option value="PARTIAL_AUTH_ONLY">PARTIAL_AUTH_ONLY</option><option value="BLOCKED_MIDDLEBOX">BLOCKED_MIDDLEBOX</option><option value="NONE">NONE</option><option value="ERROR">ERROR</option></select>
+
+  <section class="card tabs-card" id="workspace-tabs">
+    <div class="tab-bar" role="tablist" aria-label="Telemetry views">
+      <button type="button" class="tab-btn" id="tab-btn-wire" role="tab" aria-selected="true" aria-controls="panel-wire">
+        <span>Wire Endpoints</span><span class="tab-count" id="count-wire">0</span>
+      </button>
+      <button type="button" class="tab-btn" id="tab-btn-drift" role="tab" aria-selected="false" aria-controls="panel-drift">
+        <span>Shadow &amp; Dormant Crypto</span><span class="tab-count" id="count-drift">0</span>
+      </button>
+      <button type="button" class="tab-btn" id="tab-btn-ast" role="tab" aria-selected="false" aria-controls="panel-ast">
+        <span>Source Code Findings</span><span class="tab-count" id="count-ast">0</span>
+      </button>
     </div>
-    <div class="scroll-x">
-      <table><thead><tr><th>Endpoint</th><th>Proto</th><th>KEX Grade</th><th>Chain Auth</th><th>Readiness</th><th>Middlebox</th><th>Chain Diagnostics</th><th>HNDL</th><th>Correlation</th></tr></thead><tbody id="ep-tbody"></tbody></table>
+
+    <div class="tab-panel" id="panel-wire" role="tabpanel" aria-labelledby="tab-btn-wire">
+      <div class="controls">
+        <input id="search-box" class="search-input" type="search" placeholder="Filter endpoint, host, or algorithm...">
+        <select id="filter-tier" aria-label="Filter by HNDL Risk Tier">
+          <option value="">All HNDL Tiers</option>
+          <option value="CRITICAL">Critical</option>
+          <option value="HIGH">High</option>
+          <option value="MEDIUM">Medium</option>
+          <option value="LOW">Low</option>
+        </select>
+        <select id="filter-ready" aria-label="Filter by Readiness Status">
+          <option value="">All Readiness</option>
+          <option value="CNSA_2_0_READY">CNSA 2.0 Ready</option>
+          <option value="HYBRID_NIST_FULL">Hybrid NIST Ready</option>
+          <option value="PARTIAL_KEX_ONLY">Hybrid KEX Only (Legacy Cert)</option>
+          <option value="PARTIAL_AUTH_ONLY">PQC Cert Only (Classical KEX)</option>
+          <option value="BLOCKED_MIDDLEBOX">Blocked by Network</option>
+          <option value="NONE">Classical Only</option>
+          <option value="ERROR">Scan Error</option>
+        </select>
+      </div>
+      <div class="scroll-x">
+        <table>
+          <thead>
+            <tr>
+              <th>Endpoint</th>
+              <th>Readiness Status</th>
+              <th>Key Issue / Blocker</th>
+              <th>HNDL Risk</th>
+              <th>Inventory Match</th>
+            </tr>
+          </thead>
+          <tbody id="ep-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="tab-panel is-hidden" id="panel-drift" role="tabpanel" aria-labelledby="tab-btn-drift">
+      <div class="pill-filters" id="drift-filters"></div>
+      <div class="scroll-x">
+        <table>
+          <thead>
+            <tr>
+              <th>Status</th>
+              <th>Endpoint / Asset</th>
+              <th>Reason</th>
+            </tr>
+          </thead>
+          <tbody id="corr-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="tab-panel is-hidden" id="panel-ast" role="tabpanel" aria-labelledby="tab-btn-ast">
+      <div class="scroll-x">
+        <table>
+          <thead>
+            <tr>
+              <th>Severity</th>
+              <th>Rule</th>
+              <th>Location</th>
+              <th>Primitive / Call Chain</th>
+            </tr>
+          </thead>
+          <tbody id="ast-tbody"></tbody>
+        </table>
+      </div>
     </div>
   </section>
-  <section class="grid-2">
-    <div class="card">
-      <h2>Shadow Wire &amp; Dormant Disk Crypto</h2>
-      <div class="scroll-x"><table><thead><tr><th>Status</th><th>Endpoint / Asset</th><th>Reason</th></tr></thead><tbody id="corr-tbody"></tbody></table></div>
-    </div>
-    <div class="card">
-      <h2>AST Source-to-Sink Call-Chain Findings</h2>
-      <div class="scroll-x"><table><thead><tr><th>Rule</th><th>Location</th><th>Primitive / Chain</th></tr></thead><tbody id="ast-tbody"></tbody></table></div>
-    </div>
-  </section>
+
   <section class="card is-hidden" id="diff-section">
     <h2>Scan-to-Scan Drift Summary</h2>
     <div id="diff-body"></div>
   </section>
+
+  <details class="card glossary-card" id="glossary-section">
+    <summary class="glossary-summary">
+      <span class="glossary-summary-left">
+        <span class="glossary-chevron" aria-hidden="true">▸</span>
+        <span>Glossary &amp; Classification Guide</span>
+      </span>
+      <span class="glossary-hint">Middlebox Blockers, Shadow Endpoints, Dormant Artifacts, Grades &amp; HNDL Rules</span>
+    </summary>
+    <div class="glossary-body">
+      <div class="glossary-kpis">
+        <div class="glossary-item">
+          <div class="glossary-item-title">Middlebox Blockers (<code>BLOCKED_MIDDLEBOX</code>)</div>
+          <p>An inline firewall, VPN, load balancer, or DPI/IPS appliance broke the Pass-2 PQC handshake after classical Pass 1 succeeded (any of the 6 blocking verdicts below).</p>
+        </div>
+        <div class="glossary-item">
+          <div class="glossary-item-title">Shadow Endpoints (<code>shadow_wire_crypto</code>)</div>
+          <p>A live TLS, SSH, QUIC/HTTP3, or STARTTLS endpoint observed on the wire with zero Tier-1 cryptographic or Tier-2 contextual matches in any ingested disk/container CBOM.</p>
+        </div>
+        <div class="glossary-item">
+          <div class="glossary-item-title">Dormant Artifacts (<code>dormant_disk_crypto</code>)</div>
+          <p>A quantum-vulnerable server-auth key/cert on disk never observed on the wire across <code>--min-dormant-scans</code> consecutive scans (default 2). CA certs and non-server EKUs (<code>clientAuth</code>, <code>codeSigning</code>, etc.) are excluded; single-scan misses show as <code>unverified_single_scan</code>.</p>
+        </div>
+        <div class="glossary-item">
+          <div class="glossary-item-title">CNSA 2.0 Ready (<code>CNSA_2_0_READY</code>)</div>
+          <p>Verified end-to-end CNSA 2.0 posture: <code>CNSA_2_0</code> KEX (<code>SecP384r1MLKEM1024</code>/<code>MLKEM1024</code> or SSH <code>mlkem1024nistp384-sha384</code>), weakest-link verified <code>ML-DSA-87</code> chain, required cipher/MAC profile, and zero middlebox blockers.</p>
+        </div>
+      </div>
+
+      <div>
+        <h3 class="glossary-subhead">Middlebox Verdicts (<code>middlebox_verdict</code>)</h3>
+        <div class="scroll-x">
+          <table>
+            <thead>
+              <tr>
+                <th>Dashboard Label</th>
+                <th>Raw Enum</th>
+                <th>Blocks Readiness</th>
+                <th>How PQCMap Classifies It</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>MTU Drop (over 1,500 B)</td>
+                <td><code>middlebox_mtu_intolerance</code></td>
+                <td>Yes (<code>BLOCKED_MIDDLEBOX</code>)</td>
+                <td>Pass-2 hybrid ClientHello (~1,544 B) and matched-size RFC 7685 padded classical control probe both dropped, while a ~200 B unpadded sanity probe succeeded.</td>
+              </tr>
+              <tr>
+                <td>PQC Extension Rejected</td>
+                <td><code>pqc_codepoint_intolerance</code></td>
+                <td>Yes (<code>BLOCKED_MIDDLEBOX</code>)</td>
+                <td>Pass-2 hybrid ClientHello dropped/reset, but the matched-size RFC 7685 padded classical control probe succeeded or returned a normal TLS alert (DPI blocked PQC group IDs).</td>
+              </tr>
+              <tr>
+                <td>Downgrade Detected</td>
+                <td><code>downgrade_detected</code></td>
+                <td>Yes (<code>BLOCKED_MIDDLEBOX</code>)</td>
+                <td>Pass 2 negotiated a weaker TLS version or stripped PQC extensions compared to classical Pass 1.</td>
+              </tr>
+              <tr>
+                <td>PQC TLS Alert</td>
+                <td><code>pqc_rejected_tls_alert</code></td>
+                <td>Yes (<code>BLOCKED_MIDDLEBOX</code>)</td>
+                <td>Classical Pass 1 succeeded, but Pass 2 was explicitly rejected with a TLS alert when PQC extensions were offered.</td>
+              </tr>
+              <tr>
+                <td>QUIC UDP Fragment Drop</td>
+                <td><code>quic_udp_fragmentation_drop</code></td>
+                <td>Yes (<code>BLOCKED_MIDDLEBOX</code>)</td>
+                <td>Multi-datagram hybrid QUIC Initial packets were dropped along the UDP path after classical QUIC Pass 1 succeeded.</td>
+              </tr>
+              <tr>
+                <td>QUIC Anti-Amp Stall</td>
+                <td><code>quic_anti_amplification_stall</code></td>
+                <td>Yes (<code>BLOCKED_MIDDLEBOX</code>)</td>
+                <td>Peer stalled mid-handshake delivering a large PQC certificate chain against RFC 9000 §8.1's 3x anti-amplification limit.</td>
+              </tr>
+              <tr>
+                <td>IPS Rate Limited</td>
+                <td><code>stateful_ips_rate_limit</code></td>
+                <td>No (preserves Pass 1)</td>
+                <td>Reverse-order verification proved the firewall throttled back-to-back probes rather than blocking packet size (recorded as a CNSA 2.0 gap).</td>
+              </tr>
+              <tr>
+                <td>Inconclusive / Unknown / None</td>
+                <td><code>inconclusive</code>, <code>unknown_interference</code>, <code>none</code></td>
+                <td>No (preserves Pass 1)</td>
+                <td>No confirmed blocking middlebox verdict (tarpit <code>wire_limit_exceeded</code> aborts also report <code>none</code>).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div>
+        <h3 class="glossary-subhead">Wire Readiness Grades &amp; Inventory Match Statuses</h3>
+        <div class="scroll-x">
+          <table>
+            <thead>
+              <tr>
+                <th>Badge</th>
+                <th>Raw Enum</th>
+                <th>Classification Rule</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="badge b-CNSA_2_0_READY">CNSA 2.0 Ready</span></td>
+                <td><code>CNSA_2_0_READY</code></td>
+                <td><code>CNSA_2_0</code> KEX + verified weakest-link <code>CNSA_2_0</code> chain/host key + <code>cnsa2_compliant == true</code>.</td>
+              </tr>
+              <tr>
+                <td><span class="badge b-HYBRID_NIST_FULL">Hybrid NIST Ready</span></td>
+                <td><code>HYBRID_NIST_FULL</code></td>
+                <td>NIST PQC/hybrid KEX + verified NIST PQC chain auth without meeting every strict CNSA 2.0 profile constraint.</td>
+              </tr>
+              <tr>
+                <td><span class="badge b-PARTIAL_KEX_ONLY">Hybrid KEX Only (Legacy Cert)</span></td>
+                <td><code>PARTIAL_KEX_ONLY</code></td>
+                <td>Hybrid/PQC KEX active (mitigates passive HNDL), while certs/host keys remain classical or chain verification failed.</td>
+              </tr>
+              <tr>
+                <td><span class="badge b-PARTIAL_AUTH_ONLY">PQC Cert Only (Classical KEX)</span></td>
+                <td><code>PARTIAL_AUTH_ONLY</code></td>
+                <td>Verified PQC certificate chain or SSH host key active, while key exchange remains classical.</td>
+              </tr>
+              <tr>
+                <td><span class="badge b-BLOCKED_MIDDLEBOX">Blocked by Network</span></td>
+                <td><code>BLOCKED_MIDDLEBOX</code></td>
+                <td>Any of the 6 blocking middlebox verdicts occurred during Pass-2 probing.</td>
+              </tr>
+              <tr>
+                <td><span class="badge b-NONE">Classical Only</span></td>
+                <td><code>NONE</code></td>
+                <td>Both KEX and authentication are classical (or unverified PQC-only TLS cert without PQC KEX).</td>
+              </tr>
+              <tr>
+                <td><span class="badge b-ERROR">Scan Error</span></td>
+                <td><code>ERROR</code></td>
+                <td>Classical Pass 1 failed (dial timeout, DNS failure, <code>wire_limit_exceeded</code>, or STARTTLS error).</td>
+              </tr>
+              <tr>
+                <td><span class="badge b-matched">Matched in CBOM</span></td>
+                <td><code>matched</code></td>
+                <td>Live wire endpoint matched a disk/container CBOM asset via Tier-1 cryptographic proof or Tier-2 context.</td>
+              </tr>
+              <tr>
+                <td><span class="badge b-shadow_wire_crypto">Shadow Endpoint (Unmapped)</span></td>
+                <td><code>shadow_wire_crypto</code></td>
+                <td>Live wire endpoint absent from every ingested CBOM (<code>no_matching_cbom_asset</code>).</td>
+              </tr>
+              <tr>
+                <td><span class="badge b-dormant_disk_crypto">Dormant on Disk</span></td>
+                <td><code>dormant_disk_crypto</code></td>
+                <td>Unobserved server-auth CBOM key across <code>--min-dormant-scans</code> consecutive scans (<code>vulnerable_asset_not_observed_on_wire</code>).</td>
+              </tr>
+              <tr>
+                <td><span class="badge b-unverified_single_scan">Unverified (1 Scan)</span></td>
+                <td><code>unverified_single_scan</code></td>
+                <td>Unobserved server-auth CBOM key seen missing in fewer than <code>--min-dormant-scans</code> scans; verify with another scan before retiring.</td>
+              </tr>
+              <tr>
+                <td><span class="badge b-excluded_non_server">Excluded (Non-Server)</span></td>
+                <td><code>excluded_non_server</code></td>
+                <td>CA certificate (<code>excluded_ca_cert</code>) or non-server EKU (<code>excluded_non_server_eku</code>: <code>clientAuth</code>, <code>codeSigning</code>, <code>emailProtection</code>, <code>timeStamping</code>, <code>ocspSigning</code>).</td>
+              </tr>
+              <tr>
+                <td><span class="badge">Uncorrelated</span></td>
+                <td><code>uncorrelated</code></td>
+                <td>Displayed on wire endpoints before <code>pqcmap-cbom correlate</code> has been executed for the scan.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div>
+        <h3 class="glossary-subhead">Mosca HNDL Risk Tiers (X + Y &gt; Z) &amp; Chain Diagnostics</h3>
+        <div class="scroll-x">
+          <table>
+            <thead>
+              <tr>
+                <th>Risk Tier</th>
+                <th>Typical Score</th>
+                <th>Classification Rule (default X=5y retention, Y=2y migration, Z=2030 - current year; +3 for internet/DMZ)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="badge b-CRITICAL">Critical</span></td>
+                <td>90–98</td>
+                <td>Classical KEX with Mosca horizon exceeded on <code>internet</code>/<code>dmz</code> exposure or <code>nss</code>/<code>hva</code> system type.</td>
+              </tr>
+              <tr>
+                <td><span class="badge b-HIGH">High</span></td>
+                <td>70–81</td>
+                <td>Classical KEX with Mosca exceeded or weak KEX on standard/internal systems, or <code>BLOCKED_MIDDLEBOX</code> on internet/DMZ/NSS/HVA.</td>
+              </tr>
+              <tr>
+                <td><span class="badge b-MEDIUM">Medium</span></td>
+                <td>40–67</td>
+                <td><code>PARTIAL_KEX_ONLY</code>, classical KEX within Mosca horizon, non-NIST hybrid KEX, internal <code>BLOCKED_MIDDLEBOX</code>, or <code>ERROR</code>.</td>
+              </tr>
+              <tr>
+                <td><span class="badge b-LOW">Low</span></td>
+                <td>10–25</td>
+                <td>Verified full NIST PQC posture: <code>CNSA_2_0_READY</code> (base 10) or <code>HYBRID_NIST_FULL</code> (base 22), plus +3 for <code>internet</code>/<code>dmz</code> (<code>HYBRID_NON_NIST</code> stays <code>MEDIUM</code> until migrated to FIPS 203 ML-KEM).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div>
+        <h3 class="glossary-subhead">Certificate Chain Diagnostics (<code>chain_diagnostics</code>)</h3>
+        <div class="glossary-diags">
+          <div><strong>Expired cert</strong> (<code>expired</code>): Past <code>NotAfter</code>.</div>
+          <div><strong>Not yet valid</strong> (<code>not_yet_valid</code>): Before <code>NotBefore</code>.</div>
+          <div><strong>Untrusted root</strong> (<code>untrusted_root</code>): Supply private root via <code>--ca-bundle</code>.</div>
+          <div><strong>Missing intermediate</strong> (<code>missing_intermediate</code>): Incomplete chain sent by server.</div>
+          <div><strong>Hostname mismatch</strong> (<code>hostname_mismatch</code>): SAN/CN does not match target.</div>
+          <div><strong>Self-signed cert</strong> (<code>self_signed</code>): Untrusted self-signed leaf.</div>
+          <div><strong>Weak leaf sig</strong> (<code>weak_leaf_signature</code>): Weak leaf signature (e.g., SHA-1/MD5).</div>
+          <div><strong>Weak intermediate sig</strong> (<code>weak_intermediate_signature</code>): Weak intermediate signature.</div>
+          <div><strong>Weak root sig</strong> (<code>weak_root_signature</code>): Weak root signature.</div>
+          <div><strong>EKU/policy mismatch</strong> (<code>policy_or_eku_mismatch</code>): Missing <code>serverAuth</code> or policy violation.</div>
+        </div>
+      </div>
+    </div>
+  </details>
 </main>
 <script id="pqcmap-data" type="application/json">{{ payload_json | safe }}</script>
 <script id="pqcmap-exec">
 (function() {
   const data = JSON.parse(document.getElementById("pqcmap-data").textContent);
+
+  const state = {
+    rawEnums: false,
+    activeTab: "wire",
+    activeTriage: null,
+    driftFilter: "all",
+    expandedKeys: new Set()
+  };
+
+  const LABELS = {
+    BLOCKED_MIDDLEBOX: "Blocked by Network",
+    middlebox_mtu_intolerance: "MTU Drop (over 1,500 B)",
+    pqc_codepoint_intolerance: "PQC Extension Rejected",
+    stateful_ips_rate_limit: "IPS Rate Limited",
+    quic_udp_fragmentation_drop: "QUIC UDP Fragment Drop",
+    quic_anti_amplification_stall: "QUIC Anti-Amp Stall",
+    downgrade_detected: "Downgrade Detected",
+    pqc_rejected_tls_alert: "PQC TLS Alert",
+    inconclusive: "Inconclusive",
+    unknown_interference: "Unknown Interference",
+    PARTIAL_KEX_ONLY: "Hybrid KEX Only (Legacy Cert)",
+    PARTIAL_AUTH_ONLY: "PQC Cert Only (Classical KEX)",
+    HYBRID_NIST_FULL: "Hybrid NIST Ready",
+    NONE: "Classical Only",
+    CNSA_2_0_READY: "CNSA 2.0 Ready",
+    ERROR: "Scan Error",
+    CRITICAL: "Critical",
+    HIGH: "High",
+    MEDIUM: "Medium",
+    LOW: "Low",
+    shadow_wire_crypto: "Shadow Endpoint (Unmapped)",
+    dormant_disk_crypto: "Dormant on Disk",
+    matched: "Matched in CBOM",
+    unverified_single_scan: "Unverified (1 Scan)",
+    excluded_non_server: "Excluded (Non-Server)",
+    uncorrelated: "Uncorrelated",
+    vulnerable_asset_not_observed_on_wire: "Unused on live network",
+    no_matching_cbom_asset: "Not tracked in disk CBOM",
+    excluded_ca_cert: "Excluded CA certificate",
+    excluded_non_server_eku: "Excluded non-server EKU"
+  };
+
+  const DIAG_LABELS = {
+    expired: "Expired cert",
+    not_yet_valid: "Not yet valid",
+    untrusted_root: "Untrusted root",
+    missing_intermediate: "Missing intermediate",
+    hostname_mismatch: "Hostname mismatch",
+    self_signed: "Self-signed cert",
+    weak_leaf_signature: "Weak leaf sig",
+    weak_intermediate_signature: "Weak intermediate sig",
+    weak_root_signature: "Weak root sig",
+    policy_or_eku_mismatch: "EKU/policy mismatch"
+  };
+
+  const ALLOWED_BADGES = new Set([
+    "CRITICAL", "HIGH", "MEDIUM", "LOW",
+    "CNSA_2_0_READY", "HYBRID_NIST_FULL", "PARTIAL_KEX_ONLY", "PARTIAL_AUTH_ONLY",
+    "BLOCKED_MIDDLEBOX", "NONE", "ERROR",
+    "matched", "shadow_wire_crypto", "dormant_disk_crypto",
+    "unverified_single_scan", "excluded_non_server"
+  ]);
+
+  function el(tag, attrs, text) {
+    const n = document.createElement(tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v !== undefined && v !== null) n.setAttribute(k, String(v));
+      }
+    }
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+
+  function svgEl(tag, attrs, text) {
+    const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v !== undefined && v !== null) n.setAttribute(k, String(v));
+      }
+    }
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+
+  function fmt(val) {
+    if (!val) return "-";
+    if (state.rawEnums) return String(val);
+    return Object.hasOwn(LABELS, val) ? LABELS[val] : String(val);
+  }
+
+  function badgeClass(val) {
+    return ALLOWED_BADGES.has(val) ? `badge b-${val}` : "badge";
+  }
+
+  function shortenAssetRef(raw) {
+    const s = String(raw || "");
+    const idx = s.indexOf(":");
+    if (idx > 0 && s.length - idx > 12) {
+      return `${s.slice(0, idx + 1)}${s.slice(idx + 1, idx + 9)}…`;
+    }
+    if (s.length > 26) return `${s.slice(0, 22)}…`;
+    return s;
+  }
+
+  function makeCopyBtn(fullValue, labelText) {
+    const btn = el("button", { type: "button", class: "copy-mini", title: `Copy ${fullValue}` }, labelText || "Copy");
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(String(fullValue)).then(() => {
+          btn.classList.add("is-copied");
+          btn.textContent = "Copied";
+          setTimeout(() => {
+            btn.classList.remove("is-copied");
+            btn.textContent = labelText || "Copy";
+          }, 1500);
+        }).catch(() => {});
+      }
+    });
+    return btn;
+  }
+
+  function primaryIssueText(ep) {
+    const mb = ep.middlebox_verdict || "none";
+    if (mb && mb !== "none") {
+      return fmt(mb);
+    }
+    const diags = Array.isArray(ep.chain_diagnostics) ? ep.chain_diagnostics : [];
+    if (diags.length > 0) {
+      const rendered = state.rawEnums
+        ? diags.join(", ")
+        : diags.map((d) => (Object.hasOwn(DIAG_LABELS, d) ? DIAG_LABELS[d] : d)).join(", ");
+      return rendered;
+    }
+    if (ep.pqc_readiness === "CNSA_2_0_READY") {
+      return state.rawEnums ? "none" : "Verified CNSA 2.0 posture";
+    }
+    if (ep.pqc_readiness === "HYBRID_NIST_FULL") {
+      return state.rawEnums ? "HYBRID_NIST_FULL" : "Non-CNSA hybrid profile";
+    }
+    if (ep.pqc_readiness === "PARTIAL_KEX_ONLY") {
+      const leaf = ep.leaf_auth_detail || ep.chain_auth_grade;
+      if (state.rawEnums) return `${ep.chain_auth_grade} (${leaf})`;
+      return ep.protocol === "ssh" ? `Classical host key (${leaf})` : `Legacy ${leaf} cert`;
+    }
+    if (ep.pqc_readiness === "PARTIAL_AUTH_ONLY") {
+      return state.rawEnums ? `${ep.kex_grade} (${ep.kex_detail})` : `Classical KEX (${ep.kex_detail})`;
+    }
+    if (ep.pqc_readiness === "NONE") {
+      const leaf = ep.leaf_auth_detail ? ` + ${ep.leaf_auth_detail}` : "";
+      return state.rawEnums
+        ? `${ep.kex_detail}${leaf}`
+        : `Classical KEX (${ep.kex_detail})${leaf}`;
+    }
+    return state.rawEnums ? "ERROR" : "Handshake failed";
+  }
+
   document.getElementById("theme-toggle").addEventListener("click", () => {
     const root = document.documentElement;
     root.setAttribute("data-theme", root.getAttribute("data-theme") === "light" ? "dark" : "light");
   });
 
-  function el(tag, attrs, text) {
-    const n = document.createElement(tag);
-    if (attrs) for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
-    if (text !== undefined && text !== null) n.textContent = String(text);
-    return n;
-  }
-  function svgEl(tag, attrs, text) {
-    const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
-    if (attrs) for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
-    if (text !== undefined && text !== null) n.textContent = String(text);
-    return n;
-  }
+  const rawBtn = document.getElementById("raw-enum-toggle");
+  rawBtn.addEventListener("click", () => {
+    state.rawEnums = !state.rawEnums;
+    rawBtn.setAttribute("aria-pressed", state.rawEnums ? "true" : "false");
+    renderAll();
+  });
 
+  const critHigh = (data.summary.risk_counts.CRITICAL || 0) + (data.summary.risk_counts.HIGH || 0);
   document.getElementById("meta-line").textContent =
-    `Scan: ${data.scan_id} | Generated: ${data.generated_at} | Redacted: ${data.redacted ? "Yes" : "No"} | Endpoints: ${data.endpoints.length}`;
+    `Scan: ${data.scan_id} | Generated: ${data.generated_at} | Redacted: ${data.redacted ? "Yes" : "No"} | ` +
+    `Endpoints: ${data.summary.total_endpoints} | Critical/High HNDL: ${critHigh}`;
 
-  const kpis = [
-    ["Total Endpoints", data.summary.total_endpoints],
-    ["CNSA 2.0 Ready", data.summary.cnsa2_ready],
-    ["Partial (KEX-Only)", data.summary.partial_kex_only],
-    ["Middlebox Blocked", data.summary.blocked_middlebox],
-    ["CRITICAL / HIGH HNDL", (data.summary.risk_counts.CRITICAL || 0) + (data.summary.risk_counts.HIGH || 0)],
-    ["Shadow / Dormant", data.summary.shadow_wire_crypto + data.summary.dormant_disk_crypto],
-    ["Unverified (1-Scan)", data.summary.unverified_single_scan || 0],
-    ["Excluded Non-Server", data.summary.excluded_non_server || 0],
+  const dormantConfirmed = data.summary.dormant_disk_crypto || 0;
+  const unverifiedSingle = data.summary.unverified_single_scan || 0;
+  const dormantCardUseUnverified = dormantConfirmed === 0 && unverifiedSingle > 0;
+  const triageDefs = [
+    {
+      id: "middlebox",
+      label: "Middlebox Blockers",
+      value: data.summary.blocked_middlebox || 0,
+      hint: "Blocked by firewall / MTU / DPI drops",
+      cls: "kpi-btn kpi-crit",
+      banner: "Filtered: Wire Endpoints blocked by network / middleboxes"
+    },
+    {
+      id: "shadow",
+      label: "Shadow Endpoints",
+      value: data.summary.shadow_wire_crypto || 0,
+      hint: "Live wire crypto missing from CBOM",
+      cls: "kpi-btn kpi-warn",
+      banner: "Filtered: Shadow Endpoints unobserved in disk/container CBOM"
+    },
+    {
+      id: "dormant",
+      label: "Dormant Artifacts",
+      value: dormantCardUseUnverified ? unverifiedSingle : dormantConfirmed,
+      hint: dormantCardUseUnverified
+        ? "Unobserved in 1 scan (run 2+ scans to confirm)"
+        : "Unused legacy keys on disk (deprioritize)",
+      cls: "kpi-btn kpi-dormant",
+      banner: dormantCardUseUnverified
+        ? "Filtered: Unobserved disk keys pending multi-scan confirmation"
+        : "Filtered: Dormant disk keys unused on live network"
+    },
+    {
+      id: "ready",
+      label: "CNSA 2.0 Ready",
+      value: data.summary.cnsa2_ready || 0,
+      hint: "Verified hybrid KEX + ML-DSA chain",
+      cls: "kpi-btn kpi-ready",
+      banner: "Filtered: Endpoints verified CNSA 2.0 Ready"
+    }
   ];
+
   const kpiWrap = document.getElementById("kpis");
-  for (const [lbl, val] of kpis) {
-    const c = el("div", { class: "card" });
-    c.appendChild(el("div", { class: "kpi-lbl" }, lbl));
-    c.appendChild(el("div", { class: "kpi-val" }, val));
-    kpiWrap.appendChild(c);
+  const triageBar = document.getElementById("triage-bar");
+  const triageBarText = document.getElementById("triage-bar-text");
+  const searchBox = document.getElementById("search-box");
+  const fTier = document.getElementById("filter-tier");
+  const fReady = document.getElementById("filter-ready");
+
+  function setActiveTab(tabId) {
+    state.activeTab = tabId;
+    const tabs = ["wire", "drift", "ast"];
+    for (const id of tabs) {
+      const btn = document.getElementById(`tab-btn-${id}`);
+      const panel = document.getElementById(`panel-${id}`);
+      const isAct = id === tabId;
+      btn.setAttribute("aria-selected", isAct ? "true" : "false");
+      panel.classList.toggle("is-hidden", !isAct);
+    }
   }
 
-  function renderBars(svgId, entries, colorMap) {
-    const svg = document.getElementById(svgId);
-    const maxVal = Math.max(1, ...entries.map(e => e[1]));
-    const rowH = Math.min(30, Math.floor(185 / Math.max(1, entries.length)));
-    entries.forEach(([label, count], idx) => {
-      const y = 14 + idx * rowH;
-      const barW = Math.round((count / maxVal) * 210);
-      svg.appendChild(svgEl("text", { x: 4, y: y + 14, fill: "currentColor", "font-size": "11" }, label));
-      svg.appendChild(svgEl("rect", { x: 155, y: y + 3, width: barW, height: 14, rx: 3, fill: Object.hasOwn(colorMap, label) ? colorMap[label] : "#38bdf8" }));
-      svg.appendChild(svgEl("text", { x: 162 + barW, y: y + 14, fill: "currentColor", "font-size": "11" }, String(count)));
+  for (const id of ["wire", "drift", "ast"]) {
+    document.getElementById(`tab-btn-${id}`).addEventListener("click", () => {
+      setActiveTab(id);
     });
   }
 
-  renderBars("chart-readiness", Object.entries(data.summary.readiness_counts), {
-    CNSA_2_0_READY: "#22c55e", HYBRID_NIST_FULL: "#10b981", PARTIAL_KEX_ONLY: "#eab308",
-    PARTIAL_AUTH_ONLY: "#f59e0b", BLOCKED_MIDDLEBOX: "#ef4444", NONE: "#f97316", ERROR: "#64748b"
-  });
-  renderBars("chart-risk", Object.entries(data.summary.risk_counts), {
-    CRITICAL: "#ef4444", HIGH: "#f97316", MEDIUM: "#eab308", LOW: "#22c55e"
-  });
+  function applyTriage(triageId) {
+    if (state.activeTriage === triageId) {
+      clearTriage();
+      return;
+    }
+    state.activeTriage = triageId;
+    searchBox.value = "";
+    fTier.value = "";
+    if (triageId === "middlebox") {
+      fReady.value = "BLOCKED_MIDDLEBOX";
+      setActiveTab("wire");
+    } else if (triageId === "ready") {
+      fReady.value = "CNSA_2_0_READY";
+      setActiveTab("wire");
+    } else if (triageId === "shadow") {
+      fReady.value = "";
+      state.driftFilter = "shadow_wire_crypto";
+      setActiveTab("drift");
+    } else if (triageId === "dormant") {
+      fReady.value = "";
+      state.driftFilter = dormantCardUseUnverified ? "unverified_single_scan" : "dormant_disk_crypto";
+      setActiveTab("drift");
+    }
+    renderAll();
+  }
+
+  function clearTriage() {
+    state.activeTriage = null;
+    fReady.value = "";
+    fTier.value = "";
+    state.driftFilter = "all";
+    renderAll();
+  }
+
+  document.getElementById("triage-clear-btn").addEventListener("click", clearTriage);
+
+  function renderKPIs() {
+    kpiWrap.replaceChildren();
+    for (const def of triageDefs) {
+      const active = state.activeTriage === def.id;
+      const btn = el("button", {
+        type: "button",
+        class: active ? `${def.cls} is-active` : def.cls,
+        "aria-pressed": active ? "true" : "false",
+        "data-triage": def.id
+      });
+      btn.appendChild(el("span", { class: "kpi-lbl" }, def.label));
+      btn.appendChild(el("span", { class: "kpi-val" }, def.value));
+      btn.appendChild(el("span", { class: "kpi-hint" }, def.hint));
+      btn.addEventListener("click", () => applyTriage(def.id));
+      kpiWrap.appendChild(btn);
+    }
+    const activeDef = triageDefs.find((d) => d.id === state.activeTriage);
+    if (activeDef) {
+      triageBarText.textContent = activeDef.banner;
+      triageBar.classList.remove("is-hidden");
+    } else {
+      triageBar.classList.add("is-hidden");
+    }
+  }
+
+  function renderBars(svgId, entries, colorMap, translateLabels) {
+    const svg = document.getElementById(svgId);
+    svg.replaceChildren();
+    const maxVal = Math.max(1, ...entries.map((e) => e[1]));
+    const rowH = Math.min(30, Math.floor(185 / Math.max(1, entries.length)));
+    entries.forEach(([rawLabel, count], idx) => {
+      const y = 14 + idx * rowH;
+      const barW = Math.round((count / maxVal) * 195);
+      const disp = translateLabels ? fmt(rawLabel) : rawLabel;
+      const shortDisp = disp.length > 31 ? `${disp.slice(0, 29)}…` : disp;
+      svg.appendChild(svgEl("text", { x: 4, y: y + 14, fill: "currentColor", "font-size": "11" }, shortDisp));
+      svg.appendChild(svgEl("rect", {
+        x: 205,
+        y: y + 3,
+        width: barW,
+        height: 14,
+        rx: 3,
+        fill: Object.hasOwn(colorMap, rawLabel) ? colorMap[rawLabel] : "#38BDF8"
+      }));
+      svg.appendChild(svgEl("text", { x: 213 + barW, y: y + 14, fill: "currentColor", "font-size": "11" }, String(count)));
+    });
+  }
+
+  function renderCharts() {
+    renderBars("chart-readiness", Object.entries(data.summary.readiness_counts), {
+      CNSA_2_0_READY: "#10B981",
+      HYBRID_NIST_FULL: "#34D399",
+      PARTIAL_KEX_ONLY: "#F59E0B",
+      PARTIAL_AUTH_ONLY: "#F59E0B",
+      BLOCKED_MIDDLEBOX: "#EF4444",
+      NONE: "#F97316",
+      ERROR: "#9CA3AF"
+    }, true);
+    renderBars("chart-risk", Object.entries(data.summary.risk_counts), {
+      CRITICAL: "#EF4444",
+      HIGH: "#F97316",
+      MEDIUM: "#F59E0B",
+      LOW: "#10B981"
+    }, true);
+  }
 
   const actionWrap = document.getElementById("nsa-actions");
   for (const act of data.nsa_actions) {
@@ -173,77 +1259,280 @@ code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.8rem; 
     actionWrap.appendChild(box);
   }
 
+  function updateSelectLabels() {
+    for (const opt of fTier.options) {
+      if (opt.value) opt.textContent = fmt(opt.value);
+    }
+    for (const opt of fReady.options) {
+      if (opt.value) opt.textContent = fmt(opt.value);
+    }
+  }
+
   const tbody = document.getElementById("ep-tbody");
-  const searchBox = document.getElementById("search-box");
-  const fTier = document.getElementById("filter-tier");
-  const fReady = document.getElementById("filter-ready");
+
+  function buildDrawerRow(ep) {
+    const dtr = el("tr", { class: "drawer-row" });
+    const dtd = el("td", { colspan: "5" });
+    const grid = el("div", { class: "drawer-grid" });
+
+    const kexBox = el("div");
+    kexBox.appendChild(el("div", { class: "drawer-lbl" }, "Negotiated KEX & Protocol"));
+    const protoInfo = ep.tls_version ? `${ep.protocol.toUpperCase()} (${ep.tls_version})` : ep.protocol.toUpperCase();
+    kexBox.appendChild(el("div", { class: "drawer-val mono" }, `${ep.kex_detail || "unknown"} · ${ep.kex_grade} · ${protoInfo}`));
+    grid.appendChild(kexBox);
+
+    const authBox = el("div");
+    authBox.appendChild(el("div", { class: "drawer-lbl" }, "Leaf & Chain Authentication"));
+    const leafTxt = ep.leaf_auth_detail ? `${ep.leaf_auth_detail} · ` : "";
+    authBox.appendChild(el("div", { class: "drawer-val mono" }, `${leafTxt}${ep.chain_auth_grade}`));
+    grid.appendChild(authBox);
+
+    const rawBox = el("div");
+    rawBox.appendChild(el("div", { class: "drawer-lbl" }, "Raw Machine Enums"));
+    const diags = Array.isArray(ep.chain_diagnostics) && ep.chain_diagnostics.length > 0
+      ? ` · diags=[${ep.chain_diagnostics.join(",")}]`
+      : "";
+    rawBox.appendChild(el("div", { class: "drawer-val mono" },
+      `readiness=${ep.pqc_readiness} · middlebox=${ep.middlebox_verdict} · correlation=${ep.correlation_status}${diags}`));
+    grid.appendChild(rawBox);
+
+    const fpBox = el("div");
+    fpBox.appendChild(el("div", { class: "drawer-lbl" }, ep.protocol === "ssh" ? "SSH Host Key SHA-256" : "SPKI SHA-256 Fingerprint"));
+    const fpRow = el("div", { class: "fp-row" });
+    const spki = ep.spki_sha256 || "";
+    if (spki) {
+      fpRow.appendChild(el("code", { title: spki }, spki.length > 34 ? `${spki.slice(0, 30)}…` : spki));
+      fpRow.appendChild(makeCopyBtn(spki, "Copy"));
+    } else {
+      fpRow.appendChild(el("span", { class: "issue-muted" }, "Not captured"));
+    }
+    fpBox.appendChild(fpRow);
+    grid.appendChild(fpBox);
+
+    dtd.appendChild(grid);
+
+    if (ep.recommended_action) {
+      const rec = el("div", { class: "rec-box" });
+      rec.appendChild(el("strong", null, "Recommended Action:"));
+      rec.appendChild(el("span", null, ep.recommended_action));
+      dtd.appendChild(rec);
+    }
+
+    dtr.appendChild(dtd);
+    return dtr;
+  }
 
   function renderEndpoints() {
     tbody.replaceChildren();
     const q = searchBox.value.trim().toLowerCase();
     const tier = fTier.value;
     const ready = fReady.value;
+    let shown = 0;
+
     for (const ep of data.endpoints) {
       if (tier && ep.hndl_tier !== tier) continue;
       if (ready && ep.pqc_readiness !== ready) continue;
-      if (q && !(ep.endpoint_key + " " + ep.kex_detail + " " + ep.chain_auth_grade).toLowerCase().includes(q)) continue;
-      const tr = el("tr");
-      const tdEp = el("td");
-      tdEp.appendChild(el("code", null, ep.endpoint_key));
-      tr.appendChild(tdEp);
-      tr.appendChild(el("td", null, ep.protocol.toUpperCase()));
-      tr.appendChild(el("td", null, `${ep.kex_grade} (${ep.kex_detail})`));
-      tr.appendChild(el("td", null, ep.chain_auth_grade));
-      const ALLOWED_BADGES = new Set(["CRITICAL","HIGH","MEDIUM","LOW","CNSA_2_0_READY","HYBRID_NIST_FULL","PARTIAL_KEX_ONLY","PARTIAL_AUTH_ONLY","BLOCKED_MIDDLEBOX","NONE","ERROR","matched","shadow_wire_crypto","dormant_disk_crypto","unverified_single_scan","excluded_non_server"]);
-      const readyCls = ALLOWED_BADGES.has(ep.pqc_readiness) ? `badge b-${ep.pqc_readiness}` : "badge";
-      const tierCls = ALLOWED_BADGES.has(ep.hndl_tier) ? `badge b-${ep.hndl_tier}` : "badge";
-      const corrCls = ALLOWED_BADGES.has(ep.correlation_status) ? `badge b-${ep.correlation_status}` : "badge";
-      const tdR = el("td"); tdR.appendChild(el("span", { class: readyCls }, ep.pqc_readiness)); tr.appendChild(tdR);
-      tr.appendChild(el("td", null, ep.middlebox_verdict));
-      const diags = Array.isArray(ep.chain_diagnostics) && ep.chain_diagnostics.length > 0 ? ep.chain_diagnostics.join(", ") : "-";
-      tr.appendChild(el("td", null, diags));
-      const tdH = el("td"); tdH.appendChild(el("span", { class: tierCls }, `${ep.hndl_tier} (${ep.hndl_score})`)); tr.appendChild(tdH);
-      const tdC = el("td"); tdC.appendChild(el("span", { class: corrCls }, ep.correlation_status)); tr.appendChild(tdC);
-      tbody.appendChild(tr);
-    }
-  }
-  searchBox.addEventListener("input", renderEndpoints);
-  fTier.addEventListener("change", renderEndpoints);
-  fReady.addEventListener("change", renderEndpoints);
-  renderEndpoints();
+      const haystack = [
+        ep.endpoint_key,
+        ep.protocol,
+        ep.kex_detail,
+        ep.leaf_auth_detail || "",
+        ep.chain_auth_grade,
+        ep.pqc_readiness,
+        ep.middlebox_verdict,
+        ep.spki_sha256 || ""
+      ].join(" ").toLowerCase();
+      if (q && !haystack.includes(q)) continue;
+      shown += 1;
 
-  const CORR_BADGES = new Set(["shadow_wire_crypto", "dormant_disk_crypto", "unverified_single_scan", "excluded_non_server"]);
+      const expanded = state.expandedKeys.has(ep.endpoint_key);
+      const tr = el("tr", {
+        class: expanded ? "ep-row is-expanded" : "ep-row",
+        tabindex: "0",
+        "aria-expanded": expanded ? "true" : "false"
+      });
+
+      const tdEp = el("td");
+      const epCell = el("div", { class: "ep-cell" });
+      epCell.appendChild(el("span", { class: "chevron", "aria-hidden": "true" }, "▸"));
+      epCell.appendChild(el("code", null, ep.endpoint_key));
+      epCell.appendChild(el("span", { class: "proto-pill" }, ep.protocol.toUpperCase()));
+      tdEp.appendChild(epCell);
+      tr.appendChild(tdEp);
+
+      const tdR = el("td");
+      tdR.appendChild(el("span", { class: badgeClass(ep.pqc_readiness), title: ep.pqc_readiness }, fmt(ep.pqc_readiness)));
+      tr.appendChild(tdR);
+
+      const issueTxt = primaryIssueText(ep);
+      const isCleanIssue = ep.pqc_readiness === "CNSA_2_0_READY" && (!ep.middlebox_verdict || ep.middlebox_verdict === "none");
+      tr.appendChild(el("td", { class: isCleanIssue ? "issue-cell issue-muted" : "issue-cell" }, issueTxt));
+
+      const tdH = el("td");
+      const riskLabel = state.rawEnums
+        ? `${ep.hndl_tier} (${ep.hndl_score})`
+        : `${fmt(ep.hndl_tier)} · ${ep.hndl_score}`;
+      tdH.appendChild(el("span", { class: badgeClass(ep.hndl_tier), title: `${ep.hndl_tier} (${ep.hndl_score})` }, riskLabel));
+      tr.appendChild(tdH);
+
+      const tdC = el("td");
+      tdC.appendChild(el("span", { class: badgeClass(ep.correlation_status), title: ep.correlation_status }, fmt(ep.correlation_status)));
+      tr.appendChild(tdC);
+
+      const toggleRow = () => {
+        if (state.expandedKeys.has(ep.endpoint_key)) {
+          state.expandedKeys.delete(ep.endpoint_key);
+        } else {
+          state.expandedKeys.add(ep.endpoint_key);
+        }
+        renderEndpoints();
+      };
+      tr.addEventListener("click", toggleRow);
+      tr.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          toggleRow();
+        }
+      });
+
+      tbody.appendChild(tr);
+      if (expanded) {
+        tbody.appendChild(buildDrawerRow(ep));
+      }
+    }
+
+    if (shown === 0) {
+      const emptyTr = el("tr");
+      emptyTr.appendChild(el("td", { colspan: "5", class: "empty-state" }, "No wire endpoints match the active filter."));
+      tbody.appendChild(emptyTr);
+    }
+    document.getElementById("count-wire").textContent = String(shown);
+  }
+
+  const driftFilterWrap = document.getElementById("drift-filters");
   const corrBody = document.getElementById("corr-tbody");
-  for (const c of data.drift_assets) {
-    const tr = el("tr");
-    const statusCls = CORR_BADGES.has(c.status) ? `badge b-${c.status}` : "badge";
-    const tdS = el("td"); tdS.appendChild(el("span", { class: statusCls }, c.status));
-    tr.appendChild(tdS);
-    const tdRef = el("td"); tdRef.appendChild(el("code", null, c.target)); tr.appendChild(tdRef);
-    tr.appendChild(el("td", null, c.reason));
-    corrBody.appendChild(tr);
+
+  function renderDrift() {
+    driftFilterWrap.replaceChildren();
+    const filterDefs = [
+      ["all", "All Drift Assets"],
+      ["shadow_wire_crypto", fmt("shadow_wire_crypto")],
+      ["dormant_disk_crypto", fmt("dormant_disk_crypto")],
+      ["unverified_single_scan", fmt("unverified_single_scan")]
+    ];
+    for (const [key, label] of filterDefs) {
+      const btn = el("button", {
+        type: "button",
+        class: state.driftFilter === key ? "pill-btn is-active" : "pill-btn"
+      }, label);
+      btn.addEventListener("click", () => {
+        state.driftFilter = key;
+        if (key === "all") state.activeTriage = null;
+        renderKPIs();
+        renderDrift();
+      });
+      driftFilterWrap.appendChild(btn);
+    }
+
+    corrBody.replaceChildren();
+    let shown = 0;
+    for (const c of data.drift_assets) {
+      if (state.driftFilter !== "all" && c.status !== state.driftFilter) continue;
+      shown += 1;
+      const tr = el("tr");
+      const tdS = el("td");
+      tdS.appendChild(el("span", { class: badgeClass(c.status), title: c.status }, fmt(c.status)));
+      tr.appendChild(tdS);
+
+      const tdRef = el("td");
+      if (c.asset_name) {
+        tdRef.appendChild(el("span", { class: "asset-primary", title: c.asset_location || c.asset_name }, c.asset_name));
+        const sub = el("div", { class: "asset-sub" });
+        sub.appendChild(el("code", { title: c.target }, shortenAssetRef(c.target)));
+        sub.appendChild(makeCopyBtn(c.target, "Copy ID"));
+        tdRef.appendChild(sub);
+      } else {
+        const sub = el("div", { class: "fp-row" });
+        const shortVal = c.status === "shadow_wire_crypto" ? c.target : shortenAssetRef(c.target);
+        sub.appendChild(el("code", { title: c.target }, shortVal));
+        if (shortVal !== c.target) {
+          sub.appendChild(makeCopyBtn(c.target, "Copy ID"));
+        }
+        tdRef.appendChild(sub);
+      }
+      tr.appendChild(tdRef);
+      tr.appendChild(el("td", { title: c.reason }, fmt(c.reason)));
+      corrBody.appendChild(tr);
+    }
+
+    if (shown === 0) {
+      const emptyTr = el("tr");
+      emptyTr.appendChild(el("td", { colspan: "3", class: "empty-state" }, "No shadow or dormant crypto assets match this filter."));
+      corrBody.appendChild(emptyTr);
+    }
+    document.getElementById("count-drift").textContent = String(data.drift_assets.length);
   }
 
   const astBody = document.getElementById("ast-tbody");
-  for (const a of data.ast_findings) {
-    const tr = el("tr");
-    tr.appendChild(el("td", null, `${a.rule_id} (${a.severity})`));
-    const tdLoc = el("td"); tdLoc.appendChild(el("code", null, `${a.file_path}:${a.line_number}`)); tr.appendChild(tdLoc);
-    const chain = (a.call_chain || []).join(" -> ");
-    tr.appendChild(el("td", null, chain ? `${a.crypto_primitive} [${chain}]` : a.crypto_primitive));
-    astBody.appendChild(tr);
+
+  function renderAST() {
+    astBody.replaceChildren();
+    for (const a of data.ast_findings) {
+      const tr = el("tr");
+      const tdSev = el("td");
+      tdSev.appendChild(el("span", { class: badgeClass(a.severity), title: a.severity }, fmt(a.severity)));
+      tr.appendChild(tdSev);
+      tr.appendChild(el("td", { class: "mono" }, a.rule_id));
+      const tdLoc = el("td");
+      tdLoc.appendChild(el("code", null, `${a.file_path}:${a.line_number}`));
+      tr.appendChild(tdLoc);
+      const chain = (a.call_chain || []).join(" → ");
+      tr.appendChild(el("td", null, chain ? `${a.crypto_primitive} [${chain}]` : a.crypto_primitive));
+      astBody.appendChild(tr);
+    }
+    if (data.ast_findings.length === 0) {
+      const emptyTr = el("tr");
+      emptyTr.appendChild(el("td", { colspan: "4", class: "empty-state" }, "No AST source findings ingested for this scan."));
+      astBody.appendChild(emptyTr);
+    }
+    document.getElementById("count-ast").textContent = String(data.ast_findings.length);
   }
 
   if (data.diff) {
     document.getElementById("diff-section").classList.remove("is-hidden");
     const db = document.getElementById("diff-body");
     const sc = data.diff.summary_counts;
-    db.appendChild(el("p", null,
-      `Base: ${data.diff.base_scan_id} -> New: ${data.diff.new_scan_id} | ` +
+    db.appendChild(el("p", { class: "num" },
+      `Base: ${data.diff.base_scan_id} → New: ${data.diff.new_scan_id} | ` +
       `KEX upgrades: ${sc.kex_upgrades}, regressions: ${sc.kex_regressions} | ` +
       `Auth upgrades: ${sc.auth_upgrades}, regressions: ${sc.auth_regressions} | ` +
       `Middlebox changes: ${sc.middlebox_changes}`));
   }
+
+  searchBox.addEventListener("input", () => {
+    renderEndpoints();
+  });
+  fTier.addEventListener("change", () => {
+    state.activeTriage = null;
+    renderKPIs();
+    renderEndpoints();
+  });
+  fReady.addEventListener("change", () => {
+    state.activeTriage = null;
+    renderKPIs();
+    renderEndpoints();
+  });
+
+  function renderAll() {
+    renderKPIs();
+    renderCharts();
+    updateSelectLabels();
+    renderEndpoints();
+    renderDrift();
+    renderAST();
+  }
+
+  renderAll();
 })();
 </script>
 </body>

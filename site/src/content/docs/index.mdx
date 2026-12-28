@@ -14,40 +14,42 @@ head:
 import HeroCopyPill from '../../components/HeroCopyPill.astro';
 import PipelineSvg from '../../components/PipelineSvg.astro';
 
-<section class="pqc-band pqc-hero" aria-label="PQCMap overview">
-  <div>
-    <div class="pqc-hero-eyebrow">
-      <span class="pqc-hero-dot" aria-hidden="true"></span>
-      <span>Apache-2.0 · Go 1.27 + DuckDB · Air-Gap Ready</span>
+<section class="pqc-band pqc-hero-backdrop" aria-label="PQCMap overview">
+  <div class="pqc-hero">
+    <div>
+      <div class="pqc-hero-eyebrow">
+        <span class="pqc-hero-dot" aria-hidden="true"></span>
+        <span>Apache-2.0 · Go 1.27 + DuckDB · Air-Gap Ready</span>
+      </div>
+      <h1>Ground-truth post-quantum visibility—on the wire, on disk, and in code.</h1>
+      <p class="pqc-hero-sub">
+        Zero-auth probing for TLS, SSH, QUIC/HTTP3, and STARTTLS, paired with automatic RFC 7685
+        MTU/DPI/IPS middlebox disambiguation and offline DuckDB + CycloneDX CBOM correlation.
+      </p>
+      <div class="pqc-hero-ctas">
+        <a class="pqc-btn pqc-btn-primary" href="/PQCMap/start-here/quickstart/">
+          Read the Quickstart →
+        </a>
+        <a
+          class="pqc-btn pqc-btn-secondary"
+          href="https://github.com/NullEgress/PQCMap"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          View on GitHub
+        </a>
+      </div>
+      <HeroCopyPill command="pqcmap scan --probe-pqc targets.txt -o scan.ndjson" />
     </div>
-    <h1>Ground-truth post-quantum visibility—on the wire, on disk, and in code.</h1>
-    <p class="pqc-hero-sub">
-      Zero-auth probing for TLS, SSH, QUIC/HTTP3, and STARTTLS, paired with automatic RFC 7685
-      MTU/DPI/IPS middlebox disambiguation and offline DuckDB + CycloneDX CBOM correlation.
-    </p>
-    <div class="pqc-hero-ctas">
-      <a class="pqc-btn pqc-btn-primary" href="/PQCMap/start-here/quickstart/">
-        Read the Quickstart →
-      </a>
-      <a
-        class="pqc-btn pqc-btn-secondary"
-        href="https://github.com/NullEgress/PQCMap"
-        target="_blank"
-        rel="noopener noreferrer"
-      >
-        View on GitHub
-      </a>
-    </div>
-    <HeroCopyPill command="pqcmap scan --probe-pqc targets.txt -o scan.ndjson" />
-  </div>
 
-  <div class="pqc-media-frame">
-    <img
-      src="/PQCMap/assets/pqcmap-demo.gif"
-      alt="PQCMap end-to-end terminal scan, DuckDB CBOM correlation, and interactive dashboard walkthrough"
-      loading="eager"
-      decoding="async"
-    />
+    <div class="pqc-media-frame">
+      <img
+        src="/PQCMap/assets/pqcmap-demo.gif"
+        alt="PQCMap end-to-end terminal scan, DuckDB CBOM correlation, and interactive dashboard walkthrough"
+        loading="eager"
+        decoding="async"
+      />
+    </div>
   </div>
 </section>
 
@@ -148,18 +150,33 @@ import PipelineSvg from '../../components/PipelineSvg.astro';
 
   <PipelineSvg />
 
-  <figure class="pqc-media-frame" style="margin: 0;">
+  <figure class="pqc-showcase-card" id="interactive-demo">
+    <div class="pqc-showcase-bar">
+      <span class="pqc-showcase-title">
+        <span class="pqc-hero-dot" aria-hidden="true"></span>
+        <span>Interactive Sample Report · 7-Endpoint Air-Gapped Lab</span>
+      </span>
+      <a
+        class="pqc-btn pqc-btn-primary pqc-showcase-cta"
+        href="/PQCMap/demo/lab-dashboard.html"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        Open Full-Screen Sample Report ↗
+      </a>
+    </div>
     <img
       src="/PQCMap/assets/lab-dashboard-preview.png"
-      alt="PQCMap standalone HTML dashboard showing readiness gauges, Mosca HNDL risk queue, wire-to-disk correlation, and AST call chains"
+      alt="PQCMap standalone HTML dashboard showing 4 clickable triage KPI cards, plain-English badges, expandable endpoint detail drawer, and tabbed wire/drift/AST views"
       loading="lazy"
       decoding="async"
     />
     <figcaption class="pqc-media-caption">
       Standalone HTML dashboard rendered by <code>pqcmap-cbom report --format html</code>:
-      locked with dual SHA-256 <code>style-src</code> + <code>script-src</code> CSP
+      triage KPI filters, plain-English badges with <code>Show Raw Enums</code> toggle, expandable
+      SPKI detail drawers, dual SHA-256 <code>style-src</code> + <code>script-src</code> CSP
       (<code>0</code> <code>'unsafe-inline'</code>), <code>textContent</code>-only DOM rendering,
-      built-in dark/light toggle, and zero external network calls.
+      and zero external network calls.
     </figcaption>
   </figure>
 </section>

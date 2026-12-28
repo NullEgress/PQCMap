@@ -15,6 +15,7 @@
 <p align="center">
   <a href="https://nullegress.github.io/PQCMap/"><strong>Documentation Site</strong></a> ·
   <a href="docs/tutorial.md">Plain-English Tutorial</a> ·
+  <a href="docs/glossary.md">Glossary</a> ·
   <a href="docs/cli-reference.md">CLI Reference</a> ·
   <a href="docs/migration-playbook.md">Migration Playbook</a>
 </p>
@@ -208,6 +209,7 @@ PQCMAP_REMOTE_HOST=user@lab-host.example ./scripts/run-pqcmap-lab.sh telemetry #
 ## Documentation & Reference Templates
 
 - **Getting Started Tutorial (Plain English):** [docs/tutorial.md](docs/tutorial.md)
+- **Glossary & Classification Guide:** [docs/glossary.md](docs/glossary.md)
 - **CLI Reference:** [docs/cli-reference.md](docs/cli-reference.md)
 - **Migration Playbook (Engineering Guide):** [docs/migration-playbook.md](docs/migration-playbook.md)
 - **Executive Brief Template:** [docs/executive-brief.md](docs/executive-brief.md)

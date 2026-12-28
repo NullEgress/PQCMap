@@ -88,25 +88,98 @@ header.header {
   width: auto;
 }
 
-/* Expressive code / markdown tables */
+.pqc-version-pill {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--sl-font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--accent-wire);
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 999px;
+  padding: 0.22rem 0.52rem;
+  text-decoration: none !important;
+  flex-shrink: 0;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.pqc-version-pill:hover {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: var(--accent-wire);
+}
+
+.pqc-top-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.34rem 0.62rem;
+  border-radius: 6px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-decoration: none !important;
+  white-space: nowrap;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.pqc-top-link:hover,
+.pqc-top-link:focus-visible {
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+}
+
+.pqc-top-link.is-demo {
+  color: var(--accent-wire);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.pqc-top-link.is-demo:hover {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: var(--accent-wire);
+}
+
+.pqc-ext-arrow {
+  font-size: 0.78em;
+  opacity: 0.85;
+}
+
+/* Expressive code & responsive scrollable markdown tables */
 .sl-markdown-content table {
+  display: block;
+  overflow-x: auto;
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
   border-collapse: collapse;
-  width: 100%;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
-  overflow: hidden;
+}
+
+.sl-markdown-content thead,
+.sl-markdown-content tbody {
+  width: 100%;
 }
 
 .sl-markdown-content th {
   background: var(--bg-elevated);
   color: var(--text-primary);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .sl-markdown-content td,
 .sl-markdown-content th {
   border-bottom: 1px solid var(--border-subtle);
   padding: 0.65rem 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.sl-markdown-content code,
+pre code {
+  font-variant-numeric: tabular-nums;
 }
 
 .sl-markdown-content code:not(pre code) {
@@ -175,13 +248,42 @@ header.header {
   margin: 0 0 1.5rem;
 }
 
-/* Band 1 — 2-Column Hero */
+/* Band 1 — 2-Column Hero with Tactical Radial Glow + 24px Dot Grid */
+.pqc-hero-backdrop {
+  position: relative;
+  isolation: isolate;
+  padding: 1.5rem 0 0.5rem;
+  margin-bottom: 3.25rem;
+}
+
+.pqc-hero-backdrop::before {
+  content: '';
+  position: absolute;
+  inset: -1.75rem -1rem -1rem;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: 16px;
+  background-image:
+    radial-gradient(ellipse 80% 50% at 50% -20%, rgba(56, 189, 248, 0.11), transparent 72%),
+    radial-gradient(rgba(56, 189, 248, 0.16) 1px, transparent 1px);
+  background-size: 100% 100%, 24px 24px;
+  background-position: center top, 0 0;
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.95) 0%, rgba(0, 0, 0, 0.45) 70%, transparent 100%);
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.95) 0%, rgba(0, 0, 0, 0.45) 70%, transparent 100%);
+}
+
+:root[data-theme='light'] .pqc-hero-backdrop::before {
+  background-image:
+    radial-gradient(ellipse 80% 50% at 50% -20%, rgba(2, 132, 199, 0.09), transparent 72%),
+    radial-gradient(rgba(2, 132, 199, 0.14) 1px, transparent 1px);
+}
+
 .pqc-hero {
   display: grid;
   grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
   gap: 2.5rem;
   align-items: center;
-  padding-top: 1.25rem;
+  padding-top: 0.25rem;
 }
 
 .pqc-hero > * {
@@ -376,6 +478,7 @@ header.header {
   font-family: var(--sl-font-mono);
   font-size: clamp(1.4rem, 2.2vw, 1.85rem);
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
   line-height: 1.15;
   margin-bottom: 0.45rem;
@@ -456,6 +559,50 @@ header.header {
   display: block;
   width: 100%;
   min-width: 640px;
+  height: auto;
+}
+
+/* Wide Interactive Dashboard Showcase Wrapper (max-width: 1200px) */
+.pqc-showcase-card {
+  max-width: 1200px;
+  margin: 0 auto;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 22px 48px -28px rgba(0, 0, 0, 0.78);
+}
+
+.pqc-showcase-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  padding: 0.85rem 1.15rem;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.pqc-showcase-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-family: var(--sl-font-mono);
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.pqc-showcase-cta {
+  padding: 0.48rem 0.95rem;
+  font-size: 0.84rem;
+}
+
+.pqc-showcase-card img {
+  display: block;
+  width: 100%;
   height: auto;
 }
 

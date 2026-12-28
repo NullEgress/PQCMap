@@ -1,0 +1,105 @@
+---
+import config from 'virtual:starlight/user-config';
+
+import LanguageSelect from 'virtual:starlight/components/LanguageSelect';
+import Search from 'virtual:starlight/components/Search';
+import SiteTitle from 'virtual:starlight/components/SiteTitle';
+import SocialIcons from 'virtual:starlight/components/SocialIcons';
+import ThemeSelect from 'virtual:starlight/components/ThemeSelect';
+
+const shouldRenderSearch =
+  config.pagefind || config.components.Search !== '@astrojs/starlight/components/Search.astro';
+
+const topNavLinks = [
+  { label: 'Quickstart', href: '/PQCMap/start-here/quickstart/', external: false },
+  { label: 'Playbook', href: '/PQCMap/operations/migration-playbook/', external: false },
+  {
+    label: 'Threat Model',
+    href: '/PQCMap/operations/architecture-threat-model/#security--threat-model',
+    external: false,
+  },
+  { label: 'Live Demo', href: '/PQCMap/demo/lab-dashboard.html', external: true },
+];
+---
+
+<div class="header">
+  <div class="title-wrapper sl-flex"><SiteTitle /></div>
+  <div class="pqc-header-center sl-flex print:hidden">
+    <nav class="pqc-top-nav" aria-label="Primary sections">
+      {topNavLinks.map((item) => (
+        <a
+          href={item.href}
+          class:list={['pqc-top-link', { 'is-demo': item.external }]}
+          target={item.external ? '_blank' : undefined}
+          rel={item.external ? 'noopener noreferrer' : undefined}
+        >
+          {item.label}
+          {item.external && <span class="pqc-ext-arrow" aria-hidden="true">↗</span>}
+        </a>
+      ))}
+    </nav>
+    <div class="pqc-search-slot sl-flex">{shouldRenderSearch && <Search />}</div>
+  </div>
+  <div class="sl-hidden md:sl-flex print:hidden right-group">
+    <div class="sl-flex social-icons"><SocialIcons /></div>
+    <ThemeSelect />
+    <LanguageSelect />
+  </div>
+</div>
+
+<style>
+  @layer starlight.core {
+    .header {
+      display: flex;
+      gap: var(--sl-nav-gap);
+      justify-content: space-between;
+      align-items: center;
+      height: 100%;
+    }
+
+    .title-wrapper {
+      overflow: clip;
+      padding: 0.25rem;
+      margin: -0.25rem;
+      min-width: 0;
+      flex-shrink: 0;
+    }
+
+    .pqc-header-center {
+      align-items: center;
+      gap: 1rem;
+      flex: 1 1 auto;
+      justify-content: flex-end;
+      min-width: 0;
+    }
+
+    .pqc-top-nav {
+      display: none;
+      align-items: center;
+      gap: 0.2rem;
+    }
+
+    @media (min-width: 960px) {
+      .pqc-top-nav {
+        display: flex;
+      }
+    }
+
+    .pqc-search-slot {
+      align-items: center;
+      flex-shrink: 0;
+    }
+
+    .right-group,
+    .social-icons {
+      gap: 0.9rem;
+      align-items: center;
+      flex-shrink: 0;
+    }
+    .social-icons::after {
+      content: '';
+      height: 1.75rem;
+      border-inline-end: 1px solid var(--sl-color-gray-5);
+    }
+  }
+</style>

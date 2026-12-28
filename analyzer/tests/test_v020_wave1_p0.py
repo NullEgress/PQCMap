@@ -2544,3 +2544,202 @@ class TestRound1RemediationGates:
             assert legacy_exts[1]["customExtensionName"] == red.token("x-empty-ext")
         finally:
             con.close()
+
+
+class TestDashboardUXAndCSPInvariants:
+    """Verify redesigned HTML dashboard CSP/XSS invariants, UX markup, and redaction."""
+
+    @staticmethod
+    def _build_fixture_db(tmp_path: Path):
+        con = connect(":memory:")
+        spki_raw = "sha256:" + "d" * 64
+        ssh_fp_raw = "SHA256:" + base64.b64encode(
+            hashlib.sha256(b"secret-ssh-host-key-fixture").digest()
+        ).decode("ascii").rstrip("=")
+        tls_rec = _make_wire_record(
+            "s-ux",
+            "tls://secret-edge.corp.internal:443",
+            host="secret-edge.corp.internal",
+            protocol="tls",
+            pqc_readiness="PARTIAL_KEX_ONLY",
+            kex_grade="HYBRID_NIST",
+            chain_auth_grade="CLASSICAL_STRONG",
+            cert_sha="sha256:" + "c" * 64,
+            spki_sha=spki_raw,
+        )
+        ssh_rec = _make_wire_record(
+            "s-ux",
+            "ssh://secret-bastion.corp.internal:22",
+            host="secret-bastion.corp.internal",
+            port=22,
+            protocol="ssh",
+            pqc_readiness="NONE",
+            kex_grade="CLASSICAL_STRONG",
+            chain_auth_grade="CLASSICAL_STRONG",
+        )
+        ssh_rec["certificates"] = []
+        ssh_rec["pass1_classical"] = {
+            "status": "ok",
+            "duration_ms": 10,
+            "ssh": {
+                "banner": "SSH-2.0-OpenSSH_9.9",
+                "negotiated_kex": "curve25519-sha256",
+                "negotiated_host_key_algo": "ssh-ed25519",
+                "host_key_fingerprint_sha256": ssh_fp_raw,
+                "host_key_bits": 255,
+            },
+        }
+        ssh_rec["pass2_pqc"] = None
+        buf = io.StringIO(json.dumps(tls_rec) + "\n" + json.dumps(ssh_rec) + "\n")
+        ingest_wire_stream(con, buf, "ux.jsonl")
+        # Add a second matching scan so dormant_disk_crypto triggers with min_dormant_scans=2
+        tls_rec2 = json.loads(json.dumps(tls_rec))
+        tls_rec2["scan_id"] = "s-ux-2"
+        tls_rec2["scanned_at"] = "2026-12-26T00:00:00Z"
+        ssh_rec2 = json.loads(json.dumps(ssh_rec))
+        ssh_rec2["scan_id"] = "s-ux-2"
+        ssh_rec2["scanned_at"] = "2026-12-26T00:00:00Z"
+        ingest_wire_stream(
+            con,
+            io.StringIO(json.dumps(tls_rec2) + "\n" + json.dumps(ssh_rec2) + "\n"),
+            "ux2.jsonl",
+        )
+        cbom = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "version": 1,
+            "components": [
+                {
+                    "type": "cryptographic-asset",
+                    "bom-ref": "48fab67b-1111-2222-3333-444455556666",
+                    "name": "legacy-secret-prod.pem",
+                    "cryptoProperties": {
+                        "assetType": "certificate",
+                        "oid": "1.2.840.113549.1.1.1",
+                        "algorithmProperties": {
+                            "primitive": "pke",
+                            "parameterSetIdentifier": "2048",
+                        },
+                        "certificateProperties": {
+                            "subjectName": "CN=legacy.corp.internal",
+                            "issuerName": "CN=Internal CA",
+                        },
+                    },
+                    "evidence": {
+                        "occurrences": [{"location": "/etc/ssl/private/legacy-secret-prod.pem"}]
+                    },
+                }
+            ],
+        }
+        cbom_path = tmp_path / "ux.cbom.json"
+        cbom_path.write_text(json.dumps(cbom), encoding="utf-8")
+        ingest_cbom_file(con, cbom_path, import_id="theia")
+        correlate_scan(con, "s-ux-2", min_dormant_scans=2)
+        assess_risks(con, "s-ux-2")
+        return con, "s-ux-2", spki_raw, ssh_fp_raw
+
+    def test_csp_xss_and_ux_structure(self, tmp_path: Path) -> None:
+        """Verify strict dual SHA-256 CSP, zero inline style/innerHTML, and UX structure."""
+        con, scan_id, spki_raw, ssh_fp_raw = self._build_fixture_db(tmp_path)
+        try:
+            payload = build_report_payload(con, scan_id)
+            html = render_html(payload)
+
+            # Strict dual SHA-256 CSP, zero unsafe-inline, zero inline style=, zero innerHTML
+            assert "unsafe-inline" not in html.lower()
+            assert re.search(r"\bstyle\s*=", html) is None
+            assert "innerHTML" not in html
+            assert "insertAdjacentHTML" not in html
+
+            style_m = re.search(r"<style>(.*?)</style>", html, re.DOTALL)
+            script_m = re.search(r'<script id="pqcmap-exec">(.*?)</script>', html, re.DOTALL)
+            assert style_m is not None
+            assert script_m is not None
+            exp_style = base64.b64encode(
+                hashlib.sha256(style_m.group(1).encode("utf-8")).digest()
+            ).decode("ascii")
+            exp_script = base64.b64encode(
+                hashlib.sha256(script_m.group(1).encode("utf-8")).digest()
+            ).decode("ascii")
+            assert f"style-src 'sha256-{exp_style}'" in html
+            assert f"script-src 'sha256-{exp_script}'" in html
+
+            # UX markers: 4 triage KPIs, raw enum toggle, 3 tabs, 5 wire cols, plain-English map
+            for marker in (
+                "Middlebox Blockers",
+                "Shadow Endpoints",
+                "Dormant Artifacts",
+                "CNSA 2.0 Ready",
+                'id="raw-enum-toggle"',
+                'id="panel-wire"',
+                'id="panel-drift"',
+                'id="panel-ast"',
+                "Readiness Status",
+                "Key Issue / Blocker",
+                "HNDL Risk",
+                "Inventory Match",
+                "Blocked by Network",
+                "MTU Drop (over 1,500 B)",
+                "Hybrid KEX Only (Legacy Cert)",
+                "Shadow Endpoint (Unmapped)",
+                "Dormant on Disk",
+                "tabular-nums",
+                'id="glossary-section"',
+                "Glossary &amp; Classification Guide",
+                "middlebox_mtu_intolerance",
+                "stateful_ips_rate_limit",
+                "excluded_non_server_eku",
+                "uncorrelated",
+            ):
+                assert marker in html, f"missing expected UX marker {marker!r}"
+
+            # Verify additive drawer & drift payload fields on unredacted report
+            by_ep = {e["endpoint_key"]: e for e in payload["endpoints"]}
+            tls_ep = by_ep["tls://secret-edge.corp.internal:443"]
+            assert tls_ep["leaf_auth_detail"] == "ECDSA-256"
+            assert tls_ep["spki_sha256"] == spki_raw
+            assert tls_ep["tls_version"] == "TLS 1.3"
+            assert tls_ep["recommended_action"]
+            ssh_ep = by_ep["ssh://secret-bastion.corp.internal:22"]
+            assert ssh_ep["leaf_auth_detail"] == "ssh-ed25519"
+            assert ssh_ep["spki_sha256"] == ssh_fp_raw
+
+            dormant = [d for d in payload["drift_assets"] if d["status"] == "dormant_disk_crypto"]
+            assert len(dormant) == 1
+            assert dormant[0]["asset_name"] == "legacy-secret-prod.pem"
+            assert dormant[0]["asset_location"] == "/etc/ssl/private/legacy-secret-prod.pem"
+
+            # Verify JSON script breakout escaping for </script> and <!--
+            evil_payload = json.loads(json.dumps(payload))
+            evil_payload["scan_id"] = "s</script><!--<script>alert(1)</script>"
+            evil_html = render_html(evil_payload)
+            assert "</script><!--<script>alert(1)</script>" not in evil_html
+            assert "\\u003c/script\\u003e\\u003c!--" in evil_html
+        finally:
+            con.close()
+
+    def test_redacted_drawer_and_drift_fields_zero_leak(self, tmp_path: Path) -> None:
+        """Verify CT-log redactor scrubs SPKI, SSH fingerprint, asset name/path, and hosts."""
+        con, scan_id, spki_raw, ssh_fp_raw = self._build_fixture_db(tmp_path)
+        try:
+            red = Redactor("ux-redaction-key-32bytes")
+            payload = build_report_payload(con, scan_id, redactor=red)
+            html = render_html(payload)
+            raw_json = json.dumps(payload)
+            for secret in (
+                spki_raw,
+                ssh_fp_raw,
+                "secret-edge.corp.internal",
+                "secret-bastion.corp.internal",
+                "legacy-secret-prod.pem",
+                "/etc/ssl/private",
+            ):
+                assert secret not in raw_json, f"secret {secret!r} leaked in redacted JSON"
+                assert secret not in html, f"secret {secret!r} leaked in redacted HTML"
+            # Verify redacted endpoints still carry valid pseudonymized digests & safe actions
+            assert all(e["recommended_action"] for e in payload["endpoints"])
+            tls_eps = [e for e in payload["endpoints"] if e["protocol"] == "tls"]
+            assert tls_eps[0]["spki_sha256"].startswith("sha256:")
+            assert tls_eps[0]["leaf_auth_detail"] == "ECDSA-256"
+        finally:
+            con.close()
