@@ -63,6 +63,16 @@ REQUIRED_LOCKFILES = (
     "requirements-ci.txt",
     "requirements-runtime.txt",
 )
+SITE_FORBIDDEN_CDN_RE = re.compile(
+    r"(?:fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.jsdelivr\.net|"
+    r"unpkg\.com|cdnjs\.cloudflare\.com|googletagmanager\.com|"
+    r"google-analytics\.com|plausible\.io|use\.typekit\.net|"
+    r"""<script\b[^>]*\bsrc=["']https?://|"""
+    r"""<link\b[^>]*\brel=["']stylesheet["'][^>]*\bhref=["']https?://|"""
+    r"""@import\s+(?:url\()?["']https?://)""",
+    re.IGNORECASE,
+)
+SITE_TEXT_EXTS = frozenset({".html", ".css", ".js", ".mjs", ".ts", ".astro", ".mdx", ".md", ".svg"})
 
 
 def _is_skipped_path(rel: str, path: pathlib.Path) -> bool:
@@ -3916,6 +3926,7 @@ def check_workflows(repo_root: pathlib.Path = REPO_ROOT) -> list[str]:
 
         is_release_wf = wf.name in ("release.yml", "release.yaml")
         is_rehearsal_wf = wf.name in ("release-rehearsal.yml", "release-rehearsal.yaml")
+        is_pages_wf = wf.name in ("pages.yml", "pages.yaml")
 
         for job_id_obj, job_obj in jobs.items():
             job_id = str(job_id_obj)
@@ -4009,9 +4020,148 @@ def check_workflows(repo_root: pathlib.Path = REPO_ROOT) -> list[str]:
             errors.extend(_audit_release_workflow(rel, loaded, jobs))
         elif is_rehearsal_wf:
             errors.extend(_audit_rehearsal_workflow(rel, loaded, jobs))
+        elif is_pages_wf:
+            errors.extend(_audit_pages_workflow(rel, loaded, jobs))
         elif "smoke-test-artifacts" in jobs:
             errors.extend(_audit_smoke_test_artifacts_job(rel, jobs))
 
+    return errors
+
+
+def _audit_pages_workflow(
+    rel: str,
+    loaded: dict[object, object],
+    jobs: dict[object, object],
+) -> list[str]:
+    """Enforce hardened GitHub Pages workflow boundaries on pages.yml."""
+    errors: list[str] = []
+    on_block = loaded.get("on", loaded.get(True))
+    if isinstance(on_block, dict) and "workflow_dispatch" in on_block:
+        wd = on_block.get("workflow_dispatch")
+        if wd is not None and (not isinstance(wd, dict) or wd.get("inputs")):
+            errors.append(
+                f"{rel}: workflow_dispatch must not accept untrusted inputs (use {{}})"
+            )
+
+    build_job = jobs.get("build")
+    if not isinstance(build_job, dict):
+        errors.append(f"{rel}: missing required 'build' job")
+    else:
+        build_perms = build_job.get("permissions")
+        if isinstance(build_perms, dict) and (
+            build_perms.get("pages") == "write" or build_perms.get("id-token") == "write"
+        ):
+            errors.append(
+                f"{rel} (build): pages/id-token write permissions must be scoped "
+                "exclusively to the deploy job"
+            )
+        build_steps = build_job.get("steps")
+        saw_npm_ci = False
+        saw_verify_dist = False
+        if isinstance(build_steps, list):
+            for step in build_steps:
+                if not isinstance(step, dict):
+                    continue
+                run_val = step.get("run")
+                if not isinstance(run_val, str):
+                    continue
+                parsed = _parse_shell_script_detail(run_val)
+                for cmd in parsed.commands:
+                    words = _unwrap_command_tokens(cmd.words)
+                    if not words:
+                        continue
+                    exe = pathlib.PurePosixPath(words[0]).name
+                    if exe == "npm" and len(words) >= 2:
+                        sub = words[1]
+                        if sub in ("install", "i", "add"):
+                            errors.append(
+                                f"{rel} (build): prohibited floating 'npm {sub}' "
+                                "(use deterministic 'npm ci')"
+                            )
+                        elif sub == "ci":
+                            saw_npm_ci = True
+                        elif sub == "run" and len(words) >= 3 and words[2] == "verify:dist":
+                            saw_verify_dist = True
+        if not saw_npm_ci:
+            errors.append(f"{rel} (build): missing deterministic 'npm ci' step")
+        if not saw_verify_dist:
+            errors.append(f"{rel} (build): missing 'npm run verify:dist' zero-CDN/link gate")
+
+    deploy_job = jobs.get("deploy")
+    if not isinstance(deploy_job, dict):
+        errors.append(f"{rel}: missing required 'deploy' job")
+    else:
+        env_block = deploy_job.get("environment")
+        env_name = (
+            env_block.get("name")
+            if isinstance(env_block, dict)
+            else (env_block if isinstance(env_block, str) else None)
+        )
+        if env_name != "github-pages":
+            errors.append(
+                f"{rel} (deploy): deploy job must target environment 'github-pages'"
+            )
+        deploy_perms = deploy_job.get("permissions")
+        if (
+            not isinstance(deploy_perms, dict)
+            or deploy_perms.get("pages") != "write"
+            or deploy_perms.get("id-token") != "write"
+        ):
+            errors.append(
+                f"{rel} (deploy): deploy job must declare 'pages: write' and 'id-token: write'"
+            )
+        deploy_steps = deploy_job.get("steps")
+        saw_deploy_action = False
+        if isinstance(deploy_steps, list):
+            for step in deploy_steps:
+                if not isinstance(step, dict):
+                    continue
+                uses_val = step.get("uses")
+                if isinstance(uses_val, str) and uses_val.strip().lower().startswith(
+                    "actions/deploy-pages@"
+                ):
+                    saw_deploy_action = True
+        if not saw_deploy_action:
+            errors.append(f"{rel} (deploy): missing pinned actions/deploy-pages step")
+
+    return errors
+
+
+def check_site_no_external_cdn(repo_root: pathlib.Path = REPO_ROOT) -> list[str]:
+    """Verify Astro Starlight source and built dist contain zero external font/CDN URLs."""
+    errors: list[str] = []
+    site_dir = repo_root / "site"
+    if not site_dir.is_dir():
+        return errors
+
+    pkg_json = site_dir / "package.json"
+    pkg_lock = site_dir / "package-lock.json"
+    if pkg_json.is_file() and not pkg_lock.is_file():
+        errors.append("site/package-lock.json: missing lockfile required for deterministic npm ci")
+
+    scan_targets: list[pathlib.Path] = []
+    astro_cfg = site_dir / "astro.config.mjs"
+    if astro_cfg.is_file():
+        scan_targets.append(astro_cfg)
+    for sub in ("src", "dist"):
+        root = site_dir / sub
+        if not root.is_dir():
+            continue
+        for p in sorted(root.rglob("*")):
+            if p.is_file() and p.suffix.lower() in SITE_TEXT_EXTS:
+                scan_targets.append(p)
+
+    for path in scan_targets:
+        rel = path.relative_to(repo_root).as_posix()
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        match = SITE_FORBIDDEN_CDN_RE.search(text)
+        if match:
+            errors.append(
+                f"{rel}: prohibited external font/analytics/CDN reference {match.group(0)!r}"
+            )
     return errors
 
 
@@ -4440,6 +4590,7 @@ def run_all_checks(
     errors.extend(check_org_and_version_drift(canonical, repo_root=repo_root))
     errors.extend(check_python_syntax_and_no_src_asserts(repo_root=repo_root))
     errors.extend(check_suppressions_and_links(repo_root=repo_root))
+    errors.extend(check_site_no_external_cdn(repo_root=repo_root))
     return errors
 
 

@@ -1,0 +1,158 @@
+---
+title: Installation & Air-Gap Setup
+description: Install prebuilt pqcmap binaries, verify SHA256SUMS and GPG signatures, transfer cleanly into air-gapped enclaves, or install hash-locked Python packages.
+---
+
+import { Tabs, TabItem, Steps, Aside } from '@astrojs/starlight/components';
+
+PQCMap is split into two intentionally decoupled tools so you only deploy what you need:
+
+1. **`pqcmap` (Go 1.27 static binary, `~7.0 MB`):** Drop onto jump hosts, CI runners, or air-gapped enclaves with **zero runtime dependencies**.
+2. **`pqcmap-cbom` (Python 3.12+ + DuckDB):** Install on an analyst workstation or offline runner to correlate NDJSON wire scans with `cbomkit-theia` CBOMs, run AST scans, and build HTML dashboards.
+
+---
+
+## 1. Install `pqcmap` (Prebuilt Binaries — Recommended)
+
+Download the archive for your OS and architecture from [GitHub Releases](https://github.com/NullEgress/PQCMap/releases):
+
+| Platform | Archive |
+| :--- | :--- |
+| Linux `x86_64` / `arm64` | `pqcmap-0.1.0-linux-amd64.tar.gz` / `pqcmap-0.1.0-linux-arm64.tar.gz` |
+| macOS `Intel` / `Apple Silicon` | `pqcmap-0.1.0-darwin-amd64.tar.gz` / `pqcmap-0.1.0-darwin-arm64.tar.gz` |
+| Windows `x86_64` | `pqcmap-0.1.0-windows-amd64.zip` |
+
+### Verify Checksums & Signatures Before Running
+
+Every stable release ships `SHA256SUMS`, a detached GPG signature `SHA256SUMS.asc`, CycloneDX/SPDX SBOMs, and GitHub SLSA Build Provenance attestations:
+
+<Tabs>
+  <TabItem label="Linux / macOS">
+  ```bash
+  # 1. Verify SHA-256 checksum
+  sha256sum --ignore-missing -c SHA256SUMS
+
+  # 2. Optional: verify GPG signature (after importing the release signing key)
+  gpg --verify SHA256SUMS.asc SHA256SUMS
+
+  # 3. Optional: verify GitHub SLSA Build Provenance attestation
+  gh attestation verify pqcmap-0.1.0-linux-amd64.tar.gz --repo NullEgress/PQCMap
+
+  # 4. Extract and install
+  tar -xzf pqcmap-0.1.0-linux-amd64.tar.gz
+  sudo install -m 0755 pqcmap /usr/local/bin/pqcmap
+  pqcmap version
+  ```
+  </TabItem>
+  <TabItem label="Windows (PowerShell)">
+  ```powershell
+  # Verify SHA-256 checksum against SHA256SUMS
+  Get-FileHash .\pqcmap-0.1.0-windows-amd64.zip -Algorithm SHA256
+
+  # Extract and verify binary
+  Expand-Archive .\pqcmap-0.1.0-windows-amd64.zip -DestinationPath .\pqcmap-bin
+  .\pqcmap-bin\pqcmap.exe version
+  ```
+  </TabItem>
+</Tabs>
+
+---
+
+## 2. Install `pqcmap-cbom` (Optional Offline Analyzer)
+
+Requires **Python 3.12+** (tested on Python 3.12 and 3.13 across Linux, macOS, and Windows).
+
+<Tabs>
+  <TabItem label="Standard Editable Install">
+  ```bash
+  git clone https://github.com/NullEgress/PQCMap.git
+  cd PQCMap
+  python3.12 -m venv .venv
+  source .venv/bin/activate
+
+  # Core DuckDB analyzer + HTML dashboard + CycloneDX export
+  pip install -e ./analyzer
+
+  # Or include the optional AST call-graph plugin (prebuilt py-tree-sitter wheels, no Rust needed)
+  pip install -e "./analyzer[ast]"
+  ```
+  </TabItem>
+  <TabItem label="Hash-Locked Reproducible Install">
+  ```bash
+  # Uses zero-split multi-OS SHA-256 lockfiles under packaging/
+  python3.12 -m venv .venv
+  source .venv/bin/activate
+
+  pip install --require-hashes --only-binary=:all: -r packaging/requirements-runtime.txt
+  # Optional AST plugin dependencies:
+  pip install --require-hashes --only-binary=:all: -r packaging/requirements-ast.txt
+  # Install pqcmap-cbom itself without network build isolation:
+  pip install --no-deps --no-build-isolation ./analyzer
+  ```
+  </TabItem>
+</Tabs>
+
+---
+
+## 3. Air-Gapped Enclave Transfer
+
+Because `pqcmap` is statically linked (`CGO_ENABLED=0`) and `pqcmap-cbom` uses a local embedded DuckDB file with zero remote API calls, moving PQCMap across an air gap takes three steps:
+
+<Steps>
+
+1. **Stage artifacts on a connected staging host**
+
+   Download the verified `pqcmap` binary archive + `SHA256SUMS`, plus a local Python wheelhouse if you also want `pqcmap-cbom` inside the enclave:
+
+   ```bash
+   mkdir -p pqcmap-airgap-bundle/wheels
+   cp pqcmap-0.1.0-linux-amd64.tar.gz SHA256SUMS pqcmap-airgap-bundle/
+
+   # Download hash-verified wheels for the target platform (e.g. Linux x86_64 cp312)
+   pip download --require-hashes --only-binary=:all: \
+     -r packaging/requirements-runtime.txt \
+     -d pqcmap-airgap-bundle/wheels
+   pip wheel --no-deps --no-build-isolation ./analyzer -w pqcmap-airgap-bundle/wheels
+   ```
+
+2. **Transfer and install offline inside the enclave**
+
+   ```bash
+   # Verify & install static Go scanner
+   cd pqcmap-airgap-bundle
+   sha256sum --ignore-missing -c SHA256SUMS
+   tar -xzf pqcmap-0.1.0-linux-amd64.tar.gz
+
+   # Install Python analyzer completely offline
+   python3.12 -m venv /opt/pqcmap-venv
+   /opt/pqcmap-venv/bin/pip install --no-index --find-links ./wheels pqcmap-cbom
+   ```
+
+3. **Run scans and review reports with zero outbound traffic**
+
+   Every `pqcmap-cbom report --format html` dashboard runs 100% locally—its CSP locks all scripts and styles to inline SHA-256 hashes and blocks external network calls.
+
+</Steps>
+
+---
+
+## 4. Build From Source (Go 1.27)
+
+<Aside type="note" title="Go 1.27 Toolchain Required">
+PQCMap relies on Go 1.27 standard-library post-quantum APIs (`crypto/mlkem`, `crypto/mldsa`, `crypto/tls.QUICClient`). Ensure `go version` reports `go1.27.0` or newer (`GOTOOLCHAIN=auto` fetches it automatically when online).
+</Aside>
+
+```bash
+git clone https://github.com/NullEgress/PQCMap.git
+cd PQCMap
+
+# Build single binary for current OS/arch -> dist/pqcmap
+make build
+
+# Build all 5 static cross-platform binaries -> dist/pqcmap-*
+make build-all
+
+# Run Go race tests + Python tests + lint/drift checks
+make test
+make lint
+```

@@ -1,0 +1,76 @@
+---
+title: Grading & Mosca HNDL Risk Model
+description: How PQCMap grades KEX, verified certificate chains, and middleboxes independently, computes Mosca HNDL risk tiers, and filters dormant disk crypto.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Simple PQC scanners reduce an endpoint to a single "Quantum Safe: Yes/No" boolean. That hides critical transition states—especially servers that protect traffic with hybrid key exchange (`X25519MLKEM768`) while still authenticating with classical RSA or ECDSA certificates.
+
+PQCMap separates every endpoint into **four independent signals** and pairs them with a quantitative **Mosca Harvest-Now, Decrypt-Later (HNDL)** prioritization model.
+
+---
+
+## 1. Decoupled Wire Readiness Grading
+
+Every scan record computes:
+1. **`kex_grade`** — Classical (`CLASSICAL_WEAK`, `CLASSICAL_STRONG`), NIST Hybrid (`HYBRID_NIST`), or CNSA 2.0 (`CNSA_2_0`: `SecP384r1MLKEM1024` / `ML-KEM-1024`).
+2. **`auth_grade` & `chain_auth_grade`** — Grades the leaf certificate *and* every verified intermediate and trust-anchor root. **Weakest link wins**: an `ML-DSA-87` leaf signed by an RSA-2048 intermediate still grades `chain_auth_grade: CLASSICAL_STRONG`.
+3. **`middlebox_status`** — `none`, `middlebox_mtu_intolerance`, `pqc_codepoint_intolerance`, `downgrade_detected`, `pqc_rejected_tls_alert`, `quic_udp_fragmentation_drop`, `quic_anti_amplification_stall`, or `stateful_ips_rate_limit`.
+4. **`pqc_readiness`** — Deterministic rollup:
+
+| Readiness Grade | Meaning |
+| :--- | :--- |
+| <span class="pqc-badge pqc-badge-ready">CNSA_2_0_READY</span> | `kex_grade == CNSA_2_0` **and** `chain_auth_grade == CNSA_2_0` **and** `chain_verified == true` **and** `cnsa2_compliant == true` (TLS 1.3 + `SecP384r1MLKEM1024` + `TLS_AES_256_GCM_SHA384` + full-chain `ML-DSA-87`). |
+| <span class="pqc-badge pqc-badge-ready">HYBRID_NIST_FULL</span> | Both KEX and weakest-link verified chain auth are NIST PQC/hybrid, without meeting every strict CNSA 2.0 profile constraint. |
+| <span class="pqc-badge pqc-badge-wire">PARTIAL_KEX_ONLY</span> | Hybrid/PQC key exchange is active (immediate HNDL protection), while certificates or SSH host keys remain classical—or a PQC TLS chain failed verification. |
+| <span class="pqc-badge pqc-badge-wire">PARTIAL_AUTH_ONLY</span> | Verified PQC certificate chain (or verified SSH PQC host key) is active, while key exchange remains classical. |
+| <span class="pqc-badge pqc-badge-warn">NONE</span> | Both key exchange and authentication are classical (and unverified PQC-only TLS chains fall through to `NONE`). |
+| <span class="pqc-badge pqc-badge-crit">BLOCKED_MIDDLEBOX</span> | Classical Pass 1 worked, but Pass 2 PQC was blocked, reset, downgraded, or stalled by a middlebox (note: `stateful_ips_rate_limit` preserves Pass-1 readiness instead). |
+| <span class="pqc-badge pqc-badge-crit">ERROR</span> | Endpoint failed even classical Pass 1 (dial timeout, DNS failure, or `wire_limit_exceeded`). |
+
+### Structured `chain_diagnostics` (10 Closed-Enum Codes)
+
+Whenever `chain_verified` is `false`, `internal/x509diag` reports sorted failure reasons so operators know immediately whether a chain failed due to trust configuration or cryptographic weakness:
+
+`expired` · `not_yet_valid` · `untrusted_root` · `missing_intermediate` · `hostname_mismatch` · `self_signed` · `weak_leaf_signature` · `weak_intermediate_signature` · `weak_root_signature` · `policy_or_eku_mismatch`
+
+---
+
+## 2. Mosca HNDL Risk Tiering (`X + Y > Z`)
+
+In `pqcmap-cbom correlate`, every endpoint is scored against **Mosca's Inequality**:
+
+- **`X` (Shelf-life):** How many years the data transmitted by this service must stay confidential (from `inventory.yaml` `data_retention_years`).
+- **`Y` (Migration time):** How many years it will take to migrate the system (`migration_years`).
+- **`Z` (CRQC horizon):** Target arrival year minus scan year (`--crqc-horizon-year`, default `2030`).
+
+When `X + Y > Z` and an endpoint lacks hybrid/PQC key exchange, passive traffic recording today poses an active **Harvest-Now, Decrypt-Later** exposure.
+
+### Monotonic Risk Score (`0–100`) & Tiers
+
+| Risk Tier | Score Range | Typical Profile |
+| :--- | :---: | :--- |
+| <span class="pqc-badge pqc-badge-crit">CRITICAL</span> | `80–100` | Internet-facing or NSS/High-Impact system with `NONE` or `BLOCKED_MIDDLEBOX` readiness and long data retention (`X + Y > Z`). |
+| <span class="pqc-badge pqc-badge-warn">HIGH</span> | `60–79` | Classical internal/partner endpoint or unmigrated SSH bastion with meaningful retention window. |
+| <span class="pqc-badge pqc-badge-wire">MEDIUM</span> | `35–59` | `PARTIAL_KEX_ONLY` service (HNDL key-exchange risk mitigated; classical certificate/auth migration still pending). |
+| <span class="pqc-badge pqc-badge-ready">LOW</span> | `0–34` | `HYBRID_NIST_FULL` or `CNSA_2_0_READY` endpoint with verified chains and zero middlebox blockers. |
+
+<Aside type="note" title="Monotonic Guarantee">
+Adding hybrid PQC key exchange (`NONE` → `PARTIAL_KEX_ONLY`) or moving to full CNSA 2.0 is strictly monotonic—improving your cryptography never raises your HNDL risk score.
+</Aside>
+
+---
+
+## 3. Wire-to-Disk Correlation & Multi-Scan Dormancy
+
+`pqcmap-cbom correlate` links live wire scans (`pqcmap`) with filesystem/container CBOMs (`cbomkit-theia`) in two tiers:
+
+- **Tier-1 (Cryptographic Proof):** Exact SHA-256 match on certificate DER (`sha256`), SubjectPublicKeyInfo (`spki_sha256`), normalized certificate serial number, or SSH host-key SHA-256 fingerprint.
+- **Tier-2 (Contextual Match):** Hostname, service inventory `image_ref`, or repository path correlation when cryptographic material differs or isn't present in the CBOM.
+
+### Classifying Unmatched Assets Safely
+
+- **`shadow_wire_crypto`:** Observed live on the network, but absent from every ingested disk/container CBOM—typically undocumented proxies, managed appliances, or forgotten SSH hosts.
+- **`dormant_disk_crypto`:** Present in a disk/container CBOM, never observed on the wire across **`--min-dormant-scans` consecutive scans (default `2`)**, and verified to be a **server-auth leaf key** (CA certificates and non-server EKUs like `clientAuth` and `codeSigning` are automatically excluded to prevent false retirement).
+- **`unverified_single_scan`:** Present on disk and unobserved in a single scan only—run a second baseline scan before retiring the key.

@@ -1,0 +1,181 @@
+---
+title: Use-Case Recipes
+description: Practical, goal-driven PQCMap recipes for everyday infrastructure, security, PKI, and CI/CD workflows—in plain English.
+---
+
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+
+Pick the job you are trying to get done right now—each recipe includes the exact command, what to look for in the output, and what action to take next.
+
+| Your Goal | Jump to Recipe |
+| :--- | :--- |
+| Check whether a service already speaks hybrid PQC | [1. Spot-Check a Single Endpoint](#1-spot-check-a-single-endpoint) |
+| Prove whether a firewall is dropping large packets or blocking PQC | [2. Debug Middleboxes (MTU vs. DPI vs. IPS)](#2-debug-middleboxes-mtu-vs-dpi-vs-ips) |
+| Audit mail relays, LDAP, Postgres, and QUIC/HTTP3 safely | [3. Scan STARTTLS & QUIC/HTTP3 Without Auth Alerts](#3-scan-starttls--quichttp3-without-auth-alerts) |
+| Verify an internal private CA & see *why* chain validation failed | [4. Audit Private PKIs & Diagnose Broken Chains](#4-audit-private-pkis--diagnose-broken-chains) |
+| Find undocumented wire crypto & safely delete dead keys on disk | [5. Correlate Wire + Disk CBOMs + Source Code](#5-correlate-wire--disk-cboms--source-code) |
+| Share scan results with vendors or leadership without leaking PII | [6. Create CT-Log-Safe Redacted Reports](#6-create-ct-log-safe-redacted-reports) |
+| Stop teams from shipping TLS/PQC regressions | [7. Fail CI Builds on Crypto Regressions](#7-fail-ci-builds-on-crypto-regressions) |
+
+---
+
+## 1. Spot-Check a Single Endpoint
+
+**When to use it:** You just enabled `X25519MLKEM768` on Nginx, HAProxy, Caddy, or OpenSSH and want proof of what clients actually negotiate on the wire.
+
+```bash
+pqcmap scan --probe-pqc --format json tls://edge.internal.example:443
+```
+
+**What to check in the output:**
+- `grading.pqc_readiness` — tells you immediately if you reached `PARTIAL_KEX_ONLY`, `HYBRID_NIST_FULL`, or `CNSA_2_0_READY`.
+- `pass2_pqc.tls.key_exchange` — confirms the exact negotiated group (e.g., `X25519MLKEM768` or `SecP384r1MLKEM1024`).
+- `pass2_pqc.aes256_gcm_supported` — confirms whether the server also accepts `TLS_AES_256_GCM_SHA384` for CNSA 2.0.
+- `grading.cnsa2_gaps` — gives a concrete checklist of anything still missing for CNSA 2.0 compliance.
+
+---
+
+## 2. Debug Middleboxes (MTU vs. DPI vs. IPS)
+
+**When to use it:** Some users or remote branches time out after turning on hybrid TLS 1.3, and network teams aren't sure if it's an MTU/VPN fragmentation problem, a DPI policy rule, or an IPS rate limiter.
+
+```bash
+pqcmap scan --probe-pqc \
+  --reverse-order-probe \
+  --verify-cooldown 2s \
+  --target-timeout 20s \
+  tls://branch-gateway.internal.example:443
+```
+
+**How to act on `grading.middlebox_status`:**
+
+| Verdict | Plain-English Meaning | What to Fix |
+| :--- | :--- | :--- |
+| `middlebox_mtu_intolerance` | Both the large PQC `ClientHello` and an identical-size padded classical `ClientHello` were dropped. | Fix Path MTU Discovery (allow ICMP/ICMPv6 Fragmentation Needed), clamp TCP MSS on VPN/tunnel interfaces, or upgrade inline firewall buffers. |
+| `pqc_codepoint_intolerance` | The padded classical packet got through, but offering PQC key-share group IDs caused a reset or drop. | Update DPI/IPS signatures or bypass TLS inspection for hybrid ML-KEM group IDs (`0x11EC`, `0x11EB`). |
+| `stateful_ips_rate_limit` | Rapid back-to-back probes triggered temporary IPS throttling—not a PQC or MTU failure. | Re-scan with lower `--rate` / `--per-host-concurrency 1` or allowlist the scanner IP. Pass-1 classical readiness is preserved automatically. |
+| `quic_udp_fragmentation_drop` | Multi-datagram QUIC Initials carrying hybrid key shares were dropped on UDP. | Check UDP fragmentation policies, NAT/firewall session limits, and UDP path MTU along the edge path. |
+| `quic_anti_amplification_stall` | Server stalled delivering a large PQC certificate chain under RFC 9000 3× anti-amplification limits. | Tune QUIC server Retry / address validation or keep certificate chains lean. |
+
+---
+
+## 3. Scan STARTTLS & QUIC/HTTP3 Without Auth Alerts
+
+**When to use it:** Enterprise PQC migrations routinely stall on mail relays, directory servers, internal databases, and HTTP/3 edges—none of which speak raw TCP TLS on port 443.
+
+```bash
+pqcmap scan --probe-pqc \
+  smtp://relay.internal.example:587 \
+  imap://mail.internal.example:143 \
+  ldap://ad.internal.example:389 \
+  postgres://db.internal.example:5432 \
+  quic://cdn-edge.internal.example:443 \
+  h3://app.internal.example:443
+```
+
+<Aside type="note" title="Zero Credentials Ever Sent">
+- **SMTP / IMAP / LDAP / PostgreSQL:** `pqcmap` performs only the unauthenticated plaintext-to-TLS upgrade (`EHLO`/`STARTTLS`, `STARTTLS`, LDAP ExtendedRequest `1.3.6.1.4.1.1466.20037`, Postgres `SSLRequest`), rejects CVE-2011-0411 pipelined trailing bytes, runs the TLS handshake, and disconnects cleanly.
+- **QUIC / HTTP3:** Completes the pure Go 1.27 QUIC v1 cryptographic handshake and disconnects without sending any HTTP/3 requests.
+</Aside>
+
+---
+
+## 4. Audit Private PKIs & Diagnose Broken Chains
+
+**When to use it:** You run an internal corporate CA or a pilot `ML-DSA-87` root CA and want `pqcmap` to verify chains against your trust anchors—while telling you *exactly* why any endpoint fails validation.
+
+<Tabs>
+  <TabItem label="Private PKI Only (Strict)">
+  ```bash
+  # Strictly replaces OS roots with your private CA PEM file or directory
+  pqcmap scan --probe-pqc \
+    --ca-bundle /etc/pki/internal-root.pem \
+    --ca-bundle /etc/pki/pilot-mldsa87-ca/ \
+    -f internal-targets.txt -o internal.ndjson
+  ```
+  </TabItem>
+  <TabItem label="Mixed Private + Public Fleet">
+  ```bash
+  # Keep OS system roots trusted alongside your repeatable --ca-bundle entries
+  pqcmap scan --probe-pqc \
+    --ca-bundle /etc/pki/internal-root.pem \
+    --system-roots \
+    -f mixed-targets.txt -o mixed.ndjson
+  ```
+  </TabItem>
+</Tabs>
+
+When `chain_verified` is `false`, check `pass1_classical.tls.chain_diagnostics`—every failure maps to one or more of 10 explicit codes:
+`expired`, `not_yet_valid`, `untrusted_root`, `missing_intermediate`, `hostname_mismatch`, `self_signed`, `weak_leaf_signature`, `weak_intermediate_signature`, `weak_root_signature`, or `policy_or_eku_mismatch`.
+
+---
+
+## 5. Correlate Wire + Disk CBOMs + Source Code
+
+**When to use it:** You want one prioritized remediation backlog showing which live endpoints are exposed to HNDL, which source files pin legacy ciphers, and which old keys sitting on disk are actually unused.
+
+```bash
+# 1. Ingest live wire scans (run at least 2 scans to confirm dormant disk keys)
+pqcmap-cbom --db pqcmap.duckdb ingest-wire scan-day1.ndjson
+pqcmap-cbom --db pqcmap.duckdb ingest-wire scan-day2.ndjson
+
+# 2. Ingest container/filesystem CBOM from cbomkit-theia + service context
+pqcmap-cbom --db pqcmap.duckdb ingest-cbom theia.cbom.json --import-id prod-theia
+pqcmap-cbom --db pqcmap.duckdb load-inventory inventory.yaml
+
+# 3. Optional: scan priority source repos for hardcoded legacy crypto
+pqcmap-cbom --db pqcmap.duckdb ast-scan ./services/edge-api --service edge-api
+
+# 4. Correlate wire + disk + AST & compute Mosca HNDL priority tiers
+pqcmap-cbom --db pqcmap.duckdb correlate --crqc-horizon-year 2030 --min-dormant-scans 2
+
+# 5. Export unified CycloneDX 1.7 CBOM + interactive HTML dashboard
+pqcmap-cbom --db pqcmap.duckdb export --spec-version 1.7 -o unified.cdx-1.7.cbom.json
+pqcmap-cbom --db pqcmap.duckdb report --format html -o dashboard.html
+```
+
+<Aside type="tip" title="Why --min-dormant-scans defaults to 2">
+A single missed scan (for example, during a maintenance window) shouldn't trick you into deleting a production key. On a single scan, unobserved server keys are labeled <code>unverified_single_scan</code>. Non-server certificates (<code>clientAuth</code>, <code>codeSigning</code>, and CA certificates) are automatically excluded from <code>dormant_disk_crypto</code>.
+</Aside>
+
+---
+
+## 6. Create CT-Log-Safe Redacted Reports
+
+**When to use it:** You need to share scan results, scan-to-scan diffs, CycloneDX CBOMs, or HTML dashboards with external vendors, auditors, or leadership without leaking internal hostnames, IPs, or Certificate Transparency fingerprints.
+
+```bash
+# Store a shared 32-byte key securely once (0600 permissions)
+openssl rand -hex 32 > /tmp/pqcmap-redact.key && chmod 0600 /tmp/pqcmap-redact.key
+
+# Option A: Redact straight at scan time (never writes raw PII to disk)
+pqcmap scan --probe-pqc --redact --redact-key-file /tmp/pqcmap-redact.key \
+  -f targets.txt -o scan.redacted.ndjson
+
+# Option B: Keep raw DuckDB internally, redact only exported shares
+pqcmap-cbom --db pqcmap.duckdb export --redact --redact-key-file /tmp/pqcmap-redact.key \
+  -o shareable.cbom.json
+pqcmap-cbom --db pqcmap.duckdb report --format html --redact \
+  --redact-key-file /tmp/pqcmap-redact.key -o shareable-dashboard.html
+pqcmap-cbom --db pqcmap.duckdb diff --base-scan-id week1 --head-scan-id week2 \
+  --redact --redact-key-file /tmp/pqcmap-redact.key
+```
+
+Using the same key (or `PQCMAP_REDACT_KEY` environment variable) guarantees **byte-for-bit identical HMAC-SHA256 pseudonyms across Go and Python**, so redacted wire scans and redacted CBOMs still correlate cleanly without exposing original identities.
+
+---
+
+## 7. Fail CI Builds on Crypto Regressions
+
+**When to use it:** You want automated guardrails in GitHub Actions, GitLab CI, or Jenkins so a load-balancer or TLS config change can never silently downgrade an endpoint back to classical crypto or re-introduce a middlebox drop.
+
+```bash
+# Gate directly from the Go scanner (exit 2 on failure)
+pqcmap scan --probe-pqc --fail-on BLOCKED_MIDDLEBOX -f staging-targets.txt -o staging.ndjson
+
+# Or gate in DuckDB against a known baseline snapshot (exit 2 on regression or CRITICAL HNDL)
+pqcmap-cbom --db pqcmap.duckdb gate --base-scan-id prod-baseline --fail-on REGRESSION
+pqcmap-cbom --db pqcmap.duckdb gate --fail-on CRITICAL
+```
+
+Exit codes are deterministic across both tools: **`0`** = pass, **`2`** = policy gate violation, **`1`** = operational or input error.

@@ -1,0 +1,70 @@
+---
+title: Two-Pass Probing & RFC 7685
+description: How PQCMap probes TLS, SSH, QUIC/HTTP3, and STARTTLS in two passes and separates MTU drops, DPI codepoint blocks, and stateful IPS rate-limiting.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+When an engineer turns on hybrid post-quantum key exchange (`X25519MLKEM768` or `SecP384r1MLKEM1024`) and a connection fails, standard clients only print `i/o timeout` or `connection reset by peer`. That single error hides three completely different root causes.
+
+PQCMap's **two-pass probe engine** turns opaque timeouts into actionable root-cause verdicts.
+
+---
+
+## How the Two Passes Work
+
+| Pass | What It Offers | Purpose |
+| :--- | :--- | :--- |
+| **Pass 1 (Classical Baseline)** | Classical TLS (`X25519`, `P-256`, `P-384`), classical SSH KEX, or classical QUIC Initial | Establishes baseline reachability, latency, certificate chain (`chain_diagnostics`), and proves the service works before introducing PQC payloads. |
+| **Pass 2 (`--probe-pqc`)** | Hybrid ML-KEM (`X25519MLKEM768`, `SecP384r1MLKEM1024`, `MLKEM1024`) + `ML-DSA` signature schemes; SSH `mlkem768x25519-sha256`; QUIC multi-datagram hybrid Initials | Tests real PQC negotiation, checks `TLS_AES_256_GCM_SHA384` capability, and triggers middlebox disambiguation on any drop, reset, or downgrade. |
+
+### Why Hybrid TLS Trips Firewalls (`1,544 B > 1,500 B`)
+
+A classical TLS 1.3 `ClientHello` fits comfortably inside a single `~300–520 B` TCP segment. Adding an `ML-KEM-768` (`1,184 B`) or `ML-KEM-1024` (`1,568 B`) key share pushes the `ClientHello` to **`1,539–1,544+ B`**—crossing the `1,500 B` Ethernet MTU boundary and spanning two TCP segments (or two UDP datagrams in QUIC).
+
+---
+
+## RFC 7685 Padded Control Probe & Reverse-Order Verification
+
+When Pass 1 succeeds but Pass 2 drops, times out, or resets, `pqcmap` automatically executes a diagnostic sequence:
+
+1. **Matched-Size Classical Control Probe (RFC 7685):** Sends a pure-classical TLS `ClientHello` padded with the standard RFC 7685 `padding` extension (`0x0015`) to match the exact byte length of the failed hybrid PQC `ClientHello` (capped at `16,384 B`).
+   - If the padded classical packet **succeeds or returns a normal TLS alert**, packet size wasn't the issue → **`pqc_codepoint_intolerance`** (a DPI/IPS device is specifically objecting to PQC key-share group IDs).
+   - If the padded classical packet **also drops or times out**, packet size/fragmentation is suspected—so `pqcmap` verifies against stateful IPS rate-limiting!
+2. **Reverse-Order Verification (`--reverse-order-probe`, `--verify-cooldown` default `1s`):** Waits for the cooldown window, sends the large padded classical control probe **first** on a fresh connection, and follows with a tiny `~200 B` unpadded classical sanity probe:
+   - If the padded-first packet succeeds OR the tiny unpadded packet also gets throttled → **`stateful_ips_rate_limit`** (the firewall was simply throttling rapid consecutive probes; Pass-1 classical readiness is preserved rather than falsely labeling `BLOCKED_MIDDLEBOX`).
+   - If the padded-first packet drops while the tiny unpadded sanity probe succeeds → confirmed **`middlebox_mtu_intolerance`** (`BLOCKED_MIDDLEBOX`).
+
+<Aside type="tip" title="Zero False Middlebox Verdicts on Tarpits">
+If a connection hits `internal/wireguard`'s byte cap (`wire_limit_exceeded`), fails before transmitting any bytes (`nWritten <= 0` → `dial_timeout`), or exhausts `--target-timeout`, PQCMap **never** fabricates a `middlebox_mtu_intolerance` verdict.
+</Aside>
+
+---
+
+## Multi-Protocol Zero-Auth Probing
+
+### Zero-Auth STARTTLS (`smtp://`, `imap://`, `ldap://`, `postgres://`)
+
+Enterprise mail relays, directory servers, and databases don't accept raw TLS on connect. `internal/starttls` performs minimal plaintext protocol upgrades with **zero authentication credentials**:
+
+- **SMTP (`:25`, `:587`):** `EHLO` → `STARTTLS` → `220` check.
+- **IMAP (`:143`):** `a001 STARTTLS` → `a001 OK` check.
+- **LDAP (`:389`):** Strict definite-length BER ExtendedRequest (`1.3.6.1.4.1.1466.20037`) with a `4 KiB` response cap.
+- **PostgreSQL (`:5432`):** 8-byte `SSLRequest` (`0x04D2162F`) → single-byte `'S'` confirmation.
+- **CVE-2011-0411 Protection:** After receiving the upgrade confirmation, `pqcmap` rejects any buffered trailing plaintext bytes (`br.Buffered() != 0`) before initiating TLS, and enforces a cumulative pre-TLS + TLS byte budget via `WrapWithPriorUsage`.
+
+### Pure Go 1.27 QUIC / HTTP3 (`quic://`, `h3://`)
+
+QUIC Initial packets run over UDP and enforce a strict `1,200`-byte minimum packet size (RFC 9000 §14.1), while hybrid `ML-KEM` key shares push Initial frames across **multiple UDP datagrams** and `ML-DSA-87` certificate chains (`~22 KB`) easily trigger RFC 9000 §8.1's `3×` anti-amplification limit if the client doesn't acknowledge packets cleanly.
+
+`internal/quicprobe` implements a pure Go 1.27 QUIC v1 cryptographic framer using `crypto/tls.QUICClient` (zero external QUIC dependencies, zero HTTP/3 frames sent):
+- Pads multi-packet Initial flights to RFC 9000 §14.1 (`>= 1,200 B`).
+- Sends encrypted Initial and Handshake ACKs so servers lift RFC 9000 §8.1 3× anti-amplification limits for large `ML-DSA-87` chains.
+- Validates at most one RFC 9001 §5.8 `Retry` packet (including constant-time Retry Integrity Tag verification).
+- Distinguishes **`quic_udp_fragmentation_drop`** (multi-datagram Initial drop) from **`quic_anti_amplification_stall`** (server stalls mid-chain delivery).
+
+### Zero-Auth SSH (`ssh://`)
+
+`internal/sshprobe` exchanges banners (`SSH-2.0-pqcmap-<version>`) and `SSH_MSG_KEXINIT` to capture every advertised KEX, host-key, cipher, and MAC algorithm, then runs Pass 1 (classical KEX) and Pass 2 (`mlkem768x25519-sha256`), immediately aborting via sentinel `errHostKeyCaptured` inside `HostKeyCallback` so **zero user authentication requests are ever transmitted**.
+
+For complete byte limits and wire schema fields, see [Architecture & Threat Model](/PQCMap/operations/architecture-threat-model/).

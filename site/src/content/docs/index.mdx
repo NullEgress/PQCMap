@@ -1,0 +1,198 @@
+---
+title: PQCMap — Ground-Truth Post-Quantum Cryptographic Discovery
+description: Ground-truth post-quantum visibility across TLS, SSH, QUIC/HTTP3, STARTTLS, CycloneDX CBOMs, and source code.
+template: splash
+editUrl: false
+head:
+  - tag: style
+    content: |
+      main > .content-panel:first-child { display: none; }
+      main > .content-panel:nth-child(2) { border-top: none; padding-top: 0; }
+      main .sl-container { max-width: 78rem; }
+---
+
+import HeroCopyPill from '../../components/HeroCopyPill.astro';
+import PipelineSvg from '../../components/PipelineSvg.astro';
+
+<section class="pqc-band pqc-hero" aria-label="PQCMap overview">
+  <div>
+    <div class="pqc-hero-eyebrow">
+      <span class="pqc-hero-dot" aria-hidden="true"></span>
+      <span>Apache-2.0 · Go 1.27 + DuckDB · Air-Gap Ready</span>
+    </div>
+    <h1>Ground-truth post-quantum visibility—on the wire, on disk, and in code.</h1>
+    <p class="pqc-hero-sub">
+      Zero-auth probing for TLS, SSH, QUIC/HTTP3, and STARTTLS, paired with automatic RFC 7685
+      MTU/DPI/IPS middlebox disambiguation and offline DuckDB + CycloneDX CBOM correlation.
+    </p>
+    <div class="pqc-hero-ctas">
+      <a class="pqc-btn pqc-btn-primary" href="/PQCMap/start-here/quickstart/">
+        Read the Quickstart →
+      </a>
+      <a
+        class="pqc-btn pqc-btn-secondary"
+        href="https://github.com/NullEgress/PQCMap"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        View on GitHub
+      </a>
+    </div>
+    <HeroCopyPill command="pqcmap scan --probe-pqc targets.txt -o scan.ndjson" />
+  </div>
+
+  <div class="pqc-media-frame">
+    <img
+      src="/PQCMap/assets/pqcmap-demo.gif"
+      alt="PQCMap end-to-end terminal scan, DuckDB CBOM correlation, and interactive dashboard walkthrough"
+      loading="eager"
+      decoding="async"
+    />
+  </div>
+</section>
+
+<section class="pqc-band" aria-label="Empirical telemetry from 7-endpoint lab sweep">
+  <span class="pqc-section-eyebrow">Measured 7-Endpoint Air-Gapped Lab Telemetry</span>
+  <div class="pqc-stat-grid">
+    <div class="pqc-stat-card">
+      <div class="pqc-stat-val is-warn">1,544 B</div>
+      <p class="pqc-stat-label">
+        Hybrid <code>ClientHello</code> wire size—exceeds the 1,500 B Ethernet MTU and exposes
+        silent firewall drops before rollout.
+      </p>
+    </div>
+    <div class="pqc-stat-card">
+      <div class="pqc-stat-val is-wire">8.8×</div>
+      <p class="pqc-stat-label">
+        Larger wire DER chain for <code>ML-DSA-87</code> (<code>15,154 B</code>;
+        <code>22,666 B</code> with verified root) vs. <code>RSA-2048</code> (<code>1,731 B</code>).
+      </p>
+    </div>
+    <div class="pqc-stat-card">
+      <div class="pqc-stat-val is-ready">2 → 3 ms</div>
+      <p class="pqc-stat-label">
+        Median LAN handshake latency moving from classical TLS 1.3 to full
+        <code>CNSA_2_0_READY</code>.
+      </p>
+    </div>
+    <div class="pqc-stat-card">
+      <div class="pqc-stat-val is-ready">0 deps</div>
+      <p class="pqc-stat-label">
+        Single static Go 1.27 binary (<code>7.0 MB</code> linux/amd64; <code>6.4 MB</code> arm64) +
+        offline DuckDB correlation.
+      </p>
+    </div>
+  </div>
+</section>
+
+<section class="pqc-band" aria-label="The four PQC migration problems PQCMap solves">
+  <span class="pqc-section-eyebrow">Why PQCMap</span>
+  <h2 class="pqc-section-heading">The four operational blind spots PQCMap eliminates</h2>
+  <p class="pqc-section-sub">
+    Built from real hybrid PQC lab telemetry—not checklist guesses—so platform and security teams
+    know what breaks before flipping a production switch.
+  </p>
+
+  <div class="pqc-problem-grid">
+    <article class="pqc-problem-card">
+      <span class="pqc-tag is-wire">WIRE REALITY</span>
+      <h3>Config Drift vs. Wire Reality</h3>
+      <p>
+        Load balancers, CDNs, mail relays, and forgotten bastions rarely negotiate what their config
+        files claim. <code>pqcmap</code> measures actual wire negotiation across TLS, SSH,
+        QUIC/HTTP3, and STARTTLS (SMTP, IMAP, LDAP, PostgreSQL).
+      </p>
+    </article>
+
+    <article class="pqc-problem-card">
+      <span class="pqc-tag is-warn">RFC 7685</span>
+      <h3>Silent Middlebox Breakage</h3>
+      <p>
+        When hybrid <code>ClientHello</code> probes drop or reset, <code>pqcmap</code> replays
+        matched-size RFC 7685 padded classical probes and reverse-order checks to separate
+        <code>middlebox_mtu_intolerance</code>, <code>pqc_codepoint_intolerance</code>, and
+        <code>stateful_ips_rate_limit</code>—plus QUIC UDP fragmentation &amp; anti-amplification
+        stalls.
+      </p>
+    </article>
+
+    <article class="pqc-problem-card">
+      <span class="pqc-tag is-ready">DECOUPLED GRADING</span>
+      <h3>Independent KEX, Auth &amp; Chain Verification</h3>
+      <p>
+        Binary "PQC enabled" badges hide servers running hybrid ML-KEM on top of classical RSA/ECDSA
+        certificates. PQCMap grades key exchange, leaf auth, and weakest-link verified chains
+        independently with 10 closed-enum <code>chain_diagnostics</code> failure codes.
+      </p>
+    </article>
+
+    <article class="pqc-problem-card">
+      <span class="pqc-tag is-crit">WIRE + DISK + AST</span>
+      <h3>Unified SPKI Correlation</h3>
+      <p>
+        Correlate live wire scans with <code>cbomkit-theia</code> CycloneDX CBOMs and optional
+        source AST call chains in DuckDB—separating undocumented <code>shadow_wire_crypto</code>
+        from EKU-aware, multi-scan-verified <code>dormant_disk_crypto</code>.
+      </p>
+    </article>
+  </div>
+</section>
+
+<section class="pqc-band" aria-label="Architecture pipeline and standalone dashboard">
+  <span class="pqc-section-eyebrow">Architecture &amp; Telemetry Output</span>
+  <h2 class="pqc-section-heading">Drop-in collector, offline DuckDB engine, air-gap dashboard</h2>
+  <p class="pqc-section-sub">
+    Collect NDJSON safely on jump hosts or restricted enclaves, then correlate, redact, diff, and
+    generate leadership-ready reports completely offline.
+  </p>
+
+  <PipelineSvg />
+
+  <figure class="pqc-media-frame" style="margin: 0;">
+    <img
+      src="/PQCMap/assets/lab-dashboard-preview.png"
+      alt="PQCMap standalone HTML dashboard showing readiness gauges, Mosca HNDL risk queue, wire-to-disk correlation, and AST call chains"
+      loading="lazy"
+      decoding="async"
+    />
+    <figcaption class="pqc-media-caption">
+      Standalone HTML dashboard rendered by <code>pqcmap-cbom report --format html</code>:
+      locked with dual SHA-256 <code>style-src</code> + <code>script-src</code> CSP
+      (<code>0</code> <code>'unsafe-inline'</code>), <code>textContent</code>-only DOM rendering,
+      built-in dark/light toggle, and zero external network calls.
+    </figcaption>
+  </figure>
+</section>
+
+<section class="pqc-band" aria-label="Defensive engineering guarantees">
+  <span class="pqc-section-eyebrow">Defensive Engineering</span>
+  <h2 class="pqc-section-heading">Safe enough for production enclaves and OT segments</h2>
+  <div class="pqc-defense-grid">
+    <article class="pqc-defense-card">
+      <h3>Zero-Auth Multi-Protocol Probing</h3>
+      <p>
+        SSH stops at <code>errHostKeyCaptured</code> before auth; STARTTLS enforces CVE-2011-0411
+        pipelined-byte rejection; QUIC sends zero HTTP/3 frames; <code>internal/wireguard</code>
+        caps bytes, datagrams, and per-target deadlines.
+      </p>
+    </article>
+
+    <article class="pqc-defense-card">
+      <h3>Host-Level Containment &amp; Redaction</h3>
+      <p>
+        Symlink-safe <code>O_DIRECTORY|O_NOFOLLOW</code> directory/file reads, <code>0600</code>
+        atomic writes, dial-time <code>--exclude</code> SSRF guards, and CT-log-safe
+        <code>--redact</code> with byte-for-bit Go↔Python HMAC-SHA256 parity.
+      </p>
+    </article>
+
+    <article class="pqc-defense-card">
+      <h3>Verifiable Supply Chain</h3>
+      <p>
+        40-hex SHA-pinned GitHub Actions, hash-locked multi-OS Python wheel closures
+        (<code>--require-hashes --no-isolation</code>), loopback GPG-signed
+        <code>SHA256SUMS.asc</code>, SLSA Build Provenance, and CycloneDX/SPDX SBOMs.
+      </p>
+    </article>
+  </div>
+</section>

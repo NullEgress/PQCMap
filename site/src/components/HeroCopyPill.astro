@@ -1,0 +1,41 @@
+---
+interface Props {
+  command?: string;
+}
+
+const { command = 'pqcmap scan --probe-pqc targets.txt -o scan.ndjson' } = Astro.props;
+---
+
+<div class="pqc-copy-pill" data-pqc-copy-wrap>
+  <code><span class="pqc-copy-prefix">$</span>{command}</code>
+  <button
+    type="button"
+    class="pqc-copy-btn"
+    data-copy-command={command}
+    aria-label="Copy CLI command to clipboard"
+  >
+    Copy
+  </button>
+</div>
+
+<script>
+  document.querySelectorAll<HTMLButtonElement>('.pqc-copy-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const cmd = btn.dataset.copyCommand || '';
+      try {
+        await navigator.clipboard.writeText(cmd);
+        btn.dataset.copied = 'true';
+        btn.textContent = 'Copied';
+        setTimeout(() => {
+          btn.dataset.copied = 'false';
+          btn.textContent = 'Copy';
+        }, 1800);
+      } catch {
+        btn.textContent = 'Select & Copy';
+        setTimeout(() => {
+          btn.textContent = 'Copy';
+        }, 1800);
+      }
+    });
+  });
+</script>

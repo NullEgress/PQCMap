@@ -1,0 +1,546 @@
+/* ============================================================================
+ * PQCMap — "Tactical Telemetry" Dark-First Design System
+ * Zero external fonts or CDN requests: pure system UI + monospace stacks.
+ * ============================================================================ */
+
+:root {
+  --bg-canvas: #0B0F17;
+  --bg-surface: #111827;
+  --bg-elevated: #1F2937;
+  --border-subtle: #263042;
+  --text-primary: #F3F4F6;
+  --text-muted: #9CA3AF;
+  --accent-wire: #38BDF8;
+  --status-ready: #10B981;
+  --status-warn: #F59E0B;
+  --status-crit: #EF4444;
+
+  --sl-font: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --sl-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+
+/* Dark theme (default Tactical Telemetry tokens mapped to Starlight) */
+:root,
+:root[data-theme='dark'] {
+  --sl-color-bg: var(--bg-canvas);
+  --sl-color-bg-nav: rgba(11, 15, 23, 0.92);
+  --sl-color-bg-sidebar: var(--bg-surface);
+  --sl-color-bg-inline-code: var(--bg-elevated);
+  --sl-color-hairline: var(--border-subtle);
+  --sl-color-hairline-light: var(--border-subtle);
+  --sl-color-hairline-shade: var(--border-subtle);
+
+  --sl-color-white: var(--text-primary);
+  --sl-color-gray-1: #E5E7EB;
+  --sl-color-gray-2: #D1D5DB;
+  --sl-color-gray-3: var(--text-muted);
+  --sl-color-gray-4: #6B7280;
+  --sl-color-gray-5: var(--border-subtle);
+  --sl-color-gray-6: var(--bg-surface);
+  --sl-color-black: var(--bg-canvas);
+
+  --sl-color-accent-low: rgba(56, 189, 248, 0.14);
+  --sl-color-accent: var(--accent-wire);
+  --sl-color-accent-high: #BAE6FD;
+
+  --sl-color-text-accent: var(--accent-wire);
+  --sl-color-text-invert: #0B0F17;
+}
+
+/* Clean high-contrast Light theme if user toggles theme manually */
+:root[data-theme='light'] {
+  --bg-canvas: #F8FAFC;
+  --bg-surface: #FFFFFF;
+  --bg-elevated: #F1F5F9;
+  --border-subtle: #CBD5E1;
+  --text-primary: #0F172A;
+  --text-muted: #475569;
+  --accent-wire: #0284C7;
+  --status-ready: #059669;
+  --status-warn: #D97706;
+  --status-crit: #DC2626;
+
+  --sl-color-bg: var(--bg-canvas);
+  --sl-color-bg-nav: rgba(248, 250, 252, 0.94);
+  --sl-color-bg-sidebar: var(--bg-surface);
+  --sl-color-bg-inline-code: var(--bg-elevated);
+  --sl-color-hairline: var(--border-subtle);
+  --sl-color-hairline-light: var(--border-subtle);
+  --sl-color-accent-low: rgba(2, 132, 199, 0.1);
+  --sl-color-accent: var(--accent-wire);
+  --sl-color-accent-high: #0369A1;
+}
+
+/* Global surface polish */
+header.header {
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.site-title {
+  gap: 0.55rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.site-title img {
+  height: 2rem;
+  width: auto;
+}
+
+/* Expressive code / markdown tables */
+.sl-markdown-content table {
+  border-collapse: collapse;
+  width: 100%;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.sl-markdown-content th {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.sl-markdown-content td,
+.sl-markdown-content th {
+  border-bottom: 1px solid var(--border-subtle);
+  padding: 0.65rem 0.85rem;
+}
+
+.sl-markdown-content code:not(pre code) {
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 0.1rem 0.35rem;
+  font-size: 0.86em;
+}
+
+/* ============================================================================
+ * Splash Landing Page — 5-Band Tactical Telemetry Layout
+ * ============================================================================ */
+
+[data-has-hero] .main-pane,
+.pqc-splash-wrap {
+  width: 100%;
+}
+
+/* Hide Starlight default empty hero block on our custom 5-band landing page */
+.pqc-landing-page .hero {
+  display: none;
+}
+
+.pqc-landing-page .content-panel {
+  border-top: none;
+  padding-top: 0;
+}
+
+.pqc-landing-page .sl-container {
+  max-width: 78rem;
+}
+
+.pqc-band {
+  margin: 0 auto 3.5rem;
+}
+
+.pqc-band:last-child {
+  margin-bottom: 1rem;
+}
+
+.pqc-section-eyebrow {
+  display: inline-block;
+  font-family: var(--sl-font-mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent-wire);
+  margin-bottom: 0.55rem;
+}
+
+.pqc-section-heading {
+  font-size: clamp(1.5rem, 2.6vw, 2rem);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
+  margin: 0 0 0.65rem;
+  line-height: 1.2;
+}
+
+.pqc-section-sub {
+  color: var(--text-muted);
+  font-size: 1rem;
+  line-height: 1.6;
+  max-width: 68ch;
+  margin: 0 0 1.5rem;
+}
+
+/* Band 1 — 2-Column Hero */
+.pqc-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+  gap: 2.5rem;
+  align-items: center;
+  padding-top: 1.25rem;
+}
+
+.pqc-hero > * {
+  min-width: 0;
+}
+
+.pqc-hero-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--sl-font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--accent-wire);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  padding: 0.35rem 0.85rem;
+  margin-bottom: 1.1rem;
+}
+
+.pqc-hero-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--status-ready);
+  box-shadow: 0 0 8px var(--status-ready);
+  flex-shrink: 0;
+}
+
+.pqc-hero h1 {
+  font-size: clamp(1.9rem, 3.6vw, 2.85rem);
+  font-weight: 800;
+  line-height: 1.12;
+  letter-spacing: -0.03em;
+  color: var(--text-primary);
+  margin: 0 0 1rem;
+}
+
+.pqc-hero-sub {
+  font-size: 1.04rem;
+  line-height: 1.65;
+  color: var(--text-muted);
+  margin: 0 0 1.5rem;
+}
+
+.pqc-hero-ctas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-bottom: 1.15rem;
+}
+
+.pqc-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0.7rem 1.25rem;
+  border-radius: 8px;
+  font-size: 0.94rem;
+  font-weight: 600;
+  text-decoration: none !important;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+}
+
+.pqc-btn-primary {
+  background: var(--accent-wire);
+  color: #081018 !important;
+  border: 1px solid var(--accent-wire);
+}
+
+.pqc-btn-primary:hover {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.pqc-btn-secondary {
+  background: var(--bg-surface);
+  color: var(--text-primary) !important;
+  border: 1px solid var(--border-subtle);
+}
+
+.pqc-btn-secondary:hover {
+  background: var(--bg-elevated);
+  border-color: var(--accent-wire);
+}
+
+.pqc-media-frame {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: 0 18px 40px -24px rgba(0, 0, 0, 0.7);
+}
+
+.pqc-media-frame img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.pqc-media-caption {
+  padding: 0.7rem 1rem;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  line-height: 1.5;
+}
+
+/* Copyable CLI Pill */
+.pqc-copy-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 0.55rem 0.65rem 0.55rem 0.9rem;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.pqc-copy-pill code {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--sl-font-mono);
+  font-size: 0.82rem;
+  color: var(--text-primary);
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: thin;
+}
+
+.pqc-copy-prefix {
+  color: var(--status-ready);
+  margin-right: 0.45rem;
+  user-select: none;
+}
+
+.pqc-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-shrink: 0;
+  cursor: pointer;
+  font-family: var(--sl-font-mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 0.35rem 0.65rem;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.pqc-copy-btn:hover,
+.pqc-copy-btn:focus-visible {
+  color: var(--accent-wire);
+  border-color: var(--accent-wire);
+  outline: none;
+}
+
+.pqc-copy-btn[data-copied='true'] {
+  color: var(--status-ready);
+  border-color: var(--status-ready);
+}
+
+/* Band 2 — Empirical Telemetry Strip (4-column stat bar) */
+.pqc-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.pqc-stat-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 1.15rem 1.2rem;
+}
+
+.pqc-stat-val {
+  font-family: var(--sl-font-mono);
+  font-size: clamp(1.4rem, 2.2vw, 1.85rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  margin-bottom: 0.45rem;
+}
+
+.pqc-stat-val.is-warn { color: var(--status-warn); }
+.pqc-stat-val.is-wire { color: var(--accent-wire); }
+.pqc-stat-val.is-ready { color: var(--status-ready); }
+.pqc-stat-val.is-crit { color: var(--status-crit); }
+
+.pqc-stat-label {
+  font-size: 0.87rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+  margin: 0;
+}
+
+/* Band 3 — The 4 Problems Solved (2x2 grid) */
+.pqc-problem-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.1rem;
+}
+
+.pqc-problem-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 1.35rem 1.4rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.pqc-tag {
+  display: inline-block;
+  align-self: flex-start;
+  font-family: var(--sl-font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 0.2rem 0.55rem;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.pqc-tag.is-wire { color: var(--accent-wire); border-color: rgba(56, 189, 248, 0.35); }
+.pqc-tag.is-warn { color: var(--status-warn); border-color: rgba(245, 158, 11, 0.35); }
+.pqc-tag.is-ready { color: var(--status-ready); border-color: rgba(16, 185, 129, 0.35); }
+.pqc-tag.is-crit { color: var(--status-crit); border-color: rgba(239, 68, 68, 0.35); }
+
+.pqc-problem-card h3 {
+  font-size: 1.12rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin: 0.15rem 0 0;
+}
+
+.pqc-problem-card p {
+  font-size: 0.93rem;
+  line-height: 1.6;
+  color: var(--text-muted);
+  margin: 0;
+}
+
+/* Band 4 — Architecture SVG & Dashboard Showcase */
+.pqc-pipeline-wrap {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 1.15rem;
+  margin-bottom: 1.4rem;
+  overflow-x: auto;
+}
+
+.pqc-pipeline-wrap svg {
+  display: block;
+  width: 100%;
+  min-width: 640px;
+  height: auto;
+}
+
+/* Band 5 — Defensive Engineering Strip (3 columns) */
+.pqc-defense-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.1rem;
+}
+
+.pqc-defense-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-top: 2px solid var(--status-ready);
+  border-radius: 8px;
+  padding: 1.25rem 1.3rem;
+}
+
+.pqc-defense-card h3 {
+  font-size: 1.02rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin: 0 0 0.5rem;
+}
+
+.pqc-defense-card p {
+  font-size: 0.9rem;
+  line-height: 1.55;
+  color: var(--text-muted);
+  margin: 0;
+}
+
+/* Status pills inside docs pages */
+.pqc-badge {
+  display: inline-block;
+  font-family: var(--sl-font-mono);
+  font-size: 0.78em;
+  font-weight: 600;
+  padding: 0.12rem 0.45rem;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.pqc-badge-ready { color: var(--status-ready); border-color: rgba(16, 185, 129, 0.4); }
+.pqc-badge-warn { color: var(--status-warn); border-color: rgba(245, 158, 11, 0.4); }
+.pqc-badge-crit { color: var(--status-crit); border-color: rgba(239, 68, 68, 0.4); }
+.pqc-badge-wire { color: var(--accent-wire); border-color: rgba(56, 189, 248, 0.4); }
+
+/* Responsive Breakpoints (verified at 1440px desktop & 375px mobile) */
+@media (max-width: 1024px) {
+  .pqc-hero {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.75rem;
+  }
+
+  .pqc-stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .pqc-defense-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .pqc-band {
+    margin-bottom: 2.4rem;
+  }
+
+  .pqc-stat-grid,
+  .pqc-problem-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pqc-hero-ctas {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pqc-copy-pill {
+    padding: 0.5rem 0.55rem 0.5rem 0.75rem;
+  }
+
+  .pqc-pipeline-wrap {
+    padding: 0.75rem;
+  }
+}

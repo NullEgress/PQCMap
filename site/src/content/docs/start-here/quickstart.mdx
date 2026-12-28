@@ -1,0 +1,122 @@
+---
+title: Quickstart (5 Minutes)
+description: Go from downloading pqcmap to your first post-quantum wire scan, middlebox check, and interactive HTML dashboard in 5 minutes.
+---
+
+import { Steps, Tabs, TabItem, Aside, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+New to post-quantum discovery? This 5-minute quickstart walks you through scanning your first authorized service, interpreting the grades without jargon, and building an offline HTML dashboard.
+
+<Aside type="caution" title="Authorized Targets Only">
+Only scan endpoints you own or have explicit written authorization to test. PQCMap never attempts logins or sends application payloads, but active PQC probes still generate normal TLS/SSH/QUIC handshake connections.
+</Aside>
+
+<Steps>
+
+1. **Install `pqcmap` (zero dependencies)**
+
+   Grab the prebuilt static binary from [GitHub Releases](https://github.com/NullEgress/PQCMap/releases) (or see [Installation & Air-Gap Setup](/PQCMap/start-here/installation/) to verify checksums/signatures or build from source):
+
+   <Tabs>
+     <TabItem label="Linux (amd64)">
+     ```bash
+     tar -xzf pqcmap-0.1.0-linux-amd64.tar.gz
+     sudo install -m 0755 pqcmap /usr/local/bin/pqcmap
+     pqcmap version
+     ```
+     </TabItem>
+     <TabItem label="macOS (Apple Silicon)">
+     ```bash
+     tar -xzf pqcmap-0.1.0-darwin-arm64.tar.gz
+     sudo install -m 0755 pqcmap /usr/local/bin/pqcmap
+     pqcmap version
+     ```
+     </TabItem>
+     <TabItem label="Windows (PowerShell)">
+     ```powershell
+     Expand-Archive pqcmap-0.1.0-windows-amd64.zip -DestinationPath .\pqcmap-bin
+     .\pqcmap-bin\pqcmap.exe version
+     ```
+     </TabItem>
+   </Tabs>
+
+2. **Run your first two-pass PQC scan**
+
+   Point `pqcmap scan --probe-pqc` at any authorized TLS, SSH, QUIC/HTTP3, or STARTTLS endpoint:
+
+   ```bash
+   pqcmap scan --probe-pqc \
+     tls://api.internal.example:443 \
+     ssh://bastion.internal.example:22 \
+     quic://edge.internal.example:443 \
+     smtp://mail.internal.example:587
+   ```
+
+   When run interactively, `pqcmap` prints a clean terminal table automatically:
+
+   ```text
+   ENDPOINT                        READINESS          KEX                        AUTH (CHAIN)                  MIDDLEBOX  LATENCY
+   tls://api.internal.example:443  PARTIAL_KEX_ONLY   X25519MLKEM768 (TLS 1.3)   ECDSA-256 (3 certs, verified) none       18ms -> 22ms
+   ssh://bastion.internal.example  PARTIAL_KEX_ONLY   mlkem768x25519-sha256      ssh-ed25519                   none       24ms -> 11ms
+   quic://edge.internal.example    CNSA_2_0_READY     SecP384r1MLKEM1024 (QUIC)  ML-DSA-87 (3 certs, verified) none        4ms -> 5ms
+   smtp://mail.internal.example    BLOCKED_MIDDLEBOX  X25519 (TLS 1.3)           RSA-2048 (2 certs, verified)  mtu_drop    9ms -> 1002ms
+   ```
+
+   <Aside type="tip" title="How to read that table in 10 seconds">
+   - **`PARTIAL_KEX_ONLY`** — Post-quantum key exchange is already protecting traffic against *Harvest-Now, Decrypt-Later* recording, while certificates or SSH host keys are still classical.
+   - **`CNSA_2_0_READY`** — Full end-to-end CNSA 2.0 (`SecP384r1MLKEM1024` + verified `ML-DSA-87` chain + `TLS_AES_256_GCM_SHA384`).
+   - **`BLOCKED_MIDDLEBOX`** — Classical Pass 1 worked, but a firewall or DPI appliance blocked the larger Pass 2 PQC handshake. Check the `MIDDLEBOX` column to see whether it's an MTU drop, DPI codepoint reset, or IPS rate limit.
+   </Aside>
+
+3. **Save structured NDJSON for a target list**
+
+   Put one endpoint per line in `targets.txt` (blank lines and `#` comments are ignored), keep scans gentle with `--rate` and `--per-host-concurrency`, and write NDJSON to disk:
+
+   ```bash
+   pqcmap scan --probe-pqc \
+     --rate 10 --concurrency 8 --per-host-concurrency 1 \
+     --exclude 198.51.100.0/24 \
+     -f targets.txt \
+     -o scan.ndjson
+   ```
+
+   Want pretty-printed JSON in your terminal instead of the table? Add `--format json`. Need to share the scan outside your team without leaking hostnames, IPs, or Certificate Transparency identifiers? Add `--redact`.
+
+4. **Generate an offline HTML dashboard (optional)**
+
+   Install the offline Python + DuckDB analyzer (`pip install ./analyzer`), ingest your scan, run correlation & HNDL risk scoring, and render a standalone HTML dashboard:
+
+   ```bash
+   pqcmap-cbom --db pqcmap.duckdb ingest-wire scan.ndjson
+   pqcmap-cbom --db pqcmap.duckdb correlate --crqc-horizon-year 2030
+   pqcmap-cbom --db pqcmap.duckdb report --format html --redact -o dashboard.html
+   ```
+
+   Open `dashboard.html` in any browser—even on an air-gapped workstation. It makes **zero external network requests**.
+
+</Steps>
+
+## Where to Go Next
+
+<CardGrid>
+  <LinkCard
+    title="Use-Case Recipes"
+    description="Copy-paste playbooks for middlebox debugging, STARTTLS/QUIC, private PKI bundles, redaction, and CI gates."
+    href="/PQCMap/start-here/use-cases/"
+  />
+  <LinkCard
+    title="Plain-English Tutorial"
+    description="Full jargon-free walkthrough explaining HNDL, decoupled grading, and wire-to-disk CBOM correlation."
+    href="/PQCMap/start-here/tutorial/"
+  />
+  <LinkCard
+    title="CLI Reference"
+    description="Every pqcmap scan flag, URI scheme, exit code, and pqcmap-cbom subcommand."
+    href="/PQCMap/core-engine/cli-reference/"
+  />
+  <LinkCard
+    title="Air-Gapped 7-Endpoint Lab"
+    description="Spin up the local Docker Compose lab to see CNSA 2.0, MTU drops, and DPI resets live."
+    href="/PQCMap/operations/air-gapped-lab/"
+  />
+</CardGrid>

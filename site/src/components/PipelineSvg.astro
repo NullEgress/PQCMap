@@ -1,0 +1,75 @@
+---
+/**
+ * Responsive 3-stage architecture diagram using Tactical Telemetry CSS variables.
+ * Pure inline SVG — zero external assets, crisp at any DPR.
+ */
+---
+
+<div class="pqc-pipeline-wrap" role="region" aria-label="PQCMap three-stage telemetry architecture">
+  <svg
+    viewBox="0 0 980 218"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    role="img"
+    aria-labelledby="pqc-pipe-title pqc-pipe-desc"
+  >
+    <title id="pqc-pipe-title">PQCMap 3-Stage Pipeline</title>
+    <desc id="pqc-pipe-desc">
+      Stage 1: pqcmap Go 1.27 static scanner probes TLS, SSH, QUIC/HTTP3, and STARTTLS. Stage 2:
+      pqcmap-cbom offline DuckDB engine correlates wire NDJSON with CycloneDX CBOMs and AST source
+      scans. Stage 3: Outputs standalone HTML dashboard, CycloneDX 1.7/1.6 CBOM, and CI policy gate.
+    </desc>
+
+    <defs>
+      <marker id="pqc-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--accent-wire)" />
+      </marker>
+    </defs>
+
+    <!-- Stage 1 -->
+    <rect x="8" y="14" width="278" height="190" rx="8" fill="var(--bg-canvas)" stroke="var(--accent-wire)" stroke-width="1.5" />
+    <rect x="8" y="14" width="278" height="32" rx="8" fill="var(--bg-elevated)" />
+    <text x="24" y="34" fill="var(--accent-wire)" font-family="var(--sl-font-mono)" font-size="11.5" font-weight="700" letter-spacing="0.06em">STAGE 1 · WIRE COLLECTOR</text>
+    <text x="24" y="72" fill="var(--text-primary)" font-family="var(--sl-font)" font-size="16" font-weight="700">pqcmap (Go 1.27)</text>
+    <text x="24" y="96" fill="var(--text-muted)" font-family="var(--sl-font)" font-size="12.5">• Zero-auth TLS, SSH, QUIC/H3, STARTTLS</text>
+    <text x="24" y="117" fill="var(--text-muted)" font-family="var(--sl-font)" font-size="12.5">• Two-pass PQC + RFC 7685 reverse check</text>
+    <text x="24" y="138" fill="var(--text-muted)" font-family="var(--sl-font)" font-size="12.5">• Independent KEX / chain_diagnostics</text>
+    <text x="24" y="159" fill="var(--text-muted)" font-family="var(--sl-font)" font-size="12.5">• Wire byte caps + CT-log --redact</text>
+    <rect x="24" y="172" width="150" height="20" rx="4" fill="var(--bg-elevated)" stroke="var(--border-subtle)" />
+    <text x="33" y="186" fill="var(--status-ready)" font-family="var(--sl-font-mono)" font-size="11">pqcmap.scan.v1 NDJSON</text>
+
+    <!-- Arrow 1 -> 2 -->
+    <line x1="288" y1="109" x2="342" y2="109" stroke="var(--accent-wire)" stroke-width="2" marker-end="url(#pqc-arrow)" />
+    <text x="294" y="97" fill="var(--text-muted)" font-family="var(--sl-font-mono)" font-size="10.5">NDJSON</text>
+
+    <!-- Stage 2 -->
+    <rect x="350" y="14" width="286" height="190" rx="8" fill="var(--bg-canvas)" stroke="var(--border-subtle)" stroke-width="1.5" />
+    <rect x="350" y="14" width="286" height="32" rx="8" fill="var(--bg-elevated)" />
+    <text x="366" y="34" fill="var(--status-warn)" font-family="var(--sl-font-mono)" font-size="11.5" font-weight="700" letter-spacing="0.06em">STAGE 2 · OFFLINE CORRELATION</text>
+    <text x="366" y="72" fill="var(--text-primary)" font-family="var(--sl-font)" font-size="16" font-weight="700">pqcmap-cbom (DuckDB)</text>
+    <text x="366" y="96" fill="var(--text-muted)" font-family="var(--sl-font)" font-size="12.5">• Merges wire NDJSON + cbomkit-theia</text>
+    <text x="366" y="117" fill="var(--text-muted)" font-family="var(--sl-font)" font-size="12.5">• Tier-1 SPKI / serial + Tier-2 matching</text>
+    <text x="366" y="138" fill="var(--text-muted)" font-family="var(--sl-font)" font-size="12.5">• EKU + multi-scan dormant crypto filter</text>
+    <text x="366" y="159" fill="var(--text-muted)" font-family="var(--sl-font)" font-size="12.5">• Mosca HNDL scoring + [ast] call chains</text>
+    <rect x="366" y="172" width="128" height="20" rx="4" fill="var(--bg-elevated)" stroke="var(--border-subtle)" />
+    <text x="375" y="186" fill="var(--status-crit)" font-family="var(--sl-font-mono)" font-size="11">shadow vs dormant</text>
+    <rect x="502" y="172" width="118" height="20" rx="4" fill="var(--bg-elevated)" stroke="var(--border-subtle)" />
+    <text x="511" y="186" fill="var(--accent-wire)" font-family="var(--sl-font-mono)" font-size="11">100% air-gapped</text>
+
+    <!-- Arrow 2 -> 3 -->
+    <line x1="638" y1="109" x2="692" y2="109" stroke="var(--accent-wire)" stroke-width="2" marker-end="url(#pqc-arrow)" />
+    <text x="646" y="97" fill="var(--text-muted)" font-family="var(--sl-font-mono)" font-size="10.5">SQL / CDX</text>
+
+    <!-- Stage 3 -->
+    <rect x="700" y="14" width="272" height="190" rx="8" fill="var(--bg-canvas)" stroke="var(--status-ready)" stroke-width="1.5" />
+    <rect x="700" y="14" width="272" height="32" rx="8" fill="var(--bg-elevated)" />
+    <text x="716" y="34" fill="var(--status-ready)" font-family="var(--sl-font-mono)" font-size="11.5" font-weight="700" letter-spacing="0.06em">STAGE 3 · OUTPUTS &amp; GATES</text>
+    <text x="716" y="72" fill="var(--text-primary)" font-family="var(--sl-font)" font-size="16" font-weight="700">Actionable Artifacts</text>
+    <text x="716" y="98" fill="var(--text-muted)" font-family="var(--sl-font)" font-size="12.5">• Standalone HTML Dashboard</text>
+    <text x="726" y="114" fill="var(--text-muted)" font-family="var(--sl-font-mono)" font-size="10.5">dual SHA-256 CSP · 0 external calls</text>
+    <text x="716" y="138" fill="var(--text-muted)" font-family="var(--sl-font)" font-size="12.5">• Unified CycloneDX 1.7 / 1.6 CBOM</text>
+    <text x="726" y="154" fill="var(--text-muted)" font-family="var(--sl-font-mono)" font-size="10.5">schema-validated + --redact parity</text>
+    <text x="716" y="178" fill="var(--text-muted)" font-family="var(--sl-font)" font-size="12.5">• CI Policy Gate</text>
+    <text x="820" y="178" fill="var(--status-ready)" font-family="var(--sl-font-mono)" font-size="11">exit 0 / 2</text>
+  </svg>
+</div>

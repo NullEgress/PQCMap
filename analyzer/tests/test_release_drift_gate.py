@@ -2246,3 +2246,336 @@ class TestOptionAHardeningR6C01ThroughR6C07:
             assert errs == [], f"unexpected errors for accepted time cmd {cmd!r}: {errs!r}"
 
         assert _drift_mod.check_workflows() == []
+
+
+class TestGitHubPagesAndZeroCDNGate:
+    """Tests for check_workflows() and check_site_no_external_cdn()."""
+
+    def test_live_repo_check_workflows_returns_empty(self) -> None:
+        """Verify live repo passes workflow gate checks."""
+        errs = _drift_mod.check_workflows()
+        assert errs == [], f"live repo workflow errors: {errs}"
+
+    def test_live_repo_check_site_no_external_cdn_returns_empty(self) -> None:
+        """Verify live repo passes site CDN gate checks."""
+        errs = _drift_mod.check_site_no_external_cdn()
+        assert errs == [], f"live repo site errors: {errs}"
+
+    def _write_pages_yml(self, tmp_path: pathlib.Path, content: str) -> pathlib.Path:
+        """Helper to write .github/workflows/pages.yml."""
+        wf_dir = tmp_path / ".github" / "workflows"
+        wf_dir.mkdir(parents=True, exist_ok=True)
+        wf_file = wf_dir / "pages.yml"
+        wf_file.write_text(textwrap.dedent(content), encoding="utf-8")
+        return wf_file
+
+    def test_pages_wf_untrusted_workflow_dispatch_inputs(self, tmp_path: pathlib.Path) -> None:
+        """Reject workflow_dispatch with inputs."""
+        self._write_pages_yml(tmp_path, """
+            on:
+              workflow_dispatch:
+                inputs:
+                  tag:
+                    required: true
+            jobs:
+              build:
+                runs-on: ubuntu-latest
+                steps:
+                  - uses: actions/checkout@v4
+                  - run: npm ci
+                  - run: npm run verify:dist
+              deploy:
+                needs: build
+                runs-on: ubuntu-latest
+                environment:
+                  name: github-pages
+                permissions:
+                  pages: write
+                  id-token: write
+                steps:
+                  - uses: actions/deploy-pages@v5
+        """)
+        errs = _drift_mod.check_workflows(repo_root=tmp_path)
+        assert any("untrusted inputs" in e for e in errs), (
+            f"expected untrusted inputs error, got {errs}"
+        )
+
+    def test_pages_wf_floating_npm_install(self, tmp_path: pathlib.Path) -> None:
+        """Reject floating 'npm install' in build job."""
+        self._write_pages_yml(tmp_path, """
+            on:
+              workflow_dispatch: {}
+            jobs:
+              build:
+                runs-on: ubuntu-latest
+                steps:
+                  - uses: actions/checkout@v4
+                  - run: npm install
+                  - run: npm run verify:dist
+              deploy:
+                needs: build
+                runs-on: ubuntu-latest
+                environment:
+                  name: github-pages
+                permissions:
+                  pages: write
+                  id-token: write
+                steps:
+                  - uses: actions/deploy-pages@v5
+        """)
+        errs = _drift_mod.check_workflows(repo_root=tmp_path)
+        assert any("prohibited floating 'npm install'" in e for e in errs), (
+            f"expected npm install error, got {errs}"
+        )
+
+    def test_pages_wf_missing_npm_ci(self, tmp_path: pathlib.Path) -> None:
+        """Reject missing 'npm ci' in build job."""
+        self._write_pages_yml(tmp_path, """
+            on:
+              workflow_dispatch: {}
+            jobs:
+              build:
+                runs-on: ubuntu-latest
+                steps:
+                  - uses: actions/checkout@v4
+                  - run: npm run verify:dist
+              deploy:
+                needs: build
+                runs-on: ubuntu-latest
+                environment:
+                  name: github-pages
+                permissions:
+                  pages: write
+                  id-token: write
+                steps:
+                  - uses: actions/deploy-pages@v5
+        """)
+        errs = _drift_mod.check_workflows(repo_root=tmp_path)
+        assert any("missing deterministic 'npm ci'" in e for e in errs), (
+            f"expected npm ci error, got {errs}"
+        )
+
+    def test_pages_wf_missing_npm_run_verify_dist(self, tmp_path: pathlib.Path) -> None:
+        """Reject missing 'npm run verify:dist' in build job."""
+        self._write_pages_yml(tmp_path, """
+            on:
+              workflow_dispatch: {}
+            jobs:
+              build:
+                runs-on: ubuntu-latest
+                steps:
+                  - uses: actions/checkout@v4
+                  - run: npm ci
+              deploy:
+                needs: build
+                runs-on: ubuntu-latest
+                environment:
+                  name: github-pages
+                permissions:
+                  pages: write
+                  id-token: write
+                steps:
+                  - uses: actions/deploy-pages@v5
+        """)
+        errs = _drift_mod.check_workflows(repo_root=tmp_path)
+        assert any("missing 'npm run verify:dist'" in e for e in errs), (
+            f"expected verify:dist error, got {errs}"
+        )
+
+    def test_pages_wf_leaked_permissions_on_build(self, tmp_path: pathlib.Path) -> None:
+        """Reject pages/id-token write on build job."""
+        self._write_pages_yml(tmp_path, """
+            on:
+              workflow_dispatch: {}
+            jobs:
+              build:
+                runs-on: ubuntu-latest
+                permissions:
+                  pages: write
+                steps:
+                  - uses: actions/checkout@v4
+                  - run: npm ci
+                  - run: npm run verify:dist
+              deploy:
+                needs: build
+                runs-on: ubuntu-latest
+                environment:
+                  name: github-pages
+                permissions:
+                  pages: write
+                  id-token: write
+                steps:
+                  - uses: actions/deploy-pages@v5
+        """)
+        errs = _drift_mod.check_workflows(repo_root=tmp_path)
+        assert any("scoped exclusively to the deploy job" in e for e in errs), (
+            f"expected leaked perms error, got {errs}"
+        )
+
+    def test_pages_wf_wrong_environment_on_deploy(self, tmp_path: pathlib.Path) -> None:
+        """Reject non-github-pages environment on deploy job."""
+        self._write_pages_yml(tmp_path, """
+            on:
+              workflow_dispatch: {}
+            jobs:
+              build:
+                runs-on: ubuntu-latest
+                steps:
+                  - uses: actions/checkout@v4
+                  - run: npm ci
+                  - run: npm run verify:dist
+              deploy:
+                needs: build
+                runs-on: ubuntu-latest
+                environment:
+                  name: production
+                permissions:
+                  pages: write
+                  id-token: write
+                steps:
+                  - uses: actions/deploy-pages@v5
+        """)
+        errs = _drift_mod.check_workflows(repo_root=tmp_path)
+        assert any("must target environment 'github-pages'" in e for e in errs), (
+            f"expected env error, got {errs}"
+        )
+
+    def test_pages_wf_missing_id_token_write_on_deploy(self, tmp_path: pathlib.Path) -> None:
+        """Reject missing id-token: write on deploy job."""
+        self._write_pages_yml(tmp_path, """
+            on:
+              workflow_dispatch: {}
+            jobs:
+              build:
+                runs-on: ubuntu-latest
+                steps:
+                  - uses: actions/checkout@v4
+                  - run: npm ci
+                  - run: npm run verify:dist
+              deploy:
+                needs: build
+                runs-on: ubuntu-latest
+                environment:
+                  name: github-pages
+                permissions:
+                  pages: write
+                steps:
+                  - uses: actions/deploy-pages@v5
+        """)
+        errs = _drift_mod.check_workflows(repo_root=tmp_path)
+        assert any("deploy job must declare" in e for e in errs), (
+            f"expected id-token error, got {errs}"
+        )
+
+    def test_pages_wf_missing_pages_write_on_deploy(self, tmp_path: pathlib.Path) -> None:
+        """Reject missing pages: write on deploy job."""
+        self._write_pages_yml(tmp_path, """
+            on:
+              workflow_dispatch: {}
+            jobs:
+              build:
+                runs-on: ubuntu-latest
+                steps:
+                  - uses: actions/checkout@v4
+                  - run: npm ci
+                  - run: npm run verify:dist
+              deploy:
+                needs: build
+                runs-on: ubuntu-latest
+                environment:
+                  name: github-pages
+                permissions:
+                  id-token: write
+                steps:
+                  - uses: actions/deploy-pages@v5
+        """)
+        errs = _drift_mod.check_workflows(repo_root=tmp_path)
+        assert any("deploy job must declare" in e for e in errs), (
+            f"expected pages write error, got {errs}"
+        )
+
+    def test_pages_wf_unpinned_deploy_action(self, tmp_path: pathlib.Path) -> None:
+        """Reject unpinned actions/deploy-pages action."""
+        self._write_pages_yml(tmp_path, """
+            on:
+              workflow_dispatch: {}
+            jobs:
+              build:
+                runs-on: ubuntu-latest
+                steps:
+                  - uses: actions/checkout@v4
+                  - run: npm ci
+                  - run: npm run verify:dist
+              deploy:
+                needs: build
+                runs-on: ubuntu-latest
+                environment:
+                  name: github-pages
+                permissions:
+                  pages: write
+                  id-token: write
+                steps:
+                  - uses: actions/deploy-pages@v5
+        """)
+        errs = _drift_mod.check_workflows(repo_root=tmp_path)
+        assert any("unpinned action" in e for e in errs), (
+            f"expected unpinned action error, got {errs}"
+        )
+
+    def test_site_missing_package_lock(self, tmp_path: pathlib.Path) -> None:
+        """Reject missing site/package-lock.json when package.json exists."""
+        site_dir = tmp_path / "site"
+        site_dir.mkdir(exist_ok=True)
+        (site_dir / "package.json").write_text("{}", encoding="utf-8")
+        errs = _drift_mod.check_site_no_external_cdn(repo_root=tmp_path)
+        assert any("missing lockfile" in e for e in errs), f"expected lockfile error, got {errs}"
+
+    def test_site_googleapis_font(self, tmp_path: pathlib.Path) -> None:
+        """Reject fonts.googleapis.com in site/src/styles/custom.css."""
+        site_dir = tmp_path / "site"
+        src_dir = site_dir / "src" / "styles"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        (site_dir / "package-lock.json").write_text("{}", encoding="utf-8")
+        (src_dir / "custom.css").write_text(
+            "@import url('https://fonts.googleapis.com/css2?family=Roboto');",
+            encoding="utf-8",
+        )
+        errs = _drift_mod.check_site_no_external_cdn(repo_root=tmp_path)
+        assert any("prohibited external font" in e for e in errs), (
+            f"expected font error, got {errs}"
+        )
+
+    def test_site_external_script(self, tmp_path: pathlib.Path) -> None:
+        """Reject external <script src> in site/dist/index.html."""
+        site_dir = tmp_path / "site"
+        dist_dir = site_dir / "dist"
+        dist_dir.mkdir(parents=True, exist_ok=True)
+        (site_dir / "package-lock.json").write_text("{}", encoding="utf-8")
+        (dist_dir / "index.html").write_text(
+            '<script src="https://cdn.example/app.js"></script>',
+            encoding="utf-8",
+        )
+        errs = _drift_mod.check_site_no_external_cdn(repo_root=tmp_path)
+        assert any("prohibited external" in e for e in errs), (
+            f"expected external script error, got {errs}"
+        )
+
+    def test_site_clean_passes(self, tmp_path: pathlib.Path) -> None:
+        """Verify clean site with system fonts passes with []."""
+        site_dir = tmp_path / "site"
+        src_dir = site_dir / "src" / "styles"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        dist_dir = site_dir / "dist"
+        dist_dir.mkdir(parents=True, exist_ok=True)
+        (site_dir / "package.json").write_text("{}", encoding="utf-8")
+        (site_dir / "package-lock.json").write_text("{}", encoding="utf-8")
+        (src_dir / "custom.css").write_text(
+            "body { font-family: system-ui, sans-serif; }",
+            encoding="utf-8",
+        )
+        (dist_dir / "index.html").write_text(
+            '<script src="/app.js"></script>',
+            encoding="utf-8",
+        )
+        errs = _drift_mod.check_site_no_external_cdn(repo_root=tmp_path)
+        assert errs == [], f"expected clean site to pass, got {errs}"

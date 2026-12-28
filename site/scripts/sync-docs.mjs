@@ -1,0 +1,283 @@
+#!/usr/bin/env node
+/**
+ * Build-time single-source-of-truth sync from canonical ../docs/, ../assets/,
+ * and ../lab/telemetry/ into Astro Starlight content & static public assets.
+ *
+ * Ensures zero duplicated Markdown or binary media in git while guaranteeing
+ * clean CI checkouts always build deterministically via `npm run build`.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SITE_ROOT = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(SITE_ROOT, '..');
+const BASE = '/PQCMap';
+const GH_BLOB = 'https://github.com/NullEgress/PQCMap/blob/main';
+
+const DOC_ROUTE_MAP = new Map([
+  ['tutorial.md', `${BASE}/start-here/tutorial/`],
+  ['docs/tutorial.md', `${BASE}/start-here/tutorial/`],
+  ['cli-reference.md', `${BASE}/core-engine/cli-reference/`],
+  ['docs/cli-reference.md', `${BASE}/core-engine/cli-reference/`],
+  ['migration-playbook.md', `${BASE}/operations/migration-playbook/`],
+  ['docs/migration-playbook.md', `${BASE}/operations/migration-playbook/`],
+  ['architecture.md', `${BASE}/operations/architecture-threat-model/`],
+  ['docs/architecture.md', `${BASE}/operations/architecture-threat-model/`],
+  ['security-threat-model.md', `${BASE}/operations/architecture-threat-model/#security--threat-model`],
+  ['docs/security-threat-model.md', `${BASE}/operations/architecture-threat-model/#security--threat-model`],
+  ['executive-brief.md', `${BASE}/operations/executive-templates/`],
+  ['docs/executive-brief.md', `${BASE}/operations/executive-templates/`],
+  ['vendor-procurement-rubric.md', `${BASE}/operations/executive-templates/#vendor-pqc-readiness-rubric`],
+  ['docs/vendor-procurement-rubric.md', `${BASE}/operations/executive-templates/#vendor-pqc-readiness-rubric`],
+  ['vendor-procurement-rubric.csv', `${BASE}/assets/vendor-procurement-rubric.csv`],
+  ['docs/vendor-procurement-rubric.csv', `${BASE}/assets/vendor-procurement-rubric.csv`],
+  ['../lab/telemetry/lab_report.md', `${BASE}/operations/air-gapped-lab/`],
+  ['lab/telemetry/lab_report.md', `${BASE}/operations/air-gapped-lab/`],
+]);
+
+function ensureDir(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+}
+
+function copyAsset(srcRel, dstRel) {
+  const src = path.join(REPO_ROOT, srcRel);
+  const dst = path.join(SITE_ROOT, dstRel);
+  if (!fs.existsSync(src)) {
+    throw new Error(`Missing required source asset: ${srcRel}`);
+  }
+  ensureDir(path.dirname(dst));
+  fs.copyFileSync(src, dst);
+  fs.chmodSync(dst, 0o644);
+}
+
+function stripLeadingH1(md) {
+  return md.replace(/^\uFEFF?# [^\n]+\n+/, '');
+}
+
+function demoteHeadings(md) {
+  // Demote H1->H2, H2->H3, H3->H4 outside fenced code blocks when combining two docs
+  const lines = md.split('\n');
+  let inFence = false;
+  return lines
+    .map((line) => {
+      if (/^```/.test(line.trimStart())) {
+        inFence = !inFence;
+        return line;
+      }
+      if (!inFence && /^#{1,4} /.test(line)) {
+        return '#' + line;
+      }
+      return line;
+    })
+    .join('\n');
+}
+
+function rewriteLinks(md, sourceDirRel) {
+  // Rewrite Markdown links `[text](target)` cleanly outside fenced code blocks
+  const lines = md.split('\n');
+  let inFence = false;
+  return lines
+    .map((line) => {
+      if (/^```/.test(line.trimStart())) {
+        inFence = !inFence;
+        return line;
+      }
+      if (inFence) return line;
+      return line.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (full, label, rawTarget) => {
+        if (
+          rawTarget.startsWith('http://') ||
+          rawTarget.startsWith('https://') ||
+          rawTarget.startsWith('mailto:') ||
+          rawTarget.startsWith('#') ||
+          rawTarget.startsWith(`${BASE}/`)
+        ) {
+          return full;
+        }
+        const [pathPart, hashPart] = rawTarget.split('#');
+        const hashSuffix = hashPart ? `#${hashPart}` : '';
+        if (DOC_ROUTE_MAP.has(pathPart)) {
+          const mapped = DOC_ROUTE_MAP.get(pathPart);
+          if (hashSuffix && !mapped.includes('#')) {
+            return `[${label}](${mapped}${hashSuffix})`;
+          }
+          return `[${label}](${mapped})`;
+        }
+        // Normalize relative path from sourceDirRel against repo root
+        const resolvedRel = path.posix.normalize(
+          path.posix.join(sourceDirRel, pathPart)
+        );
+        if (DOC_ROUTE_MAP.has(resolvedRel)) {
+          const mapped = DOC_ROUTE_MAP.get(resolvedRel);
+          if (hashSuffix && !mapped.includes('#')) {
+            return `[${label}](${mapped}${hashSuffix})`;
+          }
+          return `[${label}](${mapped})`;
+        }
+        // Link repo files (configs, scripts, telemetry JSON) to GitHub main blob
+        const cleanRel = resolvedRel.replace(/^\.\//, '');
+        if (fs.existsSync(path.join(REPO_ROOT, cleanRel))) {
+          return `[${label}](${GH_BLOB}/${cleanRel}${hashSuffix})`;
+        }
+        return full;
+      });
+    })
+    .join('\n');
+}
+
+function writeSyncedDoc(dstRel, frontmatter, body) {
+  const dst = path.join(SITE_ROOT, dstRel);
+  ensureDir(path.dirname(dst));
+  const fmLines = ['---'];
+  for (const [k, v] of Object.entries(frontmatter)) {
+    if (typeof v === 'string') {
+      fmLines.push(`${k}: ${JSON.stringify(v)}`);
+    } else if (typeof v === 'object' && v !== null) {
+      fmLines.push(`${k}:`);
+      for (const [sk, sv] of Object.entries(v)) {
+        fmLines.push(`  ${sk}: ${JSON.stringify(sv)}`);
+      }
+    } else {
+      fmLines.push(`${k}: ${v}`);
+    }
+  }
+  fmLines.push('---', '');
+  const banner =
+    '<!-- AUTO-GENERATED by site/scripts/sync-docs.mjs from canonical repo docs/. Edit the canonical source file instead. -->\n\n';
+  fs.writeFileSync(dst, fmLines.join('\n') + banner + body.trimEnd() + '\n', 'utf8');
+  fs.chmodSync(dst, 0o644);
+}
+
+function readRepoDoc(relPath) {
+  const full = path.join(REPO_ROOT, relPath);
+  if (!fs.existsSync(full)) {
+    throw new Error(`Missing canonical doc: ${relPath}`);
+  }
+  return fs.readFileSync(full, 'utf8');
+}
+
+// 1. Copy static media & downloadable templates (zero committed duplicates in site/)
+copyAsset('assets/pqcmap-logo.png', 'src/assets/pqcmap-logo.png');
+copyAsset('assets/pqcmap-logo-light.png', 'src/assets/pqcmap-logo-light.png');
+copyAsset('assets/pqcmap-logo.png', 'public/assets/pqcmap-logo.png');
+copyAsset('assets/pqcmap-logo-light.png', 'public/assets/pqcmap-logo-light.png');
+copyAsset('docs/demo/pqcmap-demo.gif', 'public/assets/pqcmap-demo.gif');
+copyAsset('docs/demo/lab-dashboard-preview.png', 'public/assets/lab-dashboard-preview.png');
+copyAsset('docs/vendor-procurement-rubric.csv', 'public/assets/vendor-procurement-rubric.csv');
+
+// 2. Sync canonical single-file docs
+const tutorialBody = rewriteLinks(stripLeadingH1(readRepoDoc('docs/tutorial.md')), 'docs');
+writeSyncedDoc(
+  'src/content/docs/start-here/tutorial.md',
+  {
+    title: 'Plain-English Guide & Tutorial',
+    description:
+      'A jargon-free walkthrough of what post-quantum migration problems PQCMap solves and how to run your first scan step by step.',
+  },
+  tutorialBody
+);
+
+const cliBody = rewriteLinks(stripLeadingH1(readRepoDoc('docs/cli-reference.md')), 'docs');
+writeSyncedDoc(
+  'src/content/docs/core-engine/cli-reference.md',
+  {
+    title: 'CLI Reference (pqcmap & pqcmap-cbom)',
+    description:
+      'Complete reference for every pqcmap scan flag, URI scheme, exit code, and pqcmap-cbom subcommand.',
+  },
+  cliBody
+);
+
+const playbookBody = rewriteLinks(
+  stripLeadingH1(readRepoDoc('docs/migration-playbook.md')),
+  'docs'
+);
+writeSyncedDoc(
+  'src/content/docs/operations/migration-playbook.md',
+  {
+    title: 'Migration Playbook',
+    description:
+      'Operational PQC transition runbook mapped to NSA Priority Actions, reverse-proxy rollout configs, and middlebox troubleshooting.',
+  },
+  playbookBody
+);
+
+// 3. Sync combined Architecture & Threat Model doc (docs/architecture.md + docs/security-threat-model.md)
+const archBody = rewriteLinks(stripLeadingH1(readRepoDoc('docs/architecture.md')), 'docs');
+const threatBody = rewriteLinks(
+  demoteHeadings(stripLeadingH1(readRepoDoc('docs/security-threat-model.md'))),
+  'docs'
+);
+writeSyncedDoc(
+  'src/content/docs/operations/architecture-threat-model.md',
+  {
+    title: 'Architecture & Threat Model',
+    description:
+      'Wire probing internals, pqcmap.scan.v1 schema, DuckDB correlation, CycloneDX export, wire caps, and defensive security controls.',
+  },
+  `${archBody}\n\n---\n\n## Security & Threat Model\n\n${threatBody}`
+);
+
+// 4. Sync Air-Gapped 7-Endpoint Lab (wrapper + live lab/telemetry/lab_report.md)
+const labReportBody = rewriteLinks(
+  demoteHeadings(stripLeadingH1(readRepoDoc('lab/telemetry/lab_report.md'))),
+  'lab/telemetry'
+);
+const labIntro = `PQCMap includes a reproducible, rootless-friendly Docker Compose benchmark lab that exercises **seven live topologies** side-by-side—without touching production networks:
+
+| Lab Endpoint | Topology Simulated | Expected Grade |
+| :--- | :--- | :--- |
+| \`tls://pqc-cnsa2-proxy:8443\` | OpenSSL 3.5.10 + \`SecP384r1MLKEM1024\` + \`ML-DSA-87\` chain | \`CNSA_2_0_READY\` |
+| \`tls://hybrid-partial-proxy:8443\` | \`X25519MLKEM768\` + classical \`RSA-2048\` cert | \`PARTIAL_KEX_ONLY\` |
+| \`tls://legacy-tls-server:8443\` | Classical TLS 1.2 + \`RSA-2048\` | \`NONE\` |
+| \`tls://middlebox-mtu-sim:8443\` | Firewall blackholing \`>1,200 B\` ClientHello packets | \`BLOCKED_MIDDLEBOX\` (\`middlebox_mtu_intolerance\`) |
+| \`tls://middlebox-dpi-sim:8443\` | DPI appliance resetting PQC key-share group IDs | \`BLOCKED_MIDDLEBOX\` (\`pqc_codepoint_intolerance\`) |
+| \`ssh://openssh-pqc:22\` | OpenSSH 10.6p2 with \`mlkem768x25519-sha256\` | \`PARTIAL_KEX_ONLY\` |
+| \`ssh://openssh-legacy:22\` | Classical OpenSSH (\`curve25519-sha256\`) | \`NONE\` |
+
+### Reproduce Locally
+
+\`\`\`bash
+# Run the complete 7-endpoint air-gapped benchmark, cbomkit-theia correlation, and dashboard build
+./scripts/run-pqcmap-lab.sh telemetry
+
+# Tear down lab containers cleanly when finished
+./scripts/run-pqcmap-lab.sh down
+\`\`\`
+
+> **Tip:** Browse the reference Nginx, HAProxy, Caddy, OpenSSH, and test ML-DSA-87 PKI scripts directly in [\`lab/configs/\`](${GH_BLOB}/lab/configs/reverse-proxy/nginx-hybrid-pqc.conf).
+
+---
+
+## Measured Lab Report (\`lab/telemetry/lab_report.md\`)
+
+${labReportBody}`;
+
+writeSyncedDoc(
+  'src/content/docs/operations/air-gapped-lab.md',
+  {
+    title: 'Air-Gapped 7-Endpoint Lab',
+    description:
+      'Reproducible Docker Compose PQC lab topologies, measured latency and MTU telemetry, and live cbomkit-theia correlation output.',
+  },
+  labIntro
+);
+
+// 5. Sync Executive Brief & Vendor Procurement Templates
+const execBody = rewriteLinks(stripLeadingH1(readRepoDoc('docs/executive-brief.md')), 'docs');
+const rubricBody = rewriteLinks(
+  demoteHeadings(stripLeadingH1(readRepoDoc('docs/vendor-procurement-rubric.md'))),
+  'docs'
+);
+writeSyncedDoc(
+  'src/content/docs/operations/executive-templates.md',
+  {
+    title: 'Executive Brief & Vendor Templates',
+    description:
+      'Leadership planning template and customizable 9-criterion vendor PQC readiness questionnaire aligned to CNSA 2.0, EO 14412, and OMB M-26-15.',
+  },
+  `${execBody}\n\n---\n\n## Vendor PQC Readiness Rubric\n\nDownload the spreadsheet-ready questionnaire directly: [**vendor-procurement-rubric.csv**](${BASE}/assets/vendor-procurement-rubric.csv).\n\n${rubricBody}`
+);
+
+console.log('SYNC_DOCS_OK: synced 7 static assets and 6 canonical Markdown pages into Starlight.');
