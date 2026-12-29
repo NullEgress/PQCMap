@@ -120,7 +120,7 @@ def _make_valid_repo(tmp_path: pathlib.Path) -> pathlib.Path:
                   contents: read
                 strategy:
                   matrix:
-                    os: [ubuntu-latest, macos-15-intel, windows-latest]
+                    os: [ubuntu-latest, windows-latest]
                 steps:
                   - name: Run Go tests
                     shell: bash
@@ -223,7 +223,6 @@ def _make_valid_repo(tmp_path: pathlib.Path) -> pathlib.Path:
                   matrix:
                     include:
                       - os: ubuntu-latest
-                      - os: macos-15-intel
                       - os: windows-latest
                 steps:
                   - name: Setup Python
@@ -296,7 +295,7 @@ def _make_valid_repo(tmp_path: pathlib.Path) -> pathlib.Path:
                   contents: read
                 strategy:
                   matrix:
-                    os: [ubuntu-latest, macos-15-intel, windows-latest]
+                    os: [ubuntu-latest, windows-latest]
                 steps:
                   - name: Run Go tests
                     shell: bash
@@ -387,7 +386,6 @@ def _make_valid_repo(tmp_path: pathlib.Path) -> pathlib.Path:
                   matrix:
                     include:
                       - os: ubuntu-latest
-                      - os: macos-15-intel
                       - os: windows-latest
                 steps:
                   - name: Setup Python
@@ -436,7 +434,7 @@ def _make_valid_repo(tmp_path: pathlib.Path) -> pathlib.Path:
                   contents: read
                 strategy:
                   matrix:
-                    os: [ubuntu-latest, macos-15-intel, windows-latest]
+                    os: [ubuntu-latest, windows-latest]
                 steps:
                   - name: Run Go tests
                     shell: bash
@@ -3672,7 +3670,7 @@ class TestPhase2Round1B01B02B03:
             wf_path = repo_m / ".github" / "workflows" / wf_name
             orig = wf_path.read_text(encoding="utf-8")
             mutated = orig.replace(
-                "os: [ubuntu-latest, macos-15-intel, windows-latest]",
+                "os: [ubuntu-latest, windows-latest]",
                 "os: [ubuntu-latest, macos-14, windows-latest]",
                 1,
             )
@@ -3687,7 +3685,7 @@ class TestPhase2Round1B01B02B03:
             wf_path = repo_s / ".github" / "workflows" / wf_name
             orig = wf_path.read_text(encoding="utf-8")
             mutated = orig.replace(
-                "          - os: macos-15-intel\n", "          - os: macos-14\n", 1
+                "          - os: windows-latest\n", "          - os: macos-14\n", 1
             )
             assert mutated != orig
             wf_path.write_text(mutated, encoding="utf-8")
@@ -4244,10 +4242,10 @@ class TestPhase2Round2R2B01ThroughR2B04:
         # ci.yml go-test-matrix strategy.matrix.exclude
         ci_path.write_text(
             ci_orig.replace(
-                "        os: [ubuntu-latest, macos-15-intel, windows-latest]",
-                "        os: [ubuntu-latest, macos-15-intel, windows-latest]\n"
+                "        os: [ubuntu-latest, windows-latest]",
+                "        os: [ubuntu-latest, windows-latest]\n"
                 "        exclude:\n"
-                "          - os: macos-15-intel",
+                "          - os: windows-latest",
                 1,
             ),
             encoding="utf-8",
@@ -4277,7 +4275,7 @@ class TestPhase2Round2R2B01ThroughR2B04:
         rel_path.write_text(
             rel_orig.replace(
                 smoke_inc_marker,
-                "          - os: windows-latest\n        exclude:\n          - os: macos-15-intel",
+                "          - os: windows-latest\n        exclude:\n          - os: windows-latest",
                 1,
             ),
             encoding="utf-8",
