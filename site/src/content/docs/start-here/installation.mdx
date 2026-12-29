@@ -18,9 +18,9 @@ Download the archive for your OS and architecture from [GitHub Releases](https:/
 
 | Platform | Archive |
 | :--- | :--- |
-| Linux `x86_64` / `arm64` | `pqcmap-0.1.0-linux-amd64.tar.gz` / `pqcmap-0.1.0-linux-arm64.tar.gz` |
-| macOS `Intel` / `Apple Silicon` | `pqcmap-0.1.0-darwin-amd64.tar.gz` / `pqcmap-0.1.0-darwin-arm64.tar.gz` |
-| Windows `x86_64` | `pqcmap-0.1.0-windows-amd64.zip` |
+| Linux `x86_64` / `arm64` | `pqcmap-0.1.1-linux-amd64.tar.gz` / `pqcmap-0.1.1-linux-arm64.tar.gz` |
+| macOS `Intel` / `Apple Silicon` | `pqcmap-0.1.1-darwin-amd64.tar.gz` / `pqcmap-0.1.1-darwin-arm64.tar.gz` |
+| Windows `x86_64` | `pqcmap-0.1.1-windows-amd64.zip` |
 
 ### Verify Checksums & Signatures Before Running
 
@@ -36,21 +36,22 @@ Every stable release ships `SHA256SUMS`, a detached GPG signature `SHA256SUMS.as
   gpg --verify SHA256SUMS.asc SHA256SUMS
 
   # 3. Optional: verify GitHub SLSA Build Provenance attestation
-  gh attestation verify pqcmap-0.1.0-linux-amd64.tar.gz --repo NullEgress/PQCMap
+  gh attestation verify pqcmap-0.1.1-linux-amd64.tar.gz --repo NullEgress/PQCMap
 
   # 4. Extract and install
-  tar -xzf pqcmap-0.1.0-linux-amd64.tar.gz
+  tar -xzf pqcmap-0.1.1-linux-amd64.tar.gz
   sudo install -m 0755 pqcmap /usr/local/bin/pqcmap
   pqcmap version
+  pqcmap help
   ```
   </TabItem>
   <TabItem label="Windows (PowerShell)">
   ```powershell
   # Verify SHA-256 checksum against SHA256SUMS
-  Get-FileHash .\pqcmap-0.1.0-windows-amd64.zip -Algorithm SHA256
+  Get-FileHash .\pqcmap-0.1.1-windows-amd64.zip -Algorithm SHA256
 
   # Extract and verify binary
-  Expand-Archive .\pqcmap-0.1.0-windows-amd64.zip -DestinationPath .\pqcmap-bin
+  Expand-Archive .\pqcmap-0.1.1-windows-amd64.zip -DestinationPath .\pqcmap-bin
   .\pqcmap-bin\pqcmap.exe version
   ```
   </TabItem>
@@ -106,7 +107,7 @@ Because `pqcmap` is statically linked (`CGO_ENABLED=0`) and `pqcmap-cbom` uses a
 
    ```bash
    mkdir -p pqcmap-airgap-bundle/wheels
-   cp pqcmap-0.1.0-linux-amd64.tar.gz SHA256SUMS pqcmap-airgap-bundle/
+   cp pqcmap-0.1.1-linux-amd64.tar.gz SHA256SUMS pqcmap-airgap-bundle/
 
    # Download hash-verified wheels for the target platform (e.g. Linux x86_64 cp312)
    pip download --require-hashes --only-binary=:all: \
@@ -121,7 +122,7 @@ Because `pqcmap` is statically linked (`CGO_ENABLED=0`) and `pqcmap-cbom` uses a
    # Verify & install static Go scanner
    cd pqcmap-airgap-bundle
    sha256sum --ignore-missing -c SHA256SUMS
-   tar -xzf pqcmap-0.1.0-linux-amd64.tar.gz
+   tar -xzf pqcmap-0.1.1-linux-amd64.tar.gz
 
    # Install Python analyzer completely offline
    python3.12 -m venv /opt/pqcmap-venv

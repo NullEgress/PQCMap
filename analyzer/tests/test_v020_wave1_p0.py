@@ -2743,3 +2743,85 @@ class TestDashboardUXAndCSPInvariants:
             assert tls_eps[0]["leaf_auth_detail"] == "ECDSA-256"
         finally:
             con.close()
+
+
+# ---------------------------------------------------------------------------
+# Test: Dashboard UX, Help Modal, Keyboard Shortcuts, CSP, and Offline Invariants
+# ---------------------------------------------------------------------------
+
+
+class TestDashboardHelpModalAndCSPInvariants:
+    """Verify help toggle, modal, shortcuts, CSP digests, and zero external assets."""
+
+    def _get_rendered_html(self, tmp_path: Path) -> str:
+        """Render a valid dashboard HTML report via the real DuckDB schema."""
+        con, scan_id, _, _ = TestDashboardUXAndCSPInvariants._build_fixture_db(tmp_path)
+        try:
+            payload = build_report_payload(con, scan_id)
+            return render_html(payload)
+        finally:
+            con.close()
+
+    def _assert_dual_csp_and_offline(self, html: str, label: str) -> None:
+        assert "default-src 'none'" in html, f"Missing default-src 'none' in {label}"
+        style_m = re.search(r"<style>(.*?)</style>", html, re.DOTALL)
+        script_m = re.search(r'<script id="pqcmap-exec">(.*?)</script>', html, re.DOTALL)
+        assert style_m is not None, f"Missing <style> block in {label}"
+        assert script_m is not None, f"Missing <script id='pqcmap-exec'> block in {label}"
+        exp_style = base64.b64encode(
+            hashlib.sha256(style_m.group(1).encode("utf-8")).digest()
+        ).decode("ascii")
+        exp_script = base64.b64encode(
+            hashlib.sha256(script_m.group(1).encode("utf-8")).digest()
+        ).decode("ascii")
+        assert f"style-src 'sha256-{exp_style}'" in html
+        assert f"script-src 'sha256-{exp_script}'" in html
+        assert "innerHTML" not in html
+        assert "insertAdjacentHTML" not in html
+        cdn_patterns = [
+            r"https?://[\w.-]*cdn\.[\w.-]+",
+            r"https?://fonts\.(?:googleapis|gstatic)\.com",
+            r"https?://ajax\.(?:googleapis|cloudflare)\.com",
+        ]
+        for pattern in cdn_patterns:
+            assert re.search(pattern, html) is None, f"External CDN URL in {label}: {pattern}"
+        external_src = re.findall(r'(?:src|href)=["\']https?://[^"\'>]+["\']', html)
+        assert len(external_src) == 0, f"External asset URLs in {label}: {external_src}"
+
+    def test_help_toggle_and_modal_attributes(self, tmp_path: Path) -> None:
+        """Verify #help-toggle, #help-modal ARIA attributes, shortcuts, and glossary jump."""
+        html = self._get_rendered_html(tmp_path)
+        btn = re.search(r'<button\s+id="help-toggle"[^>]*>', html)
+        assert btn is not None, "Missing #help-toggle button"
+        btn_attrs = btn.group(0)
+        assert 'aria-haspopup="dialog"' in btn_attrs
+        assert 'aria-controls="help-modal"' in btn_attrs
+        assert 'aria-expanded="false"' in btn_attrs
+
+        modal = re.search(r'<div\s+id="help-modal"[^>]*>', html)
+        assert modal is not None, "Missing #help-modal div"
+        modal_attrs = modal.group(0)
+        assert 'role="dialog"' in modal_attrs
+        assert 'aria-modal="true"' in modal_attrs
+        assert 'aria-labelledby="help-modal-title"' in modal_attrs
+
+        for shortcut in ("?", "/", "1", "2", "3", "r", "Esc"):
+            assert f"<kbd>{shortcut}</kbd>" in html, f"Missing <kbd>{shortcut}</kbd>"
+
+        jump = re.search(r'<button\s+id="help-jump-glossary"[^>]*>', html)
+        assert jump is not None, "Missing #help-jump-glossary button"
+        assert 'id="glossary-section"' in html
+        assert "glossarySection.open = true" in html
+        assert ".help-backdrop.is-hidden" in html
+        assert ".is-hidden { display: none !important; }" in html
+        self._assert_dual_csp_and_offline(html, "rendered dashboard")
+
+    def test_lab_dashboard_html_contains_help_and_csp(self) -> None:
+        """Verify lab/telemetry/lab_dashboard.html has help modal and valid dual SHA-256 CSP."""
+        lab_path = Path(__file__).parent.parent.parent / "lab" / "telemetry" / "lab_dashboard.html"
+        assert lab_path.exists(), f"Missing lab dashboard file at {lab_path}"
+        lab_html = lab_path.read_text(encoding="utf-8")
+        assert 'id="help-toggle"' in lab_html, "Missing #help-toggle in lab_dashboard.html"
+        assert 'id="help-modal"' in lab_html, "Missing #help-modal in lab_dashboard.html"
+        assert 'id="help-jump-glossary"' in lab_html
+        self._assert_dual_csp_and_offline(lab_html, "lab_dashboard.html")

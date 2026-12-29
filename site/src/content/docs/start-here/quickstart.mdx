@@ -20,25 +20,30 @@ Only scan endpoints you own or have explicit written authorization to test. PQCM
    <Tabs>
      <TabItem label="Linux (amd64)">
      ```bash
-     tar -xzf pqcmap-0.1.0-linux-amd64.tar.gz
+     tar -xzf pqcmap-0.1.1-linux-amd64.tar.gz
      sudo install -m 0755 pqcmap /usr/local/bin/pqcmap
      pqcmap version
+     pqcmap help
      ```
      </TabItem>
      <TabItem label="macOS (Apple Silicon)">
      ```bash
-     tar -xzf pqcmap-0.1.0-darwin-arm64.tar.gz
+     tar -xzf pqcmap-0.1.1-darwin-arm64.tar.gz
      sudo install -m 0755 pqcmap /usr/local/bin/pqcmap
      pqcmap version
+     pqcmap help
      ```
      </TabItem>
      <TabItem label="Windows (PowerShell)">
      ```powershell
-     Expand-Archive pqcmap-0.1.0-windows-amd64.zip -DestinationPath .\pqcmap-bin
+     Expand-Archive pqcmap-0.1.1-windows-amd64.zip -DestinationPath .\pqcmap-bin
      .\pqcmap-bin\pqcmap.exe version
+     .\pqcmap-bin\pqcmap.exe help
      ```
      </TabItem>
    </Tabs>
+
+   Prefer an interactive prompt instead of memorizing flags? Run `pqcmap wizard` in your terminal to build and preview your scan command step by step (or browse topics via `pqcmap help schemes`, `pqcmap help grades`, and `pqcmap help examples`).
 
 2. **Run your first two-pass PQC scan**
 
@@ -92,7 +97,7 @@ Only scan endpoints you own or have explicit written authorization to test. PQCM
    pqcmap-cbom --db pqcmap.duckdb report --format html --redact -o dashboard.html
    ```
 
-   Open `dashboard.html` in any browser—even on an air-gapped workstation. It makes **zero external network requests**.
+   Open `dashboard.html` in any browser—even on an air-gapped workstation. It makes **zero external network requests** and includes a built-in **`? Help`** modal (press `?` for keyboard shortcuts, `/` to search, `1`–`3` to switch tabs, `r` to toggle raw machine enums, and `Esc` to close or clear filters).
 
 </Steps>
 

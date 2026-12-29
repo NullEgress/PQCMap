@@ -1,6 +1,6 @@
 # PQCMap CLI Reference
 
-All flags, subcommands, defaults, and exit codes below match the shipped binaries (`pqcmap` v0.1.0 and `pqcmap-cbom` v0.1.0).
+All flags, subcommands, defaults, and exit codes below match the shipped binaries (`pqcmap` v0.1.1 and `pqcmap-cbom` v0.1.1).
 
 ## Exit Codes
 
@@ -16,8 +16,13 @@ All flags, subcommands, defaults, and exit codes below match the shipped binarie
 
 ```text
 pqcmap scan [flags] [targets...]
+pqcmap wizard
+pqcmap help [scan|schemes|grades|examples|wizard|version]
 pqcmap version
 ```
+
+- `pqcmap help [topic]` (or `--help` / `-h`): Prints the categorized top-level menu or a focused reference (`scan`, `schemes`, `grades`, `examples`, `wizard`, `version`) to `stdout` and exits `0`. `pqcmap scan --help` prints the 5-section scan flag reference to `stdout` and exits `0`.
+- `pqcmap wizard` (alias: `pqcmap interactive`): Interactive TTY-only guided scan builder that prompts for targets, PQC/middlebox probe mode, rate profile, optional `--ca-bundle`, optional CT-log-safe `--redact` / `--redact-key-file`, and output format, previews the exact shell-quoted `pqcmap scan ...` command, and optionally runs it directly (fails closed with exit `1` on non-interactive stdin).
 
 ### Target Formats
 
@@ -70,10 +75,11 @@ pqcmap version
 
 ## `pqcmap-cbom` (Python / DuckDB Analyzer)
 
-Global option: `--db <path>` (default: `pqcmap.duckdb`; use `:memory:` in ephemeral CI jobs).
+Global options: `--db <path>` (default: `pqcmap.duckdb`; use `:memory:` in ephemeral CI jobs), `-V` / `--version` (print `pqcmap-cbom <version>` and exit `0`), `-h` / `--help`.
 
 | Subcommand | Required Args & Options | Purpose |
 | :--- | :--- | :--- |
+| `help` | `[command]` | Print top-level workflow help or detailed help and examples for a specific subcommand (`stdout`, exit `0`) |
 | `ingest-wire` | `<input\|-> [--replace]` | Validate and store `pqcmap.scan.v1` NDJSON snapshot |
 | `ingest-cbom` | `<input> [--import-id ID] [--replace]` | Ingest CycloneDX 1.6/1.7 CBOM (e.g., `cbomkit-theia`) |
 | `load-inventory` | `<input>` | Validate and replace YAML service inventory metadata (clears stale correlations/risks) |
@@ -81,7 +87,7 @@ Global option: `--db <path>` (default: `pqcmap.duckdb`; use `:memory:` in epheme
 | `ast-scan` | `<repo> [--service NAME]` | Scan Python (`ast`) + Go/JS/TS/Java/C (`py-tree-sitter`) for weak crypto & call chains |
 | `diff` | `--base ID --new ID [--redact] [--redact-key KEY] [--redact-key-file FILE] [-o PATH]` | Compare two scan snapshots for upgrades, regressions, cert rotations, and middlebox changes |
 | `export` | `[--scan-id ID] [--spec-version 1.7\|1.6] [--redact] [--redact-key KEY] [--redact-key-file FILE] [-o PATH]` | Emit schema-validated unified CycloneDX CBOM |
-| `report` | `[--scan-id ID] [--base-scan-id ID] [--format md\|html\|json] [--redact] [--redact-key KEY] [--redact-key-file FILE] [-o PATH]` | Render Markdown, standalone dual-SHA-256-CSP HTML dashboard, or JSON payload |
+| `report` | `[--scan-id ID] [--base-scan-id ID] [--format md\|html\|json] [--redact] [--redact-key KEY] [--redact-key-file FILE] [-o PATH]` | Render Markdown, standalone dual-SHA-256-CSP HTML dashboard (includes offline `? Help` modal and keyboard shortcuts `?`, `/`, `1`–`3`, `r`, `Esc`), or JSON payload |
 | `gate` | `[--scan-id ID] [--base-scan-id ID] --fail-on CRITICAL\|HIGH\|NON_CNSA2\|REGRESSION\|MIDDLEBOX\|SHADOW_CRYPTO` | Exit `2` when policy threshold is violated |
 
 **Redaction key rules (`diff`, `export`, `report`):** `--redact-key` and `--redact-key-file` require `--redact` and are mutually exclusive. When neither flag is passed with `--redact`, `pqcmap-cbom` reads `PQCMAP_REDACT_KEY` (or generates a fresh random 32-byte hex key if unset). Passing the same key to `pqcmap scan --redact` and `pqcmap-cbom` produces byte-for-bit matching HMAC-SHA256 tokens.

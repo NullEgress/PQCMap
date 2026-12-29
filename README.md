@@ -30,7 +30,7 @@ PQCMap pairs a zero-dependency Go network scanner (`pqcmap`) with an optional of
 
 ### Interactive HTML Dashboard Preview
 
-`pqcmap-cbom report --format html` generates a single self-contained, SHA-256-CSP-hardened HTML dashboard (zero external network calls, built-in dark/light theme toggle, interactive filters, SVG breakdowns, wire-to-disk drift, and AST call chains):
+`pqcmap-cbom report --format html` generates a single self-contained, SHA-256-CSP-hardened HTML dashboard (zero external network calls, built-in `? Help` modal with keyboard shortcuts, dark/light theme toggle, interactive filters, SVG breakdowns, wire-to-disk drift, and AST call chains):
 
 ![PQCMap standalone HTML dashboard preview](docs/demo/lab-dashboard-preview.png)
 
@@ -62,6 +62,7 @@ pqcmap scan --probe-pqc \
   smtp://mail.internal.example:587
 ```
 
+- **Built-in help menu & guided wizard:** Run `pqcmap help` (or `pqcmap help scan|schemes|grades|examples`) for grouped flags and scheme tables, or launch `pqcmap wizard` in an interactive terminal to build and run a scan step by step.
 - **Broad zero-auth protocol coverage:** Probes TLS (`tls://`), OpenSSH (`ssh://`), pure Go 1.27 QUIC/HTTP3 (`quic://`, `h3://`), and plaintext-to-TLS STARTTLS upgrades (`smtp://`, `imap://`, `ldap://`, `postgres://` / `postgresql://`).
 - **Clean terminal output by default:** Interactive terminals get a readable summary table automatically (`--format auto`); pass `--format json` for pretty-printed JSON, or pipe / pass `-o scan.jsonl` for streaming NDJSON.
 - **Zero logins attempted:** `pqcmap` captures SSH KEX/host-key offers and upgrades STARTTLS without sending any usernames, passwords, keys, or auth packets (preventing lockout alerts).
@@ -129,9 +130,10 @@ Download the prebuilt static `pqcmap` release archives (with `SHA256SUMS`, Cyclo
 
 ```bash
 # Example (Linux amd64)
-tar -xzf pqcmap-0.1.0-linux-amd64.tar.gz
+tar -xzf pqcmap-0.1.1-linux-amd64.tar.gz
 sudo install -m 0755 pqcmap /usr/local/bin/pqcmap
 pqcmap version
+pqcmap help
 ```
 
 For the optional offline DuckDB CBOM analyzer & dashboard generator (Python 3.12+):

@@ -352,9 +352,14 @@ func TestP0CLITableDisplaysChainDiagnosticsAndTLSBearingProtocols(t *testing.T) 
 func TestP0CLIDefaultPortsRemain443And22(t *testing.T) {
 	stdout := &bytes.Buffer{}
 	stderr := &bytes.Buffer{}
-	_ = runCLI([]string{"scan", "-h"}, stdout, stderr)
-	if !strings.Contains(stderr.String(), `(default "443,22")`) {
-		t.Fatalf("expected --ports default to remain 443,22 in scan flags, got:\n%s", stderr.String())
+	if code := runCLI([]string{"scan", "-h"}, stdout, stderr); code != 0 {
+		t.Fatalf("expected exit 0 for 'scan -h', got %d (stderr=%q)", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `(default "443,22")`) {
+		t.Fatalf("expected --ports default to remain 443,22 in scan help stdout, got:\n%s", stdout.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("expected empty stderr for 'scan -h', got:\n%s", stderr.String())
 	}
 	ports, err := target.ParsePorts("443,22")
 	if err != nil || len(ports) != 2 || ports[0] != 443 || ports[1] != 22 {

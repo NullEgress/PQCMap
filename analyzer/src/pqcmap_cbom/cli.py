@@ -6,6 +6,7 @@ import argparse
 import json
 import sys
 
+from pqcmap_cbom import __version__
 from pqcmap_cbom.ast_plugin.scanner import scan_repository
 from pqcmap_cbom.correlate import correlate_scan
 from pqcmap_cbom.crypto_norm import BLOCKING_MIDDLEBOX_VERDICTS
@@ -29,35 +30,112 @@ def _write_output(path: str | None, content: str) -> None:
     write_atomic_text(path, content, mode=0o600)
 
 
-def build_parser() -> argparse.ArgumentParser:
+_TOP_LEVEL_EPILOG = """\
+Quick Start Workflow:
+  1. Ingest wire scan:    pqcmap-cbom --db pqcmap.duckdb ingest-wire scan.ndjson
+  2. Ingest disk CBOM:    pqcmap-cbom --db pqcmap.duckdb ingest-cbom theia.cdx.json
+  3. Correlate & score:   pqcmap-cbom --db pqcmap.duckdb correlate
+  4. Build HTML report:   pqcmap-cbom --db pqcmap.duckdb report --format html -o dashboard.html
+  5. Export CycloneDX:    pqcmap-cbom --db pqcmap.duckdb export --spec-version 1.7 -o cbom.cdx.json
+  6. Enforce CI gate:     pqcmap-cbom --db pqcmap.duckdb gate --fail-on CRITICAL
+
+Help & Version:
+  pqcmap-cbom help <command>   Detailed options and examples for any subcommand
+  pqcmap-cbom --version        Print pqcmap-cbom version
+
+Exit Codes:
+  0   Completed cleanly (and passed 'gate' policy check)
+  2   Policy gate violation triggered by 'pqcmap-cbom gate --fail-on ...'
+  1   Usage, validation, or runtime error
+"""
+
+
+def build_parser_with_subparsers() -> tuple[
+    argparse.ArgumentParser, dict[str, argparse.ArgumentParser]
+]:
     parser = argparse.ArgumentParser(
         prog="pqcmap-cbom",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
             "Offline DuckDB CBOM correlation, HNDL risk tiering, "
-            "CycloneDX 1.6/1.7 export, and AST analyzer."
+            "CycloneDX 1.6/1.7 export, interactive HTML reporting, and AST analyzer."
         ),
+        epilog=_TOP_LEVEL_EPILOG,
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
     )
     parser.add_argument(
         "--db",
         default="pqcmap.duckdb",
         help="DuckDB file path (default: pqcmap.duckdb; use ':memory:' in CI)",
     )
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=False)
 
-    p_iw = sub.add_parser("ingest-wire", help="Ingest pqcmap.scan.v1 NDJSON into DuckDB")
+    sub_parsers: dict[str, argparse.ArgumentParser] = {}
+
+    p_help = sub.add_parser(
+        "help",
+        help="Show full help for pqcmap-cbom or a specific subcommand",
+        description="Show full help for pqcmap-cbom or a specific subcommand.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="Example:\n  pqcmap-cbom help report\n  pqcmap-cbom help gate\n",
+    )
+    p_help.add_argument("topic", nargs="?", default=None, help="Subcommand name to inspect")
+    sub_parsers["help"] = p_help
+
+    p_iw = sub.add_parser(
+        "ingest-wire",
+        help="Ingest pqcmap.scan.v1 NDJSON into DuckDB",
+        description="Ingest pqcmap.scan.v1 NDJSON scan output into DuckDB.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  pqcmap-cbom --db pqcmap.duckdb ingest-wire scan.ndjson\n"
+            "  pqcmap scan --probe-pqc example.com"
+            " | pqcmap-cbom --db pqcmap.duckdb ingest-wire -\n"
+        ),
+    )
     p_iw.add_argument("input", help="NDJSON file path or '-' for stdin")
     p_iw.add_argument("--replace", action="store_true", help="Overwrite existing scan_id")
+    sub_parsers["ingest-wire"] = p_iw
 
-    p_ic = sub.add_parser("ingest-cbom", help="Ingest CycloneDX 1.6/1.7 CBOM (e.g. cbomkit-theia)")
+    p_ic = sub.add_parser(
+        "ingest-cbom",
+        help="Ingest CycloneDX 1.6/1.7 CBOM (e.g. cbomkit-theia)",
+        description="Ingest a CycloneDX 1.6/1.7 CBOM (e.g. cbomkit-theia) into DuckDB.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="Example:\n  pqcmap-cbom --db pqcmap.duckdb ingest-cbom theia.cdx.json --replace\n",
+    )
     p_ic.add_argument("input", help="CycloneDX JSON file path")
     p_ic.add_argument("--import-id", default=None, help="Explicit import identifier")
     p_ic.add_argument("--replace", action="store_true", help="Overwrite existing import_id")
+    sub_parsers["ingest-cbom"] = p_ic
 
-    p_inv = sub.add_parser("load-inventory", help="Load optional YAML service inventory metadata")
+    p_inv = sub.add_parser(
+        "load-inventory",
+        help="Load optional YAML service inventory metadata",
+        description="Load optional YAML service inventory metadata for HNDL risk scoring.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="Example:\n  pqcmap-cbom --db pqcmap.duckdb load-inventory inventory.yaml\n",
+    )
     p_inv.add_argument("input", help="YAML inventory file path")
+    sub_parsers["load-inventory"] = p_inv
 
     p_cor = sub.add_parser(
-        "correlate", help="Correlate wire observations with CBOM assets and score HNDL risks"
+        "correlate",
+        help="Correlate wire observations with CBOM assets and score HNDL risks",
+        description="Correlate wire observations with CBOM assets and score HNDL risks.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  pqcmap-cbom --db pqcmap.duckdb correlate\n"
+            "  pqcmap-cbom --db pqcmap.duckdb correlate"
+            " --crqc-horizon-year 2030 --min-dormant-scans 2\n"
+        ),
     )
     p_cor.add_argument("--scan-id", default=None, help="Target scan_id (defaults to latest)")
     p_cor.add_argument(
@@ -72,16 +150,35 @@ def build_parser() -> argparse.ArgumentParser:
         default=2,
         help="Consecutive scans without wire observation before dormant_disk_crypto (default: 2)",
     )
+    sub_parsers["correlate"] = p_cor
 
     p_ast = sub.add_parser(
-        "ast-scan", help="Scan a source repo for hardcoded/weak crypto calls and call chains"
+        "ast-scan",
+        help="Scan a source repo for hardcoded/weak crypto calls and call chains",
+        description="Scan a source repository for hardcoded/weak crypto calls and call chains.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Example:\n"
+            "  pqcmap-cbom --db pqcmap.duckdb ast-scan ./my-service --service edge-api\n"
+        ),
     )
     p_ast.add_argument("repo", help="Repository directory to scan")
     p_ast.add_argument(
         "--service", default=None, help="Optional service_name to link findings in DuckDB/CBOM"
     )
+    sub_parsers["ast-scan"] = p_ast
 
-    p_diff = sub.add_parser("diff", help="Compare two DuckDB scan snapshots for regressions/drift")
+    p_diff = sub.add_parser(
+        "diff",
+        help="Compare two DuckDB scan snapshots for regressions/drift",
+        description="Compare two DuckDB scan snapshots for upgrades, regressions, and drift.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  pqcmap-cbom --db pqcmap.duckdb diff --base week1 --new week2\n"
+            "  pqcmap-cbom --db pqcmap.duckdb diff --base week1 --new week2 --redact -o diff.json\n"
+        ),
+    )
     p_diff.add_argument("--base", required=True, help="Baseline scan_id")
     p_diff.add_argument("--new", required=True, help="New scan_id")
     p_diff.add_argument("--redact", action="store_true", help="Pseudonymize hosts, IPs, and IDs")
@@ -90,8 +187,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--redact-key-file", default=None, help="Optional file containing HMAC key for --redact"
     )
     p_diff.add_argument("--output", "-o", default=None, help="Output JSON path (default: stdout)")
+    sub_parsers["diff"] = p_diff
 
-    p_exp = sub.add_parser("export", help="Export schema-validated unified CycloneDX 1.7/1.6 CBOM")
+    p_exp = sub.add_parser(
+        "export",
+        help="Export schema-validated unified CycloneDX 1.7/1.6 CBOM",
+        description="Export a schema-validated unified CycloneDX 1.7/1.6 CBOM.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Example:\n"
+            "  pqcmap-cbom --db pqcmap.duckdb export --spec-version 1.7 -o unified.cdx.json\n"
+        ),
+    )
     p_exp.add_argument("--scan-id", default=None, help="Target scan_id (defaults to latest)")
     p_exp.add_argument(
         "--spec-version", choices=["1.6", "1.7"], default="1.7", help="CycloneDX version"
@@ -102,8 +209,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--redact-key-file", default=None, help="Optional file containing HMAC key for --redact"
     )
     p_exp.add_argument("--output", "-o", default=None, help="Output JSON path (default: stdout)")
+    sub_parsers["export"] = p_exp
 
-    p_rep = sub.add_parser("report", help="Generate Markdown or interactive HTML executive report")
+    p_rep = sub.add_parser(
+        "report",
+        help="Generate Markdown or interactive HTML executive report",
+        description="Generate a Markdown, JSON, or standalone HTML dashboard report.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  pqcmap-cbom --db pqcmap.duckdb report --format html -o dashboard.html\n"
+            "  pqcmap-cbom --db pqcmap.duckdb report --format md"
+            " --redact --redact-key-file key.txt -o report.md\n"
+        ),
+    )
     p_rep.add_argument("--scan-id", default=None, help="Target scan_id (defaults to latest)")
     p_rep.add_argument("--base-scan-id", default=None, help="Baseline scan_id for drift summary")
     p_rep.add_argument("--format", choices=["md", "html", "json"], default="md", help="Format")
@@ -113,8 +232,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--redact-key-file", default=None, help="Optional file containing HMAC key for --redact"
     )
     p_rep.add_argument("--output", "-o", default=None, help="Output file path (default: stdout)")
+    sub_parsers["report"] = p_rep
 
-    p_gate = sub.add_parser("gate", help="CI policy gate exiting 2 on violation, 0 on pass")
+    p_gate = sub.add_parser(
+        "gate",
+        help="CI policy gate exiting 2 on violation, 0 on pass",
+        description="CI policy gate exiting 2 on violation and 0 on pass.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  pqcmap-cbom --db pqcmap.duckdb gate --fail-on CRITICAL\n"
+            "  pqcmap-cbom --db pqcmap.duckdb gate --base-scan-id week1 --fail-on REGRESSION\n"
+        ),
+    )
     p_gate.add_argument("--scan-id", default=None, help="Target scan_id (defaults to latest)")
     p_gate.add_argument(
         "--base-scan-id", default=None, help="Baseline scan_id required for REGRESSION checks"
@@ -125,16 +255,41 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["CRITICAL", "HIGH", "NON_CNSA2", "REGRESSION", "MIDDLEBOX", "SHADOW_CRYPTO"],
         help="Policy threshold triggering exit code 2",
     )
+    sub_parsers["gate"] = p_gate
+
+    return parser, sub_parsers
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser, _ = build_parser_with_subparsers()
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    parser, sub_parsers = build_parser_with_subparsers()
     try:
-        args = build_parser().parse_args(argv)
+        args = parser.parse_args(argv)
     except SystemExit as exc:
         code = int(exc.code) if isinstance(exc.code, int) else 1
         # Reserve exit code 2 exclusively for CI policy gate violations.
         return 0 if code == 0 else 1
+
+    if not args.command:
+        parser.print_help(sys.stderr)
+        return 1
+
+    if args.command == "help":
+        topic = args.topic
+        if not topic:
+            parser.print_help(sys.stdout)
+            return 0
+        target_parser = sub_parsers.get(topic)
+        if target_parser is None:
+            valid = ", ".join(sorted(sub_parsers))
+            print(f"error: unknown help topic {topic!r} (available: {valid})", file=sys.stderr)
+            return 1
+        target_parser.print_help(sys.stdout)
+        return 0
 
     try:
         redactor: Redactor | None = None

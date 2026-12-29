@@ -4564,3 +4564,126 @@ def test_r8_b_redact_multihop_isolation_classifier_and_tls_kex_parity(tmp_path: 
         "ecdh_secp384r1_mlkem1024",
     ):
         assert _is_quantum_vulnerable_asset(safe_k, "algorithm", "kem", None) is False, safe_k
+
+
+# === 4-Pillar CLI Help, Version, and 0-Arg Gate Tests ===
+
+
+def test_cli_version_flag_and_short_exit_zero(capsys: pytest.CaptureFixture[str]) -> None:
+    """Pillar 1: --version/-V exit 0 and print pqcmap-cbom <version> matching __version__."""
+    # --version
+    exit_code = cli_main(["--version"])
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out.strip() == f"pqcmap-cbom {pqcmap_cbom.__version__}"
+
+    # -V
+    exit_code = cli_main(["-V"])
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out.strip() == f"pqcmap-cbom {pqcmap_cbom.__version__}"
+
+
+def test_cli_help_flags_exit_zero_stdout_empty_stderr(capsys: pytest.CaptureFixture[str]) -> None:
+    """Pillar 2: --help and help exit 0, stdout has content, stderr is empty."""
+    # --help
+    exit_code = cli_main(["--help"])
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "pqcmap-cbom" in captured.out
+    assert "ingest-wire" in captured.out
+    assert "correlate" in captured.out
+    assert "gate" in captured.out
+
+    # help (no topic)
+    exit_code = cli_main(["help"])
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "pqcmap-cbom" in captured.out
+
+
+def test_cli_help_subcommand_valid_exits_zero(capsys: pytest.CaptureFixture[str]) -> None:
+    """Pillar 2: help <subcommand> exits 0 and writes subcommand help to stdout."""
+    subcommands = [
+        "ingest-wire",
+        "ingest-cbom",
+        "load-inventory",
+        "correlate",
+        "ast-scan",
+        "diff",
+        "export",
+        "report",
+        "gate",
+    ]
+    for sub in subcommands:
+        exit_code = cli_main(["help", sub])
+        assert exit_code == 0, f"help {sub} should exit 0"
+        captured = capsys.readouterr()
+        assert captured.err == "", f"help {sub} stderr should be empty"
+        assert captured.out.strip() != "", f"help {sub} stdout should not be empty"
+        assert sub.replace("-", "_") in captured.out or sub in captured.out
+
+
+def test_cli_help_unknown_topic_exits_one(capsys: pytest.CaptureFixture[str]) -> None:
+    """Pillar 4: help <unknown> writes error to stderr and exits 1."""
+    exit_code = cli_main(["help", "nonexistent_topic"])
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "error: unknown help topic" in captured.err
+    assert "nonexistent_topic" in captured.err
+    # Should list valid topics in the error message
+    assert "ingest-wire" in captured.err
+    assert "gate" in captured.err
+
+
+def test_cli_zero_args_exits_one_stderr_help(capsys: pytest.CaptureFixture[str]) -> None:
+    """Pillar 3: 0-arg invocation writes help to stderr and exits 1 (never 2)."""
+    exit_code = cli_main([])
+    assert exit_code == 1, "Zero-arg must exit 1, never 2"
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err != "", "Zero-arg must write to stderr"
+    assert "pqcmap-cbom" in captured.err
+    assert "ingest-wire" in captured.err
+    assert "correlate" in captured.err
+    assert "gate" in captured.err
+
+
+def test_cli_help_epilogs_present(capsys: pytest.CaptureFixture[str]) -> None:
+    """Pillar 2: Top-level help and subcommand help contain workflow epilogs."""
+    # Top-level help should contain the quick start workflow
+    exit_code = cli_main(["--help"])
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert "Quick Start Workflow" in captured.out
+    assert "ingest-wire" in captured.out
+    assert "correlate" in captured.out
+    assert "gate" in captured.out
+
+    # Subcommand help should contain examples
+    exit_code = cli_main(["help", "ingest-wire"])
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert "Examples" in captured.out
+    assert "ingest-wire" in captured.out
+
+
+def test_cli_help_gate_subcommand(capsys: pytest.CaptureFixture[str]) -> None:
+    """Pillar 2: help gate shows gate-specific help."""
+    exit_code = cli_main(["help", "gate"])
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "CI policy gate" in captured.out
+    assert "fail-on" in captured.out
+    assert "CRITICAL" in captured.out
+    assert "HIGH" in captured.out
+    assert "NON_CNSA2" in captured.out
+    assert "REGRESSION" in captured.out
+    assert "MIDDLEBOX" in captured.out
+    assert "SHADOW_CRYPTO" in captured.out
