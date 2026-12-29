@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Air-gapped 10-stage release rehearsal runner (`scripts/nas-pqcmap-rehearsal.sh`, `lab/Dockerfile.rehearsal`, `make rehearsal-nas`):** Builds an `@sha256`-pinned Stage-1 toolchain image (Go 1.27, Node 24, Syft, and hash-locked Python wheels) and runs all 10 release verification stages offline in Stage 2 with `--network none`, `--read-only`, `--cap-drop ALL`, and non-root `65534:65534`. Supports `--local`, `--remote <user@host>`, `PQCMAP_NAS_HOST` / `PQCMAP_REMOTE_HOST`, `PQCMAP_REMOTE_WORK_ROOT`, and `KEEP_IMAGE=1`, failing closed if no host or `--local` is explicitly selected.
+- **Expanded 14-endpoint lab, docs site, security policy & Go fuzz harnesses:** Added the 14-endpoint hardened lab topology (including `quic://`, `h3://`, zero-auth STARTTLS, non-root OpenSSH `:2222`, and MTU/DPI/IPS/QUIC-UDP middleboxes) with live `cbomkit-theia` + mTLS EKU correlation, the Astro Starlight documentation site and `.github/workflows/pages.yml`, `SECURITY.md`, and native Go fuzz harnesses in `internal/quicwire`, `internal/tlswire`, and `internal/redact`.
+- **Shared cross-OS network error classifier (`internal/wireguard/neterr.go`):** Consolidated transport error classification (`ClassifyNetErr`, `IsNetResetErr`, `IsNetRefusedErr`, `HasTimeoutNetErr`) across `tlsprobe`, `quicprobe`, `sshprobe`, and `starttls` covering both Unix errnos and Windows Winsock codes (`10053`, `10054`, `10061`).
+
+### Changed
+- **Cross-OS CI, rehearsal, and release pipeline hardening:** Added `macos-14` runner coverage, explicit job `timeout-minutes` across workflows, a pre-merge `docs-site-smoke` job, `pytest -W error::DeprecationWarning`, 3-OS `go vet` + `go mod tidy -diff` in `make vet`, `shellcheck --norc` across repo shell scripts, deterministic normalized archives (`0:0` owner/group, `0755`/`0644` permissions, `zip -q -r -X`), non-empty CycloneDX/SPDX SBOM JSON validation, and anchored binary `version` smoke checks (`pqcmap ${VERSION} `).
+
+### Fixed
+- **Fail-closed dual-stack `--exclude`, canonical pinning & alias concurrency gating (`selectPinnedIP`):** Enforced `--exclude` checks across every resolved dual-stack and zoned IPv6 address before rejecting zones, pinned deterministically to the lowest canonical valid non-zoned address (IPv4-first on dual-stack hosts), and unified per-target concurrency locking on `ip:<pinnedIP>` plus `host:<host>` so DNS aliases sharing an IP cannot bypass `--per-host-concurrency`.
+- **Windows loopback close-write draining & macOS SSV symlink checks:** Added `closeWriteAndDrainSSH` in SSH test servers and `closeWriteAndDrainTLS` / `writeMockTLSAlertAndDrain` / `serveMockTLSAlert` in TLS test servers (draining multi-record ClientHellos and half-closing before closing sockets so `TestExtractTLSAlertTyped` and peers avoid premature loopback RSTs on Windows), and added verified root-owned Darwin SSV `/tmp` and `/var` symlink checks (`is_verified_darwin_ssv_link`) across `scripts/run-pqcmap-lab.sh`, `scripts/nas-pqcmap-rehearsal.sh`, `lab/configs/mldsa-ca/init-mldsa-ca.sh`, and `docs/demo/demo-env.sh`.
+
 ## [0.1.0] - 2026-12-27
 
 ### Added

@@ -27,6 +27,50 @@ case "$ACTION" in
     ;;
 esac
 
+is_verified_darwin_ssv_link() {
+  local path="$1"
+  local ssv_name expected_rel expected_abs raw_target link_target
+  case "$path" in
+    /tmp) ssv_name="tmp" ;;
+    /var) ssv_name="var" ;;
+    *) return 1 ;;
+  esac
+  if [ "$(uname -s 2>/dev/null || true)" != "Darwin" ]; then
+    return 1
+  fi
+  if [ ! -L "$path" ]; then
+    return 1
+  fi
+  if [ "$(stat -f '%u' "$path" 2>/dev/null || true)" != "0" ]; then
+    return 1
+  fi
+  expected_rel="private/$ssv_name"
+  expected_abs="/private/$ssv_name"
+  if ! raw_target="$(readlink "$path" 2>/dev/null && printf 'x')"; then
+    return 1
+  fi
+  if [[ "$raw_target" != *$'\nx' ]]; then
+    return 1
+  fi
+  link_target="${raw_target%$'\nx'}"
+  if [ "$link_target" != "$expected_rel" ] && [ "$link_target" != "$expected_abs" ]; then
+    return 1
+  fi
+  if [ -L "/private" ] || [ ! -d "/private" ]; then
+    return 1
+  fi
+  if [ "$(stat -f '%u' "/private" 2>/dev/null || true)" != "0" ]; then
+    return 1
+  fi
+  if [ -L "$expected_abs" ] || [ ! -d "$expected_abs" ]; then
+    return 1
+  fi
+  if [ "$(stat -f '%u' "$expected_abs" 2>/dev/null || true)" != "0" ]; then
+    return 1
+  fi
+  return 0
+}
+
 verify_go_version() {
   local ver major minor
   if ! command -v "$GO_BIN" >/dev/null 2>&1 && [ ! -x "$GO_BIN" ]; then
@@ -98,6 +142,14 @@ validate_demo_dir() {
   if [ -n "$xdg_norm" ] && [ -d "$xdg_norm" ]; then
     xdg_phys="$({ cd "$xdg_norm" && pwd -P; } 2>/dev/null || true)"
   fi
+  local tmpdir_norm="${TMPDIR:-}"
+  while [[ "$tmpdir_norm" == */ && "$tmpdir_norm" != "/" ]]; do
+    tmpdir_norm="${tmpdir_norm%/}"
+  done
+  local tmpdir_phys=""
+  if [ -n "$tmpdir_norm" ] && [ -d "$tmpdir_norm" ]; then
+    tmpdir_phys="$({ cd "$tmpdir_norm" && pwd -P; } 2>/dev/null || true)"
+  fi
   local pwd_log="${PWD:-}"
   if [[ "$pwd_log" == *$'\n'* || "$pwd_log" == *$'\r'* ]]; then
     echo "error: current working directory must not contain control characters" >&2
@@ -145,7 +197,7 @@ validate_demo_dir() {
       exit 1
     fi
     cur="$cur/$seg"
-    if [ -L "$cur" ]; then
+    if [ -L "$cur" ] && ! is_verified_darwin_ssv_link "$cur"; then
       echo "error: refusing demo directory with symlink component '$cur'" >&2
       exit 1
     fi
@@ -168,7 +220,7 @@ validate_demo_dir() {
   local cand
   for cand in "$norm" "$check_path" "$target_phys"; do
     case "$cand" in
-      /|.|..|/tmp|/var|/var/tmp|/run|/dev|/proc|/sys|/home|/root|/etc|/usr|/opt|/bin|/sbin|/lib|/lib64)
+      /|.|..|/tmp|/var|/var/tmp|/var/folders|/run|/dev|/proc|/sys|/home|/root|/etc|/usr|/opt|/bin|/sbin|/lib|/lib64|/private|/private/tmp|/private/var|/private/var/tmp|/private/var/folders|/private/etc|/Users|/System|/Library)
         echo "error: refusing unsafe demo directory '$target'" >&2
         exit 1
         ;;
@@ -187,6 +239,14 @@ validate_demo_dir() {
     fi
     if [ -n "$xdg_phys" ] && { [ "$cand" = "$xdg_phys" ] || [[ "$xdg_phys" == "$cand"/* ]]; }; then
       echo "error: refusing XDG_RUNTIME_DIR (or ancestor) as demo directory '$target'" >&2
+      exit 1
+    fi
+    if [ -n "$tmpdir_norm" ] && { [ "$cand" = "$tmpdir_norm" ] || [[ "$tmpdir_norm" == "$cand"/* ]]; }; then
+      echo "error: refusing TMPDIR (or ancestor) as demo directory '$target'" >&2
+      exit 1
+    fi
+    if [ -n "$tmpdir_phys" ] && { [ "$cand" = "$tmpdir_phys" ] || [[ "$tmpdir_phys" == "$cand"/* ]]; }; then
+      echo "error: refusing TMPDIR (or ancestor) as demo directory '$target'" >&2
       exit 1
     fi
     if [ -n "$pwd_log" ] && { [ "$cand" = "$pwd_log" ] || [[ "$pwd_log" == "$cand"/* ]]; }; then
@@ -250,7 +310,7 @@ validate_base_tmp_dir() {
       exit 1
     fi
     cur="$cur/$seg"
-    if [ -L "$cur" ] || [ ! -d "$cur" ]; then
+    if { [ -L "$cur" ] && ! is_verified_darwin_ssv_link "$cur"; } || [ ! -d "$cur" ]; then
       echo "error: unsafe runtime/temp directory ancestor '$cur' (symlink or non-dir)" >&2
       exit 1
     fi
@@ -290,6 +350,9 @@ mkdir_0700_verified() {
       exit 1
     fi
     cur="$cur/$seg"
+    if is_verified_darwin_ssv_link "$cur"; then
+      continue
+    fi
     if [ -L "$cur" ]; then
       echo "error: refusing symlink component '$cur'" >&2
       exit 1
@@ -304,6 +367,10 @@ mkdir_0700_verified() {
       exit 1
     fi
   done
+  if [ -L "$cur" ] || [ ! -d "$cur" ]; then
+    echo "error: component '$cur' failed non-symlink directory verification" >&2
+    exit 1
+  fi
   if [ ! -O "$cur" ]; then
     echo "error: directory '$cur' is not owned by the current user" >&2
     exit 1

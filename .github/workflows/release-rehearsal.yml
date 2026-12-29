@@ -12,13 +12,23 @@ on:
     paths:
       - ".github/workflows/**"
       - "packaging/**"
-      - "scripts/check_release_drift.py"
+      - "scripts/**"
       - "Makefile"
       - "go.mod"
       - "go.sum"
       - "analyzer/pyproject.toml"
       - "analyzer/src/pqcmap_cbom/**"
+      - "analyzer/tests/**"
+      - "lab/**"
+      - "lab/simulators/**"
+      - "lab/configs/**"
+      - "docs/**"
+      - "assets/**"
+      - "site/**"
       - "CHANGELOG.md"
+      - "README.md"
+      - "SECURITY.md"
+      - "LICENSE"
       - "cmd/**"
       - "internal/**"
 
@@ -32,6 +42,7 @@ jobs:
   validation-gate:
     name: Rehearsal Validation Gate
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:
@@ -71,7 +82,7 @@ jobs:
           GOOS=darwin GOARCH=arm64 go vet ./...
           go mod tidy -diff
           .venv-lint/bin/ruff check analyzer scripts/check_release_drift.py
-          shellcheck -s bash scripts/run-pqcmap-lab.sh lab/configs/mldsa-ca/init-mldsa-ca.sh lab/configs/reverse-proxy/pmtu-check.sh docs/demo/demo-env.sh
+          shellcheck --norc -s bash scripts/*.sh lab/configs/mldsa-ca/init-mldsa-ca.sh lab/configs/reverse-proxy/pmtu-check.sh docs/demo/*.sh
           VERSION="$(awk -F'[?= ]+' '/^VERSION/{print $2; exit}' Makefile)"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
@@ -79,12 +90,13 @@ jobs:
     name: Rehearsal Go Tests (${{ matrix.os }})
     needs: [validation-gate]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
+        os: [ubuntu-latest, macos-14, windows-latest]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,15 +116,16 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$RUNNER_OS_NAME" = "Windows" ]; then
-            go test -count=1 ./...
+            go test -count=1 -p 4 -timeout 10m ./...
           else
-            go test -count=1 -race -p 4 ./...
+            go test -count=1 -race -p 4 -timeout 10m ./...
           fi
 
   test-python:
     name: Rehearsal Python Tests (Python ${{ matrix.python-version }})
     needs: [validation-gate]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     strategy:
@@ -152,10 +165,39 @@ jobs:
           .venv/bin/pip check
           .venv/bin/pytest -v -W error::DeprecationWarning analyzer/tests
 
+  docs-site-smoke:
+    name: Rehearsal Docs Site Smoke (Astro Starlight)
+    needs: [validation-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24 LTS
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - name: Build and verify Astro Starlight docs
+        shell: bash
+        env:
+          ASTRO_TELEMETRY_DISABLED: "1"
+        run: |
+          set -euo pipefail
+          cd site && npm ci --no-fund --no-audit && npm run build && npm run verify:dist
+
   build-bundle-sbom-and-sign-dryrun:
     name: Rehearsal Build, SBOM & Ephemeral GPG Sign
-    needs: [validation-gate, test-go, test-python]
+    needs: [validation-gate, test-go, test-python, docs-site-smoke]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -189,15 +231,18 @@ jobs:
           for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
             stage="$(mktemp -d)"
             cp "dist/pqcmap-${target}" "$stage/pqcmap"
-            chmod 0755 "$stage/pqcmap"
             cp LICENSE README.md "$stage/"
-            tar -C "$stage" -czf "release-bundle/pqcmap-${VERSION}-${target}.tar.gz" pqcmap LICENSE README.md
+            chmod 0755 "$stage/pqcmap"
+            chmod 0644 "$stage/LICENSE" "$stage/README.md"
+            tar --owner=0 --group=0 --numeric-owner -C "$stage" -czf "release-bundle/pqcmap-${VERSION}-${target}.tar.gz" pqcmap LICENSE README.md
             rm -rf "$stage"
           done
           stage="$(mktemp -d)"
           cp dist/pqcmap-windows-amd64.exe "$stage/pqcmap.exe"
           cp LICENSE README.md "$stage/"
-          (cd "$stage" && zip -q -r "$GITHUB_WORKSPACE/release-bundle/pqcmap-${VERSION}-windows-amd64.zip" pqcmap.exe LICENSE README.md)
+          chmod 0755 "$stage/pqcmap.exe"
+          chmod 0644 "$stage/LICENSE" "$stage/README.md"
+          (cd "$stage" && zip -q -r -X "$GITHUB_WORKSPACE/release-bundle/pqcmap-${VERSION}-windows-amd64.zip" pqcmap.exe LICENSE README.md)
           rm -rf "$stage"
 
           python3 -m venv .venv-build
@@ -221,6 +266,24 @@ jobs:
           format: spdx-json
           output-file: release-bundle/pqcmap-v${{ needs.validation-gate.outputs.version }}.spdx.json
           upload-artifact: false
+
+      - name: Verify non-empty SBOMs
+        shell: bash
+        env:
+          VERSION: ${{ needs.validation-gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, pathlib
+          version = os.environ["VERSION"]
+          cdx = json.loads(pathlib.Path(f"release-bundle/pqcmap-v{version}.cdx.json").read_text(encoding="utf-8"))
+          spdx = json.loads(pathlib.Path(f"release-bundle/pqcmap-v{version}.spdx.json").read_text(encoding="utf-8"))
+          if cdx.get("bomFormat") != "CycloneDX" or not cdx.get("components"):
+              raise SystemExit("invalid CycloneDX SBOM")
+          if not spdx.get("spdxVersion") or not spdx.get("packages"):
+              raise SystemExit("invalid SPDX SBOM")
+          print(f"SBOM_OK: cdx_components={len(cdx['components'])}, spdx_packages={len(spdx['packages'])}")
+          PY
 
       - name: Generate SHA256SUMS & ephemeral GPG signature verification dry-run
         shell: bash
@@ -274,6 +337,7 @@ jobs:
     name: Rehearsal Native Artifact Smoke (${{ matrix.os }})
     needs: [validation-gate, build-bundle-sbom-and-sign-dryrun]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     permissions:
       contents: read
     strategy:
@@ -283,7 +347,7 @@ jobs:
           - os: ubuntu-latest
             archive_suffix: linux-amd64.tar.gz
             bin_name: pqcmap
-          - os: macos-15
+          - os: macos-14
             archive_suffix: darwin-arm64.tar.gz
             bin_name: pqcmap
           - os: windows-latest
@@ -361,7 +425,7 @@ jobs:
           else
             "$PY_BIN" -m zipfile -e "bundle/$ARCHIVE" extracted
           fi
-          "./extracted/$BIN_NAME" version | grep -q "pqcmap $VERSION"
+          "./extracted/$BIN_NAME" version | grep -Fq "pqcmap ${VERSION} "
           "./extracted/$BIN_NAME" help >/dev/null
 
           "$PY_BIN" -m venv .venv-smoke

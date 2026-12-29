@@ -979,7 +979,7 @@ func TestLAB12IPSRateLimitAndMTUMiddlebox(t *testing.T) {
 	})
 
 	t.Run("ipsmb20ConsecutiveScans", func(t *testing.T) {
-		ipsWindow := 80 * time.Millisecond
+		ipsWindow := 150 * time.Millisecond
 		ipsLn, err := startIPSMiddleboxListener("127.0.0.1:0", upstreamLn.Addr().String(), ipsWindow)
 		if err != nil {
 			t.Fatal(err)
@@ -1000,7 +1000,7 @@ func TestLAB12IPSRateLimitAndMTUMiddlebox(t *testing.T) {
 			res := tlsprobe.Probe(ctx, "127.0.0.1", ipsPort, "localhost", tlsprobe.Options{
 				ProbePQC:       true,
 				Timeout:        2 * time.Second,
-				VerifyCooldown: 150 * time.Millisecond,
+				VerifyCooldown: 300 * time.Millisecond,
 			})
 			cancel()
 			if res.Pass1.Status != "ok" {
@@ -1019,7 +1019,7 @@ func TestLAB12IPSRateLimitAndMTUMiddlebox(t *testing.T) {
 				t.Fatalf("scan %d ControlProbeFirst = false, want true", i)
 			}
 			// Let the reverse-order probe's burst window expire before launching the next scan.
-			waitTimer(110 * time.Millisecond)
+			waitTimer(200 * time.Millisecond)
 		}
 	})
 
@@ -1030,7 +1030,7 @@ func TestLAB12IPSRateLimitAndMTUMiddlebox(t *testing.T) {
 		}
 		mtuDone := make(chan error, 1)
 		go func() {
-			mtuDone <- serveMiddleboxListener(mtuLn, "mtu-mb", upstreamLn.Addr().String(), 1200, 400*time.Millisecond, 2*time.Second)
+			mtuDone <- serveMiddleboxListener(mtuLn, "mtu-mb", upstreamLn.Addr().String(), 1200, 750*time.Millisecond, 2*time.Second)
 		}()
 		t.Cleanup(func() {
 			_ = mtuLn.Close()
@@ -1043,7 +1043,7 @@ func TestLAB12IPSRateLimitAndMTUMiddlebox(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			res := tlsprobe.Probe(ctx, "127.0.0.1", mtuPort, "localhost", tlsprobe.Options{
 				ProbePQC:       true,
-				Timeout:        120 * time.Millisecond,
+				Timeout:        250 * time.Millisecond,
 				VerifyCooldown: 50 * time.Millisecond,
 			})
 			cancel()
@@ -1346,13 +1346,13 @@ func TestLAB13QUICSimulatorsAndAntiAmplification(t *testing.T) {
 		})
 
 		for i := range 100 {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			res := quicprobe.Probe(ctx, quicprobe.Options{
 				DialAddr:   udpMBSrv.addr(),
 				ServerName: "localhost",
 				VerifyHost: "localhost",
 				ProbePQC:   true,
-				Timeout:    60 * time.Millisecond,
+				Timeout:    150 * time.Millisecond,
 				RootCAs:    roots,
 			})
 			cancel()

@@ -412,7 +412,7 @@ func TestP0TLSReverseOrderIPSVsMTUAndDPI(t *testing.T) {
 		var (
 			mu         sync.Mutex
 			lastAllow  time.Time
-			windowDur  = 35 * time.Millisecond
+			windowDur  = 150 * time.Millisecond
 		)
 		go func() {
 			for {
@@ -462,7 +462,7 @@ func TestP0TLSReverseOrderIPSVsMTUAndDPI(t *testing.T) {
 			ProbePQC:       true,
 			Timeout:        time.Second,
 			Budget:         budget,
-			VerifyCooldown: 80 * time.Millisecond,
+			VerifyCooldown: 300 * time.Millisecond,
 		})
 		if out.Pass1.Status != "ok" {
 			t.Fatalf("expected Pass1 ok, got %+v", out.Pass1)

@@ -1,13 +1,13 @@
 VERSION ?= 0.1.0
 GO ?= go
-GOTOOLCHAIN ?= auto
+GOTOOLCHAIN ?= local
 LDFLAGS := -s -w -X "main.version=$(VERSION)"
 DIST_DIR := dist
 PYTHON ?= .venv/bin/python
 PYTEST := .venv/bin/pytest
 RUFF := .venv/bin/ruff
 
-.PHONY: all build build-all test test-go test-py vet lint clean lab-telemetry
+.PHONY: all build build-all test test-go test-py vet lint clean lab-telemetry rehearsal-nas
 
 all: build test
 
@@ -29,18 +29,24 @@ test-go:
 	GOTOOLCHAIN=$(GOTOOLCHAIN) $(GO) test -count=1 -race -p 8 ./...
 
 test-py:
-	$(PYTEST) -v analyzer/tests
+	$(PYTEST) -v -W error::DeprecationWarning analyzer/tests
 
 vet:
-	GOTOOLCHAIN=$(GOTOOLCHAIN) $(GO) vet ./...
+	GOTOOLCHAIN=$(GOTOOLCHAIN) GOOS=linux GOARCH=amd64 $(GO) vet ./...
+	GOTOOLCHAIN=$(GOTOOLCHAIN) GOOS=windows GOARCH=amd64 $(GO) vet ./...
+	GOTOOLCHAIN=$(GOTOOLCHAIN) GOOS=darwin GOARCH=arm64 $(GO) vet ./...
+	GOTOOLCHAIN=$(GOTOOLCHAIN) $(GO) mod tidy -diff
 
 lint: vet
 	$(RUFF) check analyzer scripts/check_release_drift.py
-	shellcheck -s bash scripts/run-pqcmap-lab.sh lab/configs/mldsa-ca/init-mldsa-ca.sh lab/configs/reverse-proxy/pmtu-check.sh docs/demo/demo-env.sh
+	shellcheck --norc -s bash scripts/*.sh lab/configs/mldsa-ca/init-mldsa-ca.sh lab/configs/reverse-proxy/pmtu-check.sh docs/demo/*.sh
 	$(PYTHON) scripts/check_release_drift.py
 
 lab-telemetry:
 	./scripts/run-pqcmap-lab.sh telemetry
+
+rehearsal-nas:
+	./scripts/nas-pqcmap-rehearsal.sh
 
 clean:
 	rm -rf $(DIST_DIR)

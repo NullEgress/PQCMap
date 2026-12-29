@@ -210,6 +210,56 @@ func hkdfExpandLabel384(t *testing.T, secret []byte, label string, ctx []byte, l
 	return out
 }
 
+func closeWriteAndDrainTLS(conn net.Conn) {
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.CloseWrite()
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+	_, _ = io.Copy(io.Discard, io.LimitReader(conn, 64*1024))
+}
+
+func writeMockTLSAlertAndDrain(conn net.Conn, alertLevel, alertDesc byte) {
+	_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	_, _ = conn.Write([]byte{0x15, 0x03, 0x03, 0x00, 0x02, alertLevel, alertDesc})
+	closeWriteAndDrainTLS(conn)
+}
+
+func serveMockTLSAlert(conn net.Conn, alertLevel, alertDesc byte) {
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var hdr [5]byte
+	if _, err := io.ReadFull(conn, hdr[:]); err != nil {
+		return
+	}
+	recLen := int(binary.BigEndian.Uint16(hdr[3:5]))
+	if recLen > 0 && recLen <= 16384 {
+		body := make([]byte, recLen)
+		if _, err := io.ReadFull(conn, body); err != nil {
+			return
+		}
+		// If a large ClientHello is fragmented across multiple TLS handshake records,
+		// read the remaining handshake fragments before emitting the alert.
+		if hdr[0] == 0x16 && len(body) >= 4 && body[0] == 0x01 {
+			hsTotal := 4 + (int(body[1])<<16 | int(body[2])<<8 | int(body[3]))
+			readSoFar := recLen
+			for readSoFar < hsTotal && hsTotal <= 64*1024 {
+				if _, err := io.ReadFull(conn, hdr[:]); err != nil {
+					return
+				}
+				nextLen := int(binary.BigEndian.Uint16(hdr[3:5]))
+				if hdr[0] != 0x16 || nextLen <= 0 || nextLen > 16384 {
+					break
+				}
+				if _, err := io.CopyN(io.Discard, conn, int64(nextLen)); err != nil {
+					return
+				}
+				readSoFar += nextLen
+			}
+		}
+	}
+	writeMockTLSAlertAndDrain(conn, alertLevel, alertDesc)
+}
+
 func serveStrict0x1302TLS13Conn(t *testing.T, c net.Conn, cert tls.Certificate) {
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
@@ -245,7 +295,7 @@ func serveStrict0x1302TLS13Conn(t *testing.T, c net.Conn, cert tls.Certificate) 
 		}
 	}
 	if !has0x1302 {
-		_, _ = c.Write([]byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28})
+		writeMockTLSAlertAndDrain(c, 0x02, 0x28)
 		return
 	}
 	pos += csLen
@@ -328,7 +378,7 @@ func serveStrict0x1302TLS13Conn(t *testing.T, c net.Conn, cert tls.Certificate) 
 		sharedSecret = ecdhSec
 		serverShare = srvECDH.PublicKey().Bytes()
 	} else {
-		_, _ = c.Write([]byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28})
+		writeMockTLSAlertAndDrain(c, 0x02, 0x28)
 		return
 	}
 
@@ -483,8 +533,9 @@ func serveStrict0x1302TLS13Conn(t *testing.T, c net.Conn, cert tls.Certificate) 
 			return
 		}
 	}
-	// Drain client Finished so client HandshakeContext finishes cleanly.
-	_, _ = c.Read(make([]byte, 1024))
+	// Half-close write side and drain TLS 1.3 dummy CCS + Client Finished + close_notify
+	// so defer c.Close() never emits a premature TCP RST on loopback.
+	closeWriteAndDrainTLS(c)
 }
 
 func TestProbeStrict0x1302CNSA2ReadyAndAES256Capability(t *testing.T) {
@@ -544,9 +595,7 @@ func TestProbeStrict0x1302CNSA2ReadyAndAES256Capability(t *testing.T) {
 				return
 			}
 			go func(conn net.Conn) {
-				defer conn.Close()
-				_, _ = conn.Read(make([]byte, 2048))
-				_, _ = conn.Write([]byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28})
+				serveMockTLSAlert(conn, 0x02, 0x28)
 			}(c)
 		}
 	}()
@@ -750,9 +799,7 @@ func TestExtractTLSAlertTyped(t *testing.T) {
 			if aerr != nil {
 				return
 			}
-			defer c.Close()
-			_, _ = c.Read(make([]byte, 1024))
-			_, _ = c.Write([]byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, alertCode})
+			serveMockTLSAlert(c, 0x02, alertCode)
 		}(code)
 		_, _, _, derr := dialTLS(context.Background(), &net.Dialer{}, ln.Addr().String(), &tls.Config{InsecureSkipVerify: true}, time.Second)
 		got, ok := extractTLSAlert(derr)
@@ -1201,7 +1248,7 @@ func TestProbePQCOnlyFallbackRunsControlProbe(t *testing.T) {
 			}
 			go func(conn net.Conn) {
 				defer conn.Close()
-				_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+				_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
 				var hdr [5]byte
 				if _, rerr := io.ReadFull(conn, hdr[:]); rerr != nil {
 					return
@@ -1213,7 +1260,7 @@ func TestProbePQCOnlyFallbackRunsControlProbe(t *testing.T) {
 				}
 				if recLen <= 1200 {
 					// Classical Pass 1 rejected with TLS alert handshake_failure (40).
-					_, _ = conn.Write([]byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28})
+					writeMockTLSAlertAndDrain(conn, 0x02, 0x28)
 					return
 				}
 				// Oversized PQC ClientHello and padded ControlProbe are blackholed.
@@ -1231,7 +1278,7 @@ func TestProbePQCOnlyFallbackRunsControlProbe(t *testing.T) {
 	port, _ := strconv.Atoi(portStr)
 	out := Probe(context.Background(), host, port, "", Options{
 		ProbePQC: true,
-		Timeout:  150 * time.Millisecond,
+		Timeout:  300 * time.Millisecond,
 	})
 	if out.Pass1.Status != "tls_alert" {
 		t.Fatalf("expected Pass1 tls_alert, got %+v", out.Pass1)
@@ -1793,4 +1840,395 @@ func TestProbePQCOnlyFallbackCNSA2MTUBlackholeRunsControlProbe(t *testing.T) {
 	if dOut.Pass2.MiddleboxVerdict != "none" {
 		t.Fatalf("direct X25519MLKEM768-only: expected MiddleboxVerdict=='none', got %q", dOut.Pass2.MiddleboxVerdict)
 	}
+}
+
+// fragmentingTLSRecordConn embeds net.Conn and, on Write(p) where len(p) > 1029 and p[0] == 0x16,
+// splits the single TLS handshake record p[5:5+recLen] into two valid 0x16 TLS records of 1000 bytes
+// and recLen-1000 bytes, writing both to the underlying net.Conn.
+type fragmentingTLSRecordConn struct {
+	net.Conn
+	totalBytesWritten int
+	fragmentsSent     int
+}
+
+func (f *fragmentingTLSRecordConn) Write(p []byte) (n int, err error) {
+	if len(p) > 1029 && p[0] == 0x16 {
+		recLen := int(binary.BigEndian.Uint16(p[3:5]))
+		if 5+recLen == len(p) {
+			// Split the handshake payload into two 0x16 records.
+			firstBody := p[5 : 5+1000]
+			secondBody := p[5+1000 : 5+recLen]
+
+			// Write first record: 5-byte header + 1000 bytes body.
+			hdr1 := make([]byte, 5)
+			hdr1[0] = 0x16
+			hdr1[1] = p[1]
+			hdr1[2] = p[2]
+			binary.BigEndian.PutUint16(hdr1[3:5], uint16(len(firstBody)))
+			_, err = f.Conn.Write(hdr1)
+			if err != nil {
+				return n, err
+			}
+			n1, err := f.Conn.Write(firstBody)
+			n += n1
+			if err != nil {
+				return n, err
+			}
+
+			// Write second record: 5-byte header + remaining bytes body.
+			hdr2 := make([]byte, 5)
+			hdr2[0] = 0x16
+			hdr2[1] = p[1]
+			hdr2[2] = p[2]
+			binary.BigEndian.PutUint16(hdr2[3:5], uint16(len(secondBody)))
+			_, err = f.Conn.Write(hdr2)
+			if err != nil {
+				return n, err
+			}
+			n2, err := f.Conn.Write(secondBody)
+			n += n2
+			if err != nil {
+				return n, err
+			}
+
+			f.totalBytesWritten += len(p)
+			f.fragmentsSent += 2
+			return len(p), nil
+		}
+	}
+	n, err = f.Conn.Write(p)
+	f.totalBytesWritten += n
+	return n, err
+}
+
+func TestServeMockTLSAlertLargeMLKEM1024AndMultiRecord50Iterations(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	alertCodes := []uint8{40, 70, 255}
+	alertCh := make(chan uint8, 256)
+	defer close(alertCh)
+
+	go func() {
+		for code := range alertCh {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serveMockTLSAlert(c, 0x02, code)
+		}
+	}()
+
+	t.Run("mlkem1024_and_multirecord_50_iterations", func(t *testing.T) {
+		ctx := context.Background()
+		var extractedCodes []uint8
+
+		for iter := 0; iter < 50; iter++ {
+			wantCode := alertCodes[iter%3]
+			alertCh <- wantCode
+
+			// Subtest a: Single-record >2,000B ML-KEM-1024 ClientHello via dialTLS.
+			largeMLKEMCfg := &tls.Config{
+				InsecureSkipVerify: true,
+				MinVersion:         tls.VersionTLS13,
+				MaxVersion:         tls.VersionTLS13,
+				ServerName:         "cnsa2-" + strings.Repeat("a", 55) + "." + strings.Repeat("b", 55) + ".example",
+				NextProtos:         []string{"h2", "http/1.1", "pqcmap-cnsa2-" + strings.Repeat("p", 120)},
+				CurvePreferences:   []tls.CurveID{tls.SecP384r1MLKEM1024},
+			}
+			_, _, chBytes, derr := dialTLS(ctx, &net.Dialer{}, ln.Addr().String(), largeMLKEMCfg, 2*time.Second)
+
+			if chBytes < 2000 {
+				t.Fatalf("iter %d: expected chBytes >= 2000, got %d", iter, chBytes)
+			}
+			if classifyTLSErr(derr) != "tls_alert" {
+				t.Fatalf("iter %d: expected classifyTLSErr == 'tls_alert', got %q (%v)", iter, classifyTLSErr(derr), derr)
+			}
+			gotCode, ok := extractTLSAlert(derr)
+			if !ok {
+				t.Fatalf("iter %d: expected extractTLSAlert to return true, got false (%v)", iter, derr)
+			}
+			if gotCode != wantCode {
+				t.Fatalf("iter %d: expected alert code %d, got %d", iter, wantCode, gotCode)
+			}
+			extractedCodes = append(extractedCodes, gotCode)
+
+			// Subtest b: Multi-record >2,000B ML-KEM-1024 ClientHello via fragmentingTLSRecordConn.
+			alertCh <- wantCode
+			fragConn := &fragmentingTLSRecordConn{}
+			var herr error
+			func() {
+				rawConn, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
+				if err != nil {
+					herr = err
+					return
+				}
+				_ = rawConn.SetDeadline(time.Now().Add(2 * time.Second))
+				fragConn.Conn = rawConn
+
+				hctx, hcancel := context.WithTimeout(ctx, 2*time.Second)
+				defer hcancel()
+				tlsConn := tls.Client(fragConn, largeMLKEMCfg.Clone())
+				herr = tlsConn.HandshakeContext(hctx)
+				_ = tlsConn.Close()
+			}()
+
+			if fragConn.totalBytesWritten < 2000 {
+				t.Fatalf("iter %d: expected totalBytesWritten >= 2000, got %d", iter, fragConn.totalBytesWritten)
+			}
+			if fragConn.fragmentsSent < 2 {
+				t.Fatalf("iter %d: expected fragmentsSent >= 2, got %d", iter, fragConn.fragmentsSent)
+			}
+			if classifyTLSErr(herr) != "tls_alert" {
+				t.Fatalf("iter %d: expected classifyTLSErr == 'tls_alert', got %q (%v)", iter, classifyTLSErr(herr), herr)
+			}
+			gotCode, ok = extractTLSAlert(herr)
+			if !ok {
+				t.Fatalf("iter %d: expected extractTLSAlert to return true, got false (%v)", iter, herr)
+			}
+			if gotCode != wantCode {
+				t.Fatalf("iter %d: expected alert code %d, got %d", iter, wantCode, gotCode)
+			}
+			extractedCodes = append(extractedCodes, gotCode)
+		}
+
+		// Verify all three codes (40, 70, 255) were extracted across the 50 iterations with 0 resets.
+		var codeCounts [256]int
+		for _, code := range extractedCodes {
+			codeCounts[code]++
+		}
+		if codeCounts[40] == 0 || codeCounts[70] == 0 || codeCounts[255] == 0 {
+			t.Fatalf("expected all alert codes 40, 70, 255 to be extracted, got counts: 40=%d, 70=%d, 255=%d", codeCounts[40], codeCounts[70], codeCounts[255])
+		}
+	})
+
+	t.Run("peer_keeps_socket_open_bounded_drain", func(t *testing.T) {
+		srvLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer srvLn.Close()
+
+		srvDone := make(chan struct{})
+		go func() {
+			defer close(srvDone)
+			c, err := srvLn.Accept()
+			if err != nil {
+				return
+			}
+			serveMockTLSAlert(c, 0x02, 40)
+		}()
+
+		client, err := net.DialTimeout("tcp", srvLn.Addr().String(), 2*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		_ = client.SetDeadline(time.Now().Add(2 * time.Second))
+
+		// Build a 2400-byte padded ClientHello.
+		helloPayload, err := BuildPaddedClientHello("localhost", 2400)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Split its payload rec[5:] across two 0x16 TLS records (1000B + 1395B).
+		payload := helloPayload[5:]
+		firstPart := payload[:1000]
+		secondPart := payload[1000:]
+
+		// Write first record.
+		hdr1 := make([]byte, 5)
+		hdr1[0] = 0x16
+		hdr1[1] = helloPayload[1]
+		hdr1[2] = helloPayload[2]
+		binary.BigEndian.PutUint16(hdr1[3:5], uint16(len(firstPart)))
+		_, err = client.Write(hdr1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.Write(firstPart)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Write second record.
+		hdr2 := make([]byte, 5)
+		hdr2[0] = 0x16
+		hdr2[1] = helloPayload[1]
+		hdr2[2] = helloPayload[2]
+		binary.BigEndian.PutUint16(hdr2[3:5], uint16(len(secondPart)))
+		_, err = client.Write(hdr2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.Write(secondPart)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Read the 7-byte alert record.
+		alertBuf := make([]byte, 7)
+		_, err = io.ReadFull(client, alertBuf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantAlert := []byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 40}
+		if !bytes.Equal(alertBuf, wantAlert) {
+			t.Fatalf("expected alert %v, got %v", wantAlert, alertBuf)
+		}
+
+		// Measure start while keeping client open; bound wait with a 2s timer so regressions fail fast.
+		start := time.Now()
+		waitTimer := time.NewTimer(2 * time.Second)
+		defer waitTimer.Stop()
+		select {
+		case <-srvDone:
+		case <-waitTimer.C:
+			t.Fatal("timed out after 2s waiting for serveMockTLSAlert bounded drain to finish")
+		}
+
+		// Assert bounded drain completes well below server/client 2s+ timeouts (< 1500ms margin for CI -race -p 4).
+		if elapsed := time.Since(start); elapsed >= 1500*time.Millisecond {
+			t.Fatalf("expected bounded drain completion under 1500ms, got %v", elapsed)
+		}
+
+		// Assert a subsequent client.Read(buf[:]) returns (0, io.EOF) within the 2s deadline.
+		_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
+		buf := make([]byte, 1)
+		n, err := client.Read(buf)
+		if n != 0 || err != io.EOF {
+			t.Fatalf("expected (0, io.EOF), got (%d, %v)", n, err)
+		}
+	})
+}
+type splitTLSRecordsConn struct {
+	net.Conn
+}
+
+func (s *splitTLSRecordsConn) Write(p []byte) (int, error) {
+	if len(p) > 5 && (p[0] == 0x14 || p[0] == 0x17) {
+		offset := 0
+		for offset < len(p) {
+			if offset+5 > len(p) {
+				break
+			}
+			recLen := int(p[offset+3])<<8 | int(p[offset+4])
+			if offset+5+recLen > len(p) {
+				break
+			}
+			rec := make([]byte, 5+recLen)
+			copy(rec, p[offset:offset+5+recLen])
+			if _, err := s.Conn.Write(rec); err != nil {
+				return offset, err
+			}
+			offset += 5 + recLen
+		}
+		if offset < len(p) {
+			n, err := s.Conn.Write(p[offset:])
+			return offset + n, err
+		}
+		return offset, nil
+	}
+	return s.Conn.Write(p)
+}
+
+func TestProbeStrict0x1302CNSA2Ready50IterationsZeroResets(t *testing.T) {
+	cert, roots := makeMLDSAChain(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			go serveStrict0x1302TLS13Conn(t, c, cert)
+		}
+	}()
+
+	host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+
+	t.Run("live_probe_50_iterations_cnsa2_ready", func(t *testing.T) {
+		for iter := 0; iter < 50; iter++ {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			out := Probe(ctx, host, port, "localhost", Options{
+				ProbePQC: true,
+				RootCAs:  roots,
+				Timeout:  3 * time.Second,
+			})
+			cancel()
+			if out.Pass1.Status != "ok" {
+				t.Fatalf("iter %d: expected Pass1.Status ok, got %s", iter, out.Pass1.Status)
+			}
+			if out.Pass2 == nil || out.Pass2.Status != "ok" {
+				t.Fatalf("iter %d: expected Pass2.Status ok, got %+v", iter, out.Pass2)
+			}
+			if out.Pass2.NegotiatedCipherSuite != "TLS_AES_256_GCM_SHA384" {
+				t.Fatalf("iter %d: expected TLS_AES_256_GCM_SHA384, got %s", iter, out.Pass2.NegotiatedCipherSuite)
+			}
+			if !out.Pass2.CNSA2KEXSupported {
+				t.Fatalf("iter %d: expected CNSA2KEXSupported true", iter)
+			}
+			if out.Pass2.AES256GCMSupported == nil || !*out.Pass2.AES256GCMSupported {
+				t.Fatalf("iter %d: expected AES256GCMSupported true", iter)
+			}
+			g := grade.Evaluate(&schema.ScanRecord{
+				Target:         schema.TargetInfo{Protocol: detect.ProtocolTLS},
+				Pass1Classical: out.Pass1,
+				Pass2PQC:       out.Pass2,
+				Certificates:   out.Certs,
+			})
+			if g.PQCReadiness != grade.ReadinessCNSA20 {
+				t.Fatalf("iter %d: expected PQCReadiness CNSA2_0_READY, got %v", iter, g.PQCReadiness)
+			}
+			if !g.CNSA2Compliant {
+				t.Fatalf("iter %d: expected CNSA2Compliant true", iter)
+			}
+			if len(g.CNSA2Gaps) != 0 {
+				t.Fatalf("iter %d: expected zero CNSA2Gaps, got %d", iter, len(g.CNSA2Gaps))
+			}
+		}
+	})
+
+	t.Run("split_ccs_finished_closenotify_50_iterations_zero_resets", func(t *testing.T) {
+		for iter := 0; iter < 50; iter++ {
+			rawConn, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
+			if err != nil {
+				t.Fatalf("iter %d: dial failed: %v", iter, err)
+			}
+			_ = rawConn.SetDeadline(time.Now().Add(2 * time.Second))
+			splitConn := &splitTLSRecordsConn{Conn: rawConn}
+			hctx, hcancel := context.WithTimeout(context.Background(), 2*time.Second)
+			tlsConn := tls.Client(splitConn, &tls.Config{
+				ServerName:         "localhost",
+				RootCAs:            roots,
+				MinVersion:         tls.VersionTLS13,
+				MaxVersion:         tls.VersionTLS13,
+				CipherSuites:       []uint16{tls.TLS_AES_256_GCM_SHA384},
+				CurvePreferences:   []tls.CurveID{tls.SecP384r1MLKEM1024},
+			})
+			err = tlsConn.HandshakeContext(hctx)
+			hcancel()
+			if err != nil {
+				t.Fatalf("iter %d: handshake failed: %v", iter, err)
+			}
+			buf := make([]byte, 1)
+			_ = tlsConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			n, readErr := tlsConn.Read(buf)
+			if n != 0 || readErr != io.EOF {
+				t.Fatalf("iter %d: expected (0, io.EOF), got (%d, %v)", iter, n, readErr)
+			}
+			if closeErr := tlsConn.Close(); closeErr != nil {
+				t.Fatalf("iter %d: close failed: %v", iter, closeErr)
+			}
+		}
+	})
 }

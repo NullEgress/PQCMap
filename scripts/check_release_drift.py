@@ -7,6 +7,7 @@ import argparse
 import ast
 import io
 import itertools
+import os
 import pathlib
 import re
 import sys
@@ -17,7 +18,16 @@ from typing import NamedTuple
 import yaml
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
-SKIP_DIR_PARTS = {".git", ".venv", "dist", ".ruff_cache", "__pycache__", ".pytest_cache"}
+SKIP_DIR_PARTS = {
+    ".git",
+    ".venv",
+    "dist",
+    ".ruff_cache",
+    "__pycache__",
+    ".pytest_cache",
+    "node_modules",
+    ".astro",
+}
 SKIP_REL_PREFIXES = ("lab/.generated/",)
 CANONICAL_ORG_REPO = "github.com/NullEgress/PQCMap"
 CANONICAL_REPO_URL_PREFIX = f"https://{CANONICAL_ORG_REPO}/"
@@ -73,12 +83,156 @@ SITE_FORBIDDEN_CDN_RE = re.compile(
     re.IGNORECASE,
 )
 SITE_TEXT_EXTS = frozenset({".html", ".css", ".js", ".mjs", ".ts", ".astro", ".mdx", ".md", ".svg"})
+WORKFLOW_TIMEOUT_MIN = 1
+WORKFLOW_TIMEOUT_MAX = 60
+GO_DURATION_RE = re.compile(r"^(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|µs|μs|ms|s|m|h))+$")
+GO_DURATION_PART_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)(ns|us|µs|μs|ms|s|m|h)")
+GO_DURATION_UNIT_SECONDS: dict[str, float] = {
+    "ns": 1e-9,
+    "us": 1e-6,
+    "µs": 1e-6,
+    "μs": 1e-6,
+    "ms": 1e-3,
+    "s": 1.0,
+    "m": 60.0,
+    "h": 3600.0,
+}
+GO_MAX_TIMEOUT_SECONDS = 3600.0
+GO_TEST_ALLOWED_BOOL_FLAGS = frozenset(
+    {"-race", "-v", "-json", "-failfast", "-trimpath"}
+)
+GO_TEST_ALLOWED_VALUE_FLAGS = frozenset(
+    {
+        "-count",
+        "-p",
+        "-parallel",
+        "-timeout",
+        "-test.timeout",
+        "-test.parallel",
+        "-tags",
+        "-mod",
+    }
+)
+REQUIRED_GO_TEST_OS_MATRIX = ["ubuntu-latest", "macos-14", "windows-latest"]
+REQUIRED_SMOKE_OS_SET = frozenset(REQUIRED_GO_TEST_OS_MATRIX)
+DOCS_BANNED_PKG_MGRS = frozenset(
+    {"npx", "yarn", "yarnpkg", "pnpm", "pnpx", "bun", "bunx", "corepack"}
+)
+NPM_ALLOWED_BOOL_FLAGS = frozenset({"--no-fund", "--no-audit"})
+NPM_ALLOWED_VALUE_FLAGS = frozenset({"--prefix", "-C"})
+NPM_ALLOWED_PREFIX_VALUES = frozenset({"site", "./site"})
+NPM_ALLOWED_CI_SUBCOMMANDS = frozenset({"ci", "clean-install"})
+NPM_ALLOWED_RUN_SUBCOMMANDS = frozenset({"run", "run-script"})
+NPM_ALLOWED_RUN_SCRIPTS = frozenset({"build", "verify:dist"})
+PYTHON_ALLOWED_BOOL_FLAGS = frozenset({"-B", "-E", "-I", "-O", "-s", "-S", "-u", "-q"})
+FOR_STATIC_WORD_RE = re.compile(r"^[A-Za-z0-9._/@:+-]+$")
+ZIP_ALLOWED_SHORT_CHARS = frozenset("qrX0123456789")
+TAR_ALLOWED_SHORT_CREATE_CHARS = frozenset("czfCvp")
+TAR_ALLOWED_SHORT_NONCREATE_CHARS = frozenset("xtzfCvp")
+SHELLCHECK_ALLOWED_VALUE_FLAGS = frozenset(
+    {"-s", "--shell", "-f", "--format", "-P", "--source-path", "-C", "--color"}
+)
+SHELLCHECK_ALLOWED_BOOL_FLAGS = frozenset(
+    {"-x", "--external-sources", "-a", "--check-sourced", "--norc"}
+)
+SHELLCHECK_ALLOWED_SHORT_BOOL = frozenset("xa")
+SHELLCHECK_ALLOWED_SHORT_VAL = frozenset("sfPC")
+SBOM_PROTECTED_NAMES = frozenset({"json", "sys", "os", "SystemExit", "load", "loads"})
+RELEASE_TAG_JOB_IF = "startsWith(github.ref, 'refs/tags/v')"
+NPM_KNOWN_FLOATING_SUBCOMMANDS = frozenset(
+    {
+        "install",
+        "i",
+        "in",
+        "ins",
+        "inst",
+        "insta",
+        "instal",
+        "isnt",
+        "isnta",
+        "isntal",
+        "isntall",
+        "add",
+        "it",
+        "install-test",
+        "update",
+        "up",
+        "upgrade",
+        "udpate",
+    }
+)
+ALLOWED_SMOKE_EXTRACTED_BINS = frozenset(
+    {
+        "./extracted/$BIN_NAME",
+        "./extracted/${BIN_NAME}",
+        "extracted/$BIN_NAME",
+        "extracted/${BIN_NAME}",
+        "./extracted/pqcmap",
+        "extracted/pqcmap",
+        "./extracted/pqcmap.exe",
+        "extracted/pqcmap.exe",
+    }
+)
+REQUIRED_REHEARSAL_PR_PATHS = (
+    ".github/workflows/**",
+    "packaging/**",
+    "scripts/**",
+    "Makefile",
+    "go.mod",
+    "go.sum",
+    "analyzer/pyproject.toml",
+    "analyzer/src/pqcmap_cbom/**",
+    "analyzer/tests/**",
+    "lab/**",
+    "lab/simulators/**",
+    "lab/configs/**",
+    "docs/**",
+    "assets/**",
+    "site/**",
+    "CHANGELOG.md",
+    "README.md",
+    "SECURITY.md",
+    "LICENSE",
+    "cmd/**",
+    "internal/**",
+)
+REQUIRED_SBOM_CHECK_KEYS = frozenset(
+    {"bomFormat", "CycloneDX", "components", "spdxVersion", "packages"}
+)
 
 
 def _is_skipped_path(rel: str, path: pathlib.Path) -> bool:
-    if any(part in SKIP_DIR_PARTS for part in path.parts):
+    rel_parts = pathlib.PurePosixPath(rel).parts
+    if any(part in SKIP_DIR_PARTS for part in rel_parts):
         return True
     return rel == "lab/.generated" or rel.startswith(SKIP_REL_PREFIXES)
+
+
+def _iter_unskipped_files(
+    root: pathlib.Path,
+    repo_root: pathlib.Path,
+) -> list[pathlib.Path]:
+    """Walk root in deterministic sorted order, pruning SKIP_DIR_PARTS & SKIP_REL_PREFIXES."""
+    if not root.is_dir():
+        return []
+    files: list[pathlib.Path] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dir_p = pathlib.Path(dirpath)
+        kept_dirs: list[str] = []
+        for d in sorted(dirnames):
+            if d in SKIP_DIR_PARTS:
+                continue
+            cand = dir_p / d
+            rel_d = cand.relative_to(repo_root).as_posix()
+            if rel_d == "lab/.generated" or rel_d.startswith(SKIP_REL_PREFIXES):
+                continue
+            kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+        for fname in sorted(filenames):
+            fpath = dir_p / fname
+            if fpath.is_file():
+                files.append(fpath)
+    return files
 
 
 def _canonical_yaml_mapping_key(key: object) -> tuple[object, object]:
@@ -295,6 +449,7 @@ class _PendingHeredoc(NamedTuple):
     strip_tabs: bool
     delim: str
     is_quoted: bool
+    heredoc_id: int = -1
 
 
 class _ShellWord(NamedTuple):
@@ -309,6 +464,7 @@ class _ShellRedirection(NamedTuple):
     fd: str
     op: str
     target: str
+    heredoc_id: int | None = None
 
 
 class _ShellCommand(NamedTuple):
@@ -321,6 +477,13 @@ class _ShellCommand(NamedTuple):
     in_or_fallback: bool = False
     is_dbl_bracket: bool = False
     piped: bool = False
+    in_nonexec_or_subst: bool = False
+    in_condition: bool = False
+    backgrounded: bool = False
+    after_terminator: bool = False
+    conditional: bool = False
+    in_nonempty_for: bool = False
+    if_depth: int = 0
 
 
 class _IfBranch(NamedTuple):
@@ -329,6 +492,13 @@ class _IfBranch(NamedTuple):
     body_cmd_start: int = 0
     body_cmd_end: int = 0
     guard_eligible: bool = True
+
+
+class _IfStmt(NamedTuple):
+    branch_spans: tuple[tuple[int, int], ...]
+    has_else: bool
+    unconditional_entry: bool
+    pure_test_conditions: bool = True
 
 
 class _AndChain(NamedTuple):
@@ -394,6 +564,8 @@ class _ParsedShellScript(NamedTuple):
     active_source: str
     saw_dq_param_squote: bool = False
     dq_param_diverged_closed: bool = False
+    heredoc_bodies: tuple[str, ...] = ()
+    if_stmts: tuple[_IfStmt, ...] = ()
 
 
 class _ShellParser:
@@ -412,8 +584,10 @@ class _ShellParser:
         self.depth = depth
         self.dq_param_squote_quotes = dq_param_squote_quotes
         self.pending_heredocs: list[_PendingHeredoc] = []
+        self.heredoc_bodies: list[str] = []
         self.commands: list[_ShellCommand] = []
         self.if_branches: list[_IfBranch] = []
+        self.if_stmts: list[_IfStmt] = []
         self.and_chains: list[_AndChain] = []
         self.or_fallbacks: list[_OrFallback] = []
         self.errors: list[str] = []
@@ -422,6 +596,12 @@ class _ShellParser:
         self.dq_param_diverged_closed = False
         self._guard_scope = "top"
         self._in_cond_depth = 0
+        self._in_func_or_subst = 0
+        self._in_conditional_depth = 0
+        self._in_nonempty_for_depth = 0
+        self._if_depth = 0
+        self._in_terminated_depth = 0
+        self._in_loop_body_depth = 0
         if "\x00" in self.src:
             self.errors.append("prohibited NUL byte in shell script")
         elif depth > SHELL_MAX_NESTING_DEPTH:
@@ -451,6 +631,8 @@ class _ShellParser:
             active_source=self._build_active_source(),
             saw_dq_param_squote=self.saw_dq_param_squote,
             dq_param_diverged_closed=self.dq_param_diverged_closed,
+            heredoc_bodies=tuple(self.heredoc_bodies),
+            if_stmts=tuple(self.if_stmts),
         )
 
     def _build_active_source(self) -> str:
@@ -468,7 +650,28 @@ class _ShellParser:
 
     def _merge_child(self, child: _ShellParser) -> None:
         offset = len(self.commands)
-        self.commands.extend(child.commands)
+        hd_offset = len(self.heredoc_bodies)
+        self.heredoc_bodies.extend(child.heredoc_bodies)
+        for child_cmd in child.commands:
+            remapped_redirs = child_cmd.redirections
+            if hd_offset and any(r.heredoc_id is not None for r in child_cmd.redirections):
+                remapped_redirs = tuple(
+                    _ShellRedirection(
+                        fd=r.fd,
+                        op=r.op,
+                        target=r.target,
+                        heredoc_id=(
+                            r.heredoc_id + hd_offset if r.heredoc_id is not None else None
+                        ),
+                    )
+                    for r in child_cmd.redirections
+                )
+            self.commands.append(
+                child_cmd._replace(
+                    redirections=remapped_redirs,
+                    in_nonexec_or_subst=True,
+                )
+            )
         for branch in child.if_branches:
             self.if_branches.append(
                 _IfBranch(
@@ -477,6 +680,15 @@ class _ShellParser:
                     body_cmd_start=branch.body_cmd_start + offset,
                     body_cmd_end=branch.body_cmd_end + offset,
                     guard_eligible=False,
+                )
+            )
+        for stmt in child.if_stmts:
+            self.if_stmts.append(
+                _IfStmt(
+                    branch_spans=tuple((s + offset, e + offset) for s, e in stmt.branch_spans),
+                    has_else=stmt.has_else,
+                    unconditional_entry=False,
+                    pure_test_conditions=stmt.pure_test_conditions,
                 )
             )
         for chain in child.and_chains:
@@ -506,49 +718,120 @@ class _ShellParser:
         )
         self.errors.extend(child.errors)
 
-    def _snapshot(self) -> tuple[int, int, int, int, int, int, int, bool, bool, str, int]:
+    def _snapshot(
+        self,
+    ) -> tuple[
+        int,
+        int,
+        int,
+        int,
+        int,
+        int,
+        int,
+        int,
+        int,
+        int,
+        bool,
+        bool,
+        str,
+        int,
+        int,
+        int,
+        int,
+        int,
+        int,
+        int,
+    ]:
         return (
             self.pos,
             len(self.commands),
             len(self.if_branches),
+            len(self.if_stmts),
             len(self.and_chains),
             len(self.or_fallbacks),
             len(self.errors),
             len(self.excluded_spans),
+            len(self.heredoc_bodies),
+            len(self.pending_heredocs),
             self.saw_dq_param_squote,
             self.dq_param_diverged_closed,
             self._guard_scope,
             self._in_cond_depth,
+            self._in_func_or_subst,
+            self._in_conditional_depth,
+            self._in_nonempty_for_depth,
+            self._if_depth,
+            self._in_terminated_depth,
+            self._in_loop_body_depth,
         )
 
     def _restore(
         self,
-        snap: tuple[int, int, int, int, int, int, int, bool, bool, str, int],
+        snap: tuple[
+            int,
+            int,
+            int,
+            int,
+            int,
+            int,
+            int,
+            int,
+            int,
+            int,
+            bool,
+            bool,
+            str,
+            int,
+            int,
+            int,
+            int,
+            int,
+            int,
+            int,
+        ],
     ) -> None:
         (
             pos,
             n_cmd,
             n_if,
+            n_if_stmts,
             n_and,
             n_or,
             n_err,
             n_span,
+            n_hd_bodies,
+            n_pending_hd,
             saw_sq,
             div_closed,
             scope,
             cond_depth,
+            func_or_subst,
+            conditional_depth,
+            nonempty_for_depth,
+            if_depth,
+            terminated_depth,
+            loop_body_depth,
         ) = snap
         self.pos = pos
         del self.commands[n_cmd:]
         del self.if_branches[n_if:]
+        del self.if_stmts[n_if_stmts:]
         del self.and_chains[n_and:]
         del self.or_fallbacks[n_or:]
         del self.errors[n_err:]
         del self.excluded_spans[n_span:]
+        del self.heredoc_bodies[n_hd_bodies:]
+        del self.pending_heredocs[n_pending_hd:]
         self.saw_dq_param_squote = saw_sq
         self.dq_param_diverged_closed = div_closed
         self._guard_scope = scope
         self._in_cond_depth = cond_depth
+        self._in_func_or_subst = func_or_subst
+        self._in_conditional_depth = conditional_depth
+        self._in_nonempty_for_depth = nonempty_for_depth
+        self._if_depth = if_depth
+        self._in_terminated_depth = terminated_depth
+        self._in_loop_body_depth = loop_body_depth
 
     def _strip_guard_eligibility(self, if_start: int, and_start: int) -> None:
         for i in range(if_start, len(self.if_branches)):
@@ -566,52 +849,41 @@ class _ShellParser:
             if c.guard_eligible:
                 self.and_chains[j] = _AndChain(cmds=c.cmds, guard_eligible=False)
 
+    def _invalidate_if_stmts_in_range(self, start: int, end: int) -> None:
+        for i, stmt in enumerate(self.if_stmts):
+            if not stmt.unconditional_entry or not stmt.branch_spans:
+                continue
+            first_start = stmt.branch_spans[0][0]
+            last_end = stmt.branch_spans[-1][1]
+            if start <= first_start and last_end <= end:
+                self.if_stmts[i] = stmt._replace(unconditional_entry=False)
+
+    def _mark_range_flags(self, start: int, end: int, **kwargs: bool) -> None:
+        for idx in range(start, end):
+            self.commands[idx] = self.commands[idx]._replace(**kwargs)
+        self._invalidate_if_stmts_in_range(start, end)
+
     def _mark_or_fallback(self, info: _BlockInfo) -> None:
         term_set = set(info.terminal_cmds)
         for idx in range(info.cmd_start, info.cmd_end):
             cmd = self.commands[idx]
-            self.commands[idx] = _ShellCommand(
-                words=cmd.words,
-                assignments=cmd.assignments,
-                redirections=cmd.redirections,
-                prev_op=cmd.prev_op,
-                negated=cmd.negated,
+            self.commands[idx] = cmd._replace(
                 or_terminal=cmd.or_terminal or (idx in term_set),
                 in_or_fallback=True,
-                is_dbl_bracket=cmd.is_dbl_bracket,
-                piped=cmd.piped,
             )
+        self._invalidate_if_stmts_in_range(info.cmd_start, info.cmd_end)
 
     def _mark_negated(self, cmd_indices: list[int]) -> None:
         for idx in cmd_indices:
             cmd = self.commands[idx]
-            self.commands[idx] = _ShellCommand(
-                words=cmd.words,
-                assignments=cmd.assignments,
-                redirections=cmd.redirections,
-                prev_op=cmd.prev_op,
-                negated=not cmd.negated,
-                or_terminal=cmd.or_terminal,
-                in_or_fallback=cmd.in_or_fallback,
-                is_dbl_bracket=cmd.is_dbl_bracket,
-                piped=cmd.piped,
-            )
+            self.commands[idx] = cmd._replace(negated=not cmd.negated)
 
     def _mark_piped(self, cmd_start: int, cmd_end: int) -> None:
         for idx in range(cmd_start, cmd_end):
             cmd = self.commands[idx]
             if not cmd.piped:
-                self.commands[idx] = _ShellCommand(
-                    words=cmd.words,
-                    assignments=cmd.assignments,
-                    redirections=cmd.redirections,
-                    prev_op=cmd.prev_op,
-                    negated=cmd.negated,
-                    or_terminal=cmd.or_terminal,
-                    in_or_fallback=cmd.in_or_fallback,
-                    is_dbl_bracket=cmd.is_dbl_bracket,
-                    piped=True,
-                )
+                self.commands[idx] = cmd._replace(piped=True)
+        self._invalidate_if_stmts_in_range(cmd_start, cmd_end)
 
     def _is_word_boundary(self, idx: int) -> bool:
         while idx + 1 < self.n and self.src[idx] == "\\" and self.src[idx + 1] == "\n":
@@ -671,8 +943,10 @@ class _ShellParser:
             if not closed:
                 self.errors.append(f"unterminated heredoc waiting for {hd.delim!r}")
                 return
+            body_text = "\n".join(body_lines) + ("\n" if body_lines else "")
+            if 0 <= hd.heredoc_id < len(self.heredoc_bodies):
+                self.heredoc_bodies[hd.heredoc_id] = body_text
             if not hd.is_quoted and body_lines:
-                body_text = "\n".join(body_lines) + "\n"
                 child = _ShellParser(
                     body_text,
                     depth=self.depth + 1,
@@ -1025,6 +1299,7 @@ class _ShellParser:
         self.pending_heredocs = []
         self._guard_scope = "ineligible"
         self._in_cond_depth = 0
+        self._in_func_or_subst += 1
         try:
             self.pos = after_open
             self._parse_list(stop_tokens=frozenset(), stop_at_rparen=True)
@@ -1041,6 +1316,7 @@ class _ShellParser:
                 return
             self.pos += 1
         finally:
+            self._in_func_or_subst -= 1
             self.pending_heredocs = saved_heredocs
             self._guard_scope = saved_scope
             self._in_cond_depth = saved_cond
@@ -1057,6 +1333,7 @@ class _ShellParser:
         self.pending_heredocs = []
         self._guard_scope = "ineligible"
         self._in_cond_depth = 0
+        self._in_func_or_subst += 1
         try:
             self.pos = after_open
             self._parse_list(stop_tokens=frozenset(), stop_at_rparen=True)
@@ -1073,6 +1350,7 @@ class _ShellParser:
                 return
             self.pos += 1
         finally:
+            self._in_func_or_subst -= 1
             self.pending_heredocs = saved_heredocs
             self._guard_scope = saved_scope
             self._in_cond_depth = saved_cond
@@ -1210,7 +1488,7 @@ class _ShellParser:
             is_assignment=is_assignment,
         )
 
-    def _parse_heredoc_delimiter(self, *, strip_tabs: bool) -> str | None:
+    def _parse_heredoc_delimiter(self, *, strip_tabs: bool) -> tuple[str, int] | None:
         self._skip_horiz_ws()
         if self.pos >= self.n or self.src[self.pos] in "\n;&|()<>#":
             self.errors.append("missing or malformed heredoc delimiter")
@@ -1284,10 +1562,17 @@ class _ShellParser:
         if not saw_any or not delim:
             self.errors.append("missing or empty heredoc delimiter")
             return None
+        hd_id = len(self.heredoc_bodies)
+        self.heredoc_bodies.append("")
         self.pending_heredocs.append(
-            _PendingHeredoc(strip_tabs=strip_tabs, delim=delim, is_quoted=is_quoted)
+            _PendingHeredoc(
+                strip_tabs=strip_tabs,
+                delim=delim,
+                is_quoted=is_quoted,
+                heredoc_id=hd_id,
+            )
         )
-        return delim
+        return delim, hd_id
 
     def _try_parse_redirection(self) -> _ShellRedirection | None:
         self._skip_horiz_ws()
@@ -1426,10 +1711,11 @@ class _ShellParser:
 
         self.pos = after_op
         if op in ("<<", "<<-"):
-            delim = self._parse_heredoc_delimiter(strip_tabs=(op == "<<-"))
-            if delim is None:
+            parsed_hd = self._parse_heredoc_delimiter(strip_tabs=(op == "<<-"))
+            if parsed_hd is None:
                 return None
-            return _ShellRedirection(fd=fd, op=op, target=delim)
+            delim, hd_id = parsed_hd
+            return _ShellRedirection(fd=fd, op=op, target=delim, heredoc_id=hd_id)
 
         target_word = self._read_word(allow_array_init=False)
         if target_word is None:
@@ -1477,6 +1763,12 @@ class _ShellParser:
                         redirections=tuple(redirs),
                         prev_op=prev_op,
                         is_dbl_bracket=True,
+                        in_nonexec_or_subst=self._in_func_or_subst > 0,
+                        in_condition=self._in_cond_depth > 0,
+                        after_terminator=self._in_terminated_depth > 0,
+                        conditional=self._in_conditional_depth > 0,
+                        in_nonempty_for=self._in_nonempty_for_depth > 0,
+                        if_depth=self._if_depth,
                     )
                 )
                 return _BlockInfo(
@@ -1632,11 +1924,52 @@ class _ShellParser:
             [], [], cmd_start, len(self.commands), rhs_kind="dbl_bracket", stmt_count=1
         )
 
+    def _cond_span_is_pure_test(self, start: int, end: int) -> tuple[bool, bool]:
+        """Return (is_pure_test, has_terminating_cmd) for an if/elif condition span."""
+        if start >= end:
+            return False, False
+        is_pure = True
+        has_term = False
+        for c in self.commands[start:end]:
+            if c.in_nonexec_or_subst:
+                is_pure = False
+            if _is_unconditional_terminating_cmd(c):
+                has_term = True
+                is_pure = False
+                continue
+            if c.is_dbl_bracket:
+                continue
+            if not c.words:
+                is_pure = False
+                continue
+            unwrapped = _unwrap_command_tokens(list(c.words))
+            if not unwrapped:
+                is_pure = False
+                continue
+            exe_norm, _ = _normalize_exe_name(unwrapped[0])
+            if exe_norm in ("exit", "return", "exec"):
+                has_term = True
+                is_pure = False
+            elif exe_norm not in ("[", "test"):
+                is_pure = False
+        return is_pure, has_term
+
     def _parse_if(self, after_open: int) -> _BlockInfo:
         cmd_start = len(self.commands)
         terminal_cmds: list[int] = []
+        branch_spans: list[tuple[int, int]] = []
+        has_else = False
+        pure_test_conditions = True
         self.pos = after_open
         entry_scope = self._guard_scope
+        entry_uncond = (
+            self._in_func_or_subst == 0
+            and self._in_cond_depth == 0
+            and self._in_conditional_depth == 0
+            and self._in_nonempty_for_depth == 0
+            and self._if_depth == 0
+            and self._in_terminated_depth == 0
+        )
         is_first_branch = True
         try:
             while not self.errors:
@@ -1655,6 +1988,13 @@ class _ShellParser:
                         rhs_kind="compound_other",
                         stmt_count=1,
                     )
+                cond_pure, cond_has_term = self._cond_span_is_pure_test(
+                    cond_info.cmd_start, cond_info.cmd_end
+                )
+                if not cond_pure:
+                    pure_test_conditions = False
+                if cond_has_term:
+                    entry_uncond = False
                 if not self._consume_reserved_word("then"):
                     self.errors.append("missing 'then' in 'if' statement")
                     return _BlockInfo(
@@ -1674,7 +2014,11 @@ class _ShellParser:
                     self._guard_scope = "prerelease_then"
                 else:
                     self._guard_scope = "ineligible"
-                body_info = self._parse_list(stop_tokens=frozenset({"elif", "else", "fi"}))
+                self._if_depth += 1
+                try:
+                    body_info = self._parse_list(stop_tokens=frozenset({"elif", "else", "fi"}))
+                finally:
+                    self._if_depth -= 1
                 if self.errors:
                     return _BlockInfo(
                         [],
@@ -1684,6 +2028,7 @@ class _ShellParser:
                         rhs_kind="compound_other",
                         stmt_count=1,
                     )
+                branch_spans.append((body_info.cmd_start, body_info.cmd_end))
                 branch_eligible = is_first_branch and entry_scope in ("top", "prerelease_then")
                 self.if_branches.append(
                     _IfBranch(
@@ -1699,8 +2044,14 @@ class _ShellParser:
                     is_first_branch = False
                     continue
                 if self._consume_reserved_word("else"):
+                    has_else = True
                     self._guard_scope = "ineligible"
-                    else_info = self._parse_list(stop_tokens=frozenset({"fi"}))
+                    self._if_depth += 1
+                    try:
+                        else_info = self._parse_list(stop_tokens=frozenset({"fi"}))
+                    finally:
+                        self._if_depth -= 1
+                    branch_spans.append((else_info.cmd_start, else_info.cmd_end))
                     terminal_cmds.extend(else_info.terminal_cmds)
                 if not self._consume_reserved_word("fi"):
                     if not self.errors:
@@ -1714,6 +2065,14 @@ class _ShellParser:
                         stmt_count=1,
                     )
                 self._parse_trailing_redirections()
+                self.if_stmts.append(
+                    _IfStmt(
+                        branch_spans=tuple(branch_spans),
+                        has_else=has_else,
+                        unconditional_entry=entry_uncond,
+                        pure_test_conditions=pure_test_conditions,
+                    )
+                )
                 return _BlockInfo(
                     [],
                     terminal_cmds,
@@ -1734,6 +2093,7 @@ class _ShellParser:
         self.pos = after_open
         saved_scope = self._guard_scope
         self._guard_scope = "ineligible"
+        is_nonempty_static_for = False
         try:
             self._skip_horiz_ws()
             if (end_dp := self._match_prefix("((", self.pos)) is not None:
@@ -1766,6 +2126,7 @@ class _ShellParser:
                     )
                 self._skip_newlines()
                 if self._consume_reserved_word("in"):
+                    loop_words: list[_ShellWord] = []
                     while self.pos < self.n and not self.errors:
                         self._skip_horiz_ws_and_comment()
                         if self.pos >= self.n or self.src[self.pos] in ("\n", ";"):
@@ -1783,6 +2144,13 @@ class _ShellParser:
                                 rhs_kind="compound_other",
                                 stmt_count=1,
                             )
+                        loop_words.append(word)
+                    is_nonempty_static_for = bool(loop_words) and all(
+                        bool(FOR_STATIC_WORD_RE.fullmatch(w.text))
+                        and not w.has_subst
+                        and not any(ch in w.raw for ch in ("$", "`", "*", "?", "[", "{", "}"))
+                        for w in loop_words
+                    )
                     if self.pos < self.n and self.src[self.pos] == ";":
                         self.pos += 1
                     self._skip_newlines()
@@ -1796,7 +2164,22 @@ class _ShellParser:
                 return _BlockInfo(
                     [], [], cmd_start, len(self.commands), rhs_kind="compound_other", stmt_count=1
                 )
-            body_info = self._parse_list(stop_tokens=frozenset({"done"}))
+            self._in_loop_body_depth += 1
+            try:
+                if is_nonempty_static_for:
+                    self._in_nonempty_for_depth += 1
+                    try:
+                        body_info = self._parse_list(stop_tokens=frozenset({"done"}))
+                    finally:
+                        self._in_nonempty_for_depth -= 1
+                else:
+                    self._in_conditional_depth += 1
+                    try:
+                        body_info = self._parse_list(stop_tokens=frozenset({"done"}))
+                    finally:
+                        self._in_conditional_depth -= 1
+            finally:
+                self._in_loop_body_depth -= 1
             if not self.errors and not self._consume_reserved_word("done"):
                 self.errors.append("unclosed 'for' loop (missing 'done')")
                 return _BlockInfo(
@@ -1835,7 +2218,13 @@ class _ShellParser:
                 return _BlockInfo(
                     [], [], cmd_start, len(self.commands), rhs_kind="compound_other", stmt_count=1
                 )
-            body_info = self._parse_list(stop_tokens=frozenset({"done"}))
+            self._in_loop_body_depth += 1
+            self._in_conditional_depth += 1
+            try:
+                body_info = self._parse_list(stop_tokens=frozenset({"done"}))
+            finally:
+                self._in_conditional_depth -= 1
+                self._in_loop_body_depth -= 1
             if not self.errors and not self._consume_reserved_word("done"):
                 self.errors.append(f"unclosed '{kw}' loop (missing 'done')")
                 return _BlockInfo(
@@ -1929,10 +2318,14 @@ class _ShellParser:
                         rhs_kind="compound_other",
                         stmt_count=1,
                     )
-                arm_info = self._parse_list(
-                    stop_tokens=frozenset({"esac"}),
-                    stop_at_case_delim=True,
-                )
+                self._in_conditional_depth += 1
+                try:
+                    arm_info = self._parse_list(
+                        stop_tokens=frozenset({"esac"}),
+                        stop_at_case_delim=True,
+                    )
+                finally:
+                    self._in_conditional_depth -= 1
                 terminal_cmds.extend(arm_info.terminal_cmds)
                 if self.errors:
                     return _BlockInfo(
@@ -2041,6 +2434,7 @@ class _ShellParser:
         saved_cond = self._in_cond_depth
         self._guard_scope = "ineligible"
         self._in_cond_depth = 0
+        self._in_func_or_subst += 1
         try:
             self._skip_newlines()
             body = self._parse_command(prev_op=None)
@@ -2054,6 +2448,7 @@ class _ShellParser:
                 terminal_unconditional=False,
             )
         finally:
+            self._in_func_or_subst -= 1
             self._guard_scope = saved_scope
             self._in_cond_depth = saved_cond
 
@@ -2186,6 +2581,12 @@ class _ShellParser:
                     assignments=tuple(assignments),
                     redirections=tuple(redirs),
                     prev_op=prev_op,
+                    in_nonexec_or_subst=self._in_func_or_subst > 0,
+                    in_condition=self._in_cond_depth > 0,
+                    after_terminator=self._in_terminated_depth > 0,
+                    conditional=self._in_conditional_depth > 0,
+                    in_nonempty_for=self._in_nonempty_for_depth > 0,
+                    if_depth=self._if_depth,
                 )
             )
             return _BlockInfo(
@@ -2305,10 +2706,12 @@ class _ShellParser:
             self._strip_guard_eligibility(if_start, and_start)
             direct_cmds = []
         if is_coproc:
+            self._mark_range_flags(cmd_start, len(self.commands), backgrounded=True)
             self._strip_guard_eligibility(if_start, and_start)
             direct_cmds = []
         if negated:
             self._mark_negated(last.terminal_cmds)
+            self._invalidate_if_stmts_in_range(cmd_start, len(self.commands))
             self._strip_guard_eligibility(if_start, and_start)
 
         rhs_kind = "coproc" if is_coproc else ("pipeline" if is_piped else first.rhs_kind)
@@ -2327,6 +2730,52 @@ class _ShellParser:
             piped=is_piped,
         )
 
+    def _pipeline_is_allowed_unconditional_and_lhs(self, info: _BlockInfo) -> bool:
+        """Closed positive allowlist for unconditional '&&' LHS: only 'cd' or allowed 'npm'."""
+        if (
+            info.negated
+            or info.piped
+            or info.rhs_kind != "simple"
+            or (info.cmd_end - info.cmd_start) != 1
+        ):
+            return False
+        cmd = self.commands[info.cmd_start]
+        if cmd.is_dbl_bracket or cmd.negated or not cmd.words:
+            return False
+        unwrapped = _unwrap_command_tokens(list(cmd.words))
+        if not unwrapped:
+            return False
+        exe_norm, _ = _normalize_exe_name(unwrapped[0])
+        if exe_norm == "cd":
+            if cmd.redirections:
+                return False
+            cd_args = unwrapped[1:]
+            if cd_args and cd_args[0] == "--":
+                cd_args = cd_args[1:]
+            return len(cd_args) == 1 and not cd_args[0].startswith("-")
+        if exe_norm == "npm":
+            action, err = _parse_allowed_npm_cmd(unwrapped)
+            return action is not None and err is None
+        return False
+
+    def _is_scope_terminating_cmd(self, cmd: _ShellCommand) -> bool:
+        if cmd.in_or_fallback or cmd.in_nonexec_or_subst or cmd.in_condition or cmd.piped:
+            return False
+        if _is_unconditional_terminating_cmd(cmd):
+            return True
+        if self._in_loop_body_depth > 0 and not cmd.is_dbl_bracket and not cmd.negated and cmd.words:
+            unwrapped = _unwrap_command_tokens(list(cmd.words))
+            if unwrapped:
+                exe_norm, _ = _normalize_exe_name(unwrapped[0])
+                if exe_norm in ("break", "continue"):
+                    return True
+        return False
+
+    def _pipeline_is_terminating(self, info: _BlockInfo) -> bool:
+        return info.terminal_unconditional and any(
+            self._is_scope_terminating_cmd(self.commands[c]) for c in info.terminal_cmds
+        )
+
     def _parse_and_or(self, prev_op: str | None) -> _BlockInfo:
         cmd_start = len(self.commands)
         entry_scope = self._guard_scope
@@ -2342,6 +2791,9 @@ class _ShellParser:
             and prev_op in (None, "\n", ";")
             and not first.piped
         )
+        prev_pipe = first
+        chain_conditional = False
+        chain_terminated = False
 
         while not self.errors:
             self._skip_horiz_ws_and_comment()
@@ -2353,6 +2805,11 @@ class _ShellParser:
                 break
             self.pos = end_op
             self._skip_newlines()
+            if op == "&&":
+                if self._pipeline_is_terminating(prev_pipe):
+                    chain_terminated = True
+                if not self._pipeline_is_allowed_unconditional_and_lhs(prev_pipe):
+                    chain_conditional = True
             before = self.pos
             saved_scope = self._guard_scope
             self._guard_scope = "ineligible"
@@ -2386,7 +2843,12 @@ class _ShellParser:
                 and_chain_eligible = False
                 terminal_cmds.extend(rhs.terminal_cmds)
                 terminal_unconditional = terminal_unconditional and rhs.terminal_unconditional
+                chain_conditional = True
             else:
+                if chain_terminated:
+                    self._mark_range_flags(rhs.cmd_start, rhs.cmd_end, after_terminator=True)
+                if chain_conditional:
+                    self._mark_range_flags(rhs.cmd_start, rhs.cmd_end, conditional=True)
                 if and_chain and len(rhs.direct_cmds) == 1 and not rhs.piped:
                     and_chain.append(rhs.direct_cmds[0])
                 else:
@@ -2398,6 +2860,7 @@ class _ShellParser:
                     and_chain_eligible = False
                 terminal_cmds = list(rhs.terminal_cmds)
                 terminal_unconditional = rhs.terminal_unconditional
+            prev_pipe = rhs
             direct_cmds.extend(rhs.direct_cmds)
 
         if len(and_chain) >= 2:
@@ -2474,7 +2937,14 @@ class _ShellParser:
                 if_start = len(self.if_branches)
                 and_start = len(self.and_chains)
                 before = self.pos
-                item = self._parse_and_or(prev_op)
+                if terminated:
+                    self._in_terminated_depth += 1
+                    try:
+                        item = self._parse_and_or(prev_op)
+                    finally:
+                        self._in_terminated_depth -= 1
+                else:
+                    item = self._parse_and_or(prev_op)
                 if self.errors:
                     break
                 if self.pos == before:
@@ -2492,6 +2962,7 @@ class _ShellParser:
                     and self._match_prefix("&>>", self.pos) is None
                 )
                 if is_background:
+                    self._mark_range_flags(item.cmd_start, item.cmd_end, backgrounded=True)
                     self._strip_guard_eligibility(if_start, and_start)
                     terminal_cmds = []
                     terminal_unconditional = False
@@ -2500,9 +2971,14 @@ class _ShellParser:
                     terminal_cmds = list(item.terminal_cmds)
                     terminal_unconditional = item.terminal_unconditional
                     if any(
-                        self.commands[cidx].prev_op in (None, "\n", ";")
-                        and _is_unconditional_terminating_cmd(self.commands[cidx])
+                        self._is_scope_terminating_cmd(self.commands[cidx])
                         for cidx in item.direct_cmds
+                    ) or (
+                        item.terminal_unconditional
+                        and any(
+                            self._is_scope_terminating_cmd(self.commands[cidx])
+                            for cidx in item.terminal_cmds
+                        )
                     ):
                         terminated = True
 
@@ -2550,7 +3026,19 @@ class _ShellParser:
 
 def _parse_shell_script_detail(script: str) -> _ParsedShellScript:
     """Parse a workflow shell script with the single unified recursive-descent parser."""
-    return _ShellParser(script).parse()
+    parsed = _ShellParser(script).parse()
+    if parsed.saw_dq_param_squote:
+        bash_parsed = _ShellParser(script, dq_param_squote_quotes=True).parse()
+        if bash_parsed.dq_param_diverged_closed:
+            div_err = (
+                "prohibited ambiguous single-quote crossing '}' inside double-quoted "
+                "'${...}' parameter expansion"
+            )
+            return parsed._replace(
+                errors=(*parsed.errors, div_err),
+                dq_param_diverged_closed=True,
+            )
+    return parsed
 
 
 def _parse_shell_script(script: str) -> tuple[list[_ShellCommand], list[str]]:
@@ -3369,7 +3857,9 @@ def _audit_parsed_shell_script(prefix: str, parsed: _ParsedShellScript) -> list[
             continue
 
         exe_norm, _ = _normalize_exe_name(cmd[0])
-        if exe_norm == "eval":
+        if exe_norm == "set":
+            errors.extend(_audit_shell_set_cmd(prefix, cmd[1:]))
+        elif exe_norm == "eval":
             errors.append(
                 f"{prefix}: prohibited dynamic shell execution 'eval' in workflow run script"
             )
@@ -3434,6 +3924,34 @@ def _audit_parsed_shell_script(prefix: str, parsed: _ParsedShellScript) -> list[
     return errors
 
 
+def _audit_shell_set_cmd(prefix: str, args: list[str]) -> list[str]:
+    """Reject 'set +e', 'set +o errexit', 'set +o pipefail', and clustered '+e'/'+'o' forms."""
+    errors: list[str] = []
+    idx = 0
+    while idx < len(args):
+        tok = args[idx]
+        if tok == "--":
+            break
+        if tok.startswith("+") and len(tok) > 1:
+            flags = tok[1:]
+            if "e" in flags:
+                errors.append(f"{prefix}: prohibited 'set {tok}' error-exit relaxation")
+            o_count = flags.count("o")
+            for k in range(1, o_count + 1):
+                if idx + k < len(args) and args[idx + k] in ("errexit", "pipefail"):
+                    errors.append(
+                        f"{prefix}: prohibited 'set {tok} {args[idx + k]}' error-exit relaxation"
+                    )
+            idx += 1 + o_count
+            continue
+        if tok.startswith("-") and len(tok) > 1:
+            o_count = tok[1:].count("o")
+            idx += 1 + o_count
+            continue
+        idx += 1
+    return errors
+
+
 def _audit_run_script(rel: str, job_id: str, step_label: str, script: str) -> list[str]:
     prefix = f"{rel} ({job_id} -> {step_label})"
     parsed = _parse_shell_script_detail(script)
@@ -3468,34 +3986,1783 @@ def _has_py_bin_shell_assignment(parsed: _ParsedShellScript) -> bool:
     return False
 
 
-def _audit_smoke_test_artifacts_job(rel: str, jobs: dict[object, object]) -> list[str]:
+def _job_needs_set(job_obj: dict[object, object]) -> set[str]:
+    needs = job_obj.get("needs")
+    if isinstance(needs, str):
+        return {needs.strip()} if needs.strip() else set()
+    if isinstance(needs, list):
+        return {str(item).strip() for item in needs if str(item).strip()}
+    return set()
+
+
+def _is_creditable_cmd(
+    cmd_idx: int,
+    cmd: _ShellCommand,
+    *,
+    allow_input_pipe: bool = False,
+    next_is_pipe: bool = False,
+    allow_nonempty_for: bool = False,
+    expected_if_depth: int = 0,
+) -> bool:
+    if (
+        cmd.negated
+        or cmd.in_or_fallback
+        or cmd.in_nonexec_or_subst
+        or cmd.in_condition
+        or cmd.backgrounded
+        or cmd.after_terminator
+        or cmd.conditional
+        or cmd.if_depth != expected_if_depth
+    ):
+        return False
+    if cmd.in_nonempty_for and not allow_nonempty_for:
+        return False
+    if allow_input_pipe:
+        return not next_is_pipe
+    return not cmd.piped
+
+
+def _parse_go_duration_seconds(val: str) -> float | None:
+    if not GO_DURATION_RE.fullmatch(val):
+        return None
+    total = 0.0
+    for m in GO_DURATION_PART_RE.finditer(val):
+        total += float(m.group(1)) * GO_DURATION_UNIT_SECONDS[m.group(2)]
+    return total
+
+
+def _is_bounded_go_timeout(val: str) -> bool:
+    secs = _parse_go_duration_seconds(val)
+    return secs is not None and 0.0 < secs <= GO_MAX_TIMEOUT_SECONDS
+
+
+def _has_step_if(step: dict[object, object]) -> bool:
+    return "if" in step and step["if"] is not None
+
+
+def _audit_required_job_if(
+    rel: str,
+    job_id: str,
+    job_obj: dict[object, object],
+    *,
+    allowed_if: str | None = None,
+) -> list[str]:
+    if "if" not in job_obj or job_obj["if"] is None:
+        return []
+    raw_if = job_obj["if"]
+    if allowed_if is not None and isinstance(raw_if, str) and raw_if.strip() == allowed_if:
+        return []
+    return [
+        f"{rel} ({job_id}): unauthorized job-level 'if: {raw_if!r}' on required gate job"
+    ]
+
+
+def _check_env_name_forbidden(
+    name: str,
+    *,
+    banned_exact_lower: frozenset[str],
+    banned_prefixes_lower: tuple[str, ...],
+) -> bool:
+    low = name.strip().lower()
+    if low in banned_exact_lower:
+        return True
+    return any(low.startswith(pref) for pref in banned_prefixes_lower)
+
+
+def _extract_var_name_from_token(tok: str) -> str | None:
+    if "=" in tok:
+        lhs = tok.split("=", 1)[0].rstrip("+")
+        if "[" in lhs:
+            lhs = lhs.split("[", 1)[0]
+        if lhs and (lhs[0].isalpha() or lhs[0] == "_"):
+            return lhs
+        return None
+    if tok and (tok[0].isalpha() or tok[0] == "_") and all(
+        ch.isalnum() or ch == "_" for ch in tok
+    ):
+        return tok
+    return None
+
+
+def _audit_forbidden_env_for_job(
+    rel: str,
+    job_id: str,
+    wf_doc: dict[object, object] | None,
+    job_obj: dict[object, object],
+    *,
+    banned_exact_lower: frozenset[str],
+    banned_prefixes_lower: tuple[str, ...],
+) -> list[str]:
+    """Ban specified env vars across workflow/job/step YAML env and shell run scripts."""
+    errors: list[str] = []
+    scopes: list[tuple[str, object]] = []
+    if isinstance(wf_doc, dict):
+        scopes.append(("workflow env", wf_doc.get("env")))
+    scopes.append(("job env", job_obj.get("env")))
+    steps = job_obj.get("steps")
+    if isinstance(steps, list):
+        for step_idx, step in enumerate(steps, 1):
+            if not isinstance(step, dict):
+                continue
+            step_label = str(step.get("name") or f"step #{step_idx}")
+            scopes.append((f"step {step_label!r} env", step.get("env")))
+
+    for scope_name, env_map in scopes:
+        if not isinstance(env_map, dict):
+            continue
+        for k_obj in env_map:
+            k_str = str(k_obj)
+            if _check_env_name_forbidden(
+                k_str,
+                banned_exact_lower=banned_exact_lower,
+                banned_prefixes_lower=banned_prefixes_lower,
+            ):
+                errors.append(
+                    f"{rel} ({job_id}): prohibited environment variable {k_str!r} in {scope_name}"
+                )
+
+    if isinstance(steps, list):
+        for step in steps:
+            if not isinstance(step, dict) or not isinstance(step.get("run"), str):
+                continue
+            parsed = _parse_shell_script_detail(step["run"])
+            for cmd in parsed.commands:
+                for assign in cmd.assignments:
+                    vname = _extract_var_name_from_token(assign)
+                    if vname and _check_env_name_forbidden(
+                        vname,
+                        banned_exact_lower=banned_exact_lower,
+                        banned_prefixes_lower=banned_prefixes_lower,
+                    ):
+                        errors.append(
+                            f"{rel} ({job_id}): prohibited shell environment assignment {vname!r}"
+                        )
+                if cmd.is_dbl_bracket or not cmd.words:
+                    continue
+                raw_words = list(cmd.words)
+                for tok in raw_words:
+                    if "=" in tok:
+                        vname = _extract_var_name_from_token(tok)
+                        if vname and _check_env_name_forbidden(
+                            vname,
+                            banned_exact_lower=banned_exact_lower,
+                            banned_prefixes_lower=banned_prefixes_lower,
+                        ):
+                            errors.append(
+                                f"{rel} ({job_id}): prohibited shell environment setting {vname!r}"
+                            )
+                unwrapped = _unwrap_command_tokens(raw_words)
+                if not unwrapped:
+                    continue
+                exe_norm, _ = _normalize_exe_name(unwrapped[0])
+                if exe_norm in SHELL_DECL_BUILTINS or exe_norm == "read":
+                    for arg in unwrapped[1:]:
+                        if arg.startswith("-"):
+                            continue
+                        vname = _extract_var_name_from_token(arg)
+                        if vname and _check_env_name_forbidden(
+                            vname,
+                            banned_exact_lower=banned_exact_lower,
+                            banned_prefixes_lower=banned_prefixes_lower,
+                        ):
+                            errors.append(
+                                f"{rel} ({job_id}): prohibited shell declaration {vname!r}"
+                            )
+                elif exe_norm == "printf":
+                    p_idx = 1
+                    while p_idx < len(unwrapped):
+                        if unwrapped[p_idx] == "-v" and p_idx + 1 < len(unwrapped):
+                            vname = _extract_var_name_from_token(unwrapped[p_idx + 1])
+                            if vname and _check_env_name_forbidden(
+                                vname,
+                                banned_exact_lower=banned_exact_lower,
+                                banned_prefixes_lower=banned_prefixes_lower,
+                            ):
+                                errors.append(
+                                    f"{rel} ({job_id}): prohibited printf -v target {vname!r}"
+                                )
+                            p_idx += 2
+                            continue
+                        p_idx += 1
+    return errors
+
+
+def _parse_go_test_flags(args: list[str]) -> tuple[str | None, str | None, bool, str | None]:
+    """Parse go test flags under a closed positive allowlist up to --/-args.
+
+    Returns (p_val, timeout_val, disallowed, bad_flag).
+    """
+    p_val: str | None = None
+    timeout_val: str | None = None
+    saw_package = False
+    disallowed = False
+    bad_flag: str | None = None
+
+    idx = 0
+    while idx < len(args):
+        tok = args[idx]
+        if tok in ("--", "-args", "--args"):
+            for rem in args[idx + 1 :]:
+                rn = rem[1:] if rem.startswith("--") else rem
+                if rn in ("-p", "-timeout", "-test.timeout") or rn.startswith(
+                    ("-p=", "-timeout=", "-test.timeout=")
+                ):
+                    disallowed = True
+                    bad_flag = rem
+                    break
+            break
+        if not tok.startswith("-"):
+            saw_package = True
+            idx += 1
+            continue
+        norm = tok[1:] if tok.startswith("--") else tok
+        flag_name, has_eq, eq_val = norm.partition("=")
+        if flag_name == "-p":
+            if saw_package:
+                disallowed = True
+                bad_flag = tok
+                idx += 1 if has_eq else 2
+                continue
+            if has_eq:
+                p_val = eq_val
+                idx += 1
+            elif idx + 1 < len(args):
+                p_val = args[idx + 1]
+                idx += 2
+            else:
+                disallowed = True
+                bad_flag = tok
+                idx += 1
+            continue
+        if flag_name in ("-timeout", "-test.timeout"):
+            if has_eq:
+                timeout_val = eq_val
+                idx += 1
+            elif idx + 1 < len(args):
+                timeout_val = args[idx + 1]
+                idx += 2
+            else:
+                disallowed = True
+                bad_flag = tok
+                idx += 1
+            continue
+        if flag_name in GO_TEST_ALLOWED_VALUE_FLAGS:
+            if has_eq:
+                if not eq_val:
+                    disallowed = True
+                    bad_flag = tok
+                idx += 1
+            elif idx + 1 < len(args):
+                idx += 2
+            else:
+                disallowed = True
+                bad_flag = tok
+                idx += 1
+            continue
+        if not has_eq and flag_name in GO_TEST_ALLOWED_BOOL_FLAGS:
+            idx += 1
+            continue
+        disallowed = True
+        bad_flag = tok
+        idx += 1
+    return p_val, timeout_val, disallowed, bad_flag
+
+
+def _audit_go_test_workflow(
+    rel: str,
+    jobs: dict[object, object],
+    required_job_id: str,
+    *,
+    wf_doc: dict[object, object] | None = None,
+) -> list[str]:
+    """Enforce closed go test allowlist, -p 4, bounded timeout, exhaustive branches & matrix."""
+    errors: list[str] = []
+    req_job = jobs.get(required_job_id)
+    if not isinstance(req_job, dict):
+        errors.append(f"{rel}: missing required Go test job {required_job_id!r}")
+    else:
+        errors.extend(
+            _audit_forbidden_env_for_job(
+                rel,
+                required_job_id,
+                wf_doc,
+                req_job,
+                banned_exact_lower=frozenset({"goflags"}),
+                banned_prefixes_lower=(),
+            )
+        )
+        if req_job.get("runs-on") != "${{ matrix.os }}":
+            errors.append(
+                f"{rel} ({required_job_id}): runs-on must equal '${{{{ matrix.os }}}}' "
+                f"(got {req_job.get('runs-on')!r})"
+            )
+        strat = req_job.get("strategy")
+        matrix = strat.get("matrix") if isinstance(strat, dict) else None
+        matrix_os = matrix.get("os") if isinstance(matrix, dict) else None
+        if matrix_os != REQUIRED_GO_TEST_OS_MATRIX:
+            errors.append(
+                f"{rel} ({required_job_id}): strategy.matrix.os must equal "
+                f"{REQUIRED_GO_TEST_OS_MATRIX!r} (got {matrix_os!r})"
+            )
+        if isinstance(matrix, dict) and matrix.get("exclude"):
+            errors.append(
+                f"{rel} ({required_job_id}): strategy.matrix.exclude is prohibited on Go test gate"
+            )
+
+    saw_valid_required_go_test = False
+    for job_id_obj, job_obj in jobs.items():
+        job_id = str(job_id_obj)
+        if not isinstance(job_obj, dict):
+            continue
+        steps = job_obj.get("steps")
+        if not isinstance(steps, list):
+            continue
+        for step_idx, step in enumerate(steps, 1):
+            if not isinstance(step, dict) or not isinstance(step.get("run"), str):
+                continue
+            step_label = str(step.get("name") or f"step #{step_idx}")
+            step_has_if = _has_step_if(step)
+            parsed = _parse_shell_script_detail(step["run"])
+            valid_top_go_cmds: set[int] = set()
+            valid_if_branch_go_cmds: set[int] = set()
+            step_had_go_test = False
+            for cmd_idx, cmd in enumerate(parsed.commands):
+                if cmd.is_dbl_bracket or not cmd.words:
+                    continue
+                words = _unwrap_command_tokens(list(cmd.words))
+                if len(words) < 2:
+                    continue
+                exe_norm, _ = _normalize_exe_name(words[0])
+                if exe_norm != "go" or words[1] != "test":
+                    continue
+                step_had_go_test = True
+                p_val, timeout_val, disallowed_flag, bad_flag = _parse_go_test_flags(words[2:])
+                flags_ok = True
+                if disallowed_flag:
+                    errors.append(
+                        f"{rel} ({job_id}): prohibited go test flag/placement {bad_flag!r} "
+                        f"(closed allowlist; got {' '.join(words)!r})"
+                    )
+                    flags_ok = False
+                if p_val != "4":
+                    errors.append(
+                        f"{rel} ({job_id}): go test must pass '-p 4' before packages "
+                        f"(got -p={p_val!r} in {' '.join(words)!r})"
+                    )
+                    flags_ok = False
+                if timeout_val is None or not _is_bounded_go_timeout(timeout_val):
+                    errors.append(
+                        f"{rel} ({job_id}): go test must pass a bounded '-timeout' "
+                        f"(0 < duration <= 60m; got -timeout={timeout_val!r} "
+                        f"in {' '.join(words)!r})"
+                    )
+                    flags_ok = False
+                if (
+                    job_id == required_job_id
+                    and flags_ok
+                    and not parsed.errors
+                    and not step_has_if
+                ):
+                    if _is_creditable_cmd(cmd_idx, cmd, expected_if_depth=0):
+                        valid_top_go_cmds.add(cmd_idx)
+                    elif _is_creditable_cmd(cmd_idx, cmd, expected_if_depth=1):
+                        valid_if_branch_go_cmds.add(cmd_idx)
+
+            if job_id == required_job_id and step_had_go_test and step_has_if:
+                errors.append(
+                    f"{rel} ({job_id} -> {step_label}): prohibited step-level 'if:' "
+                    f"on required go test step"
+                )
+            if job_id == required_job_id and not parsed.errors and not step_has_if:
+                if valid_top_go_cmds:
+                    saw_valid_required_go_test = True
+                else:
+                    for stmt in parsed.if_stmts:
+                        if not (
+                            stmt.unconditional_entry
+                            and stmt.has_else
+                            and stmt.pure_test_conditions
+                            and stmt.branch_spans
+                        ):
+                            continue
+                        if all(
+                            any(b_start <= cidx < b_end for cidx in valid_if_branch_go_cmds)
+                            for b_start, b_end in stmt.branch_spans
+                        ):
+                            saw_valid_required_go_test = True
+                            break
+
+    if isinstance(req_job, dict) and not saw_valid_required_go_test:
+        errors.append(
+            f"{rel} ({required_job_id}): missing unconditional (or exhaustive if/else) go test "
+            f"invocation with '-p 4' and bounded '-timeout'"
+        )
+    return errors
+
+
+def _validate_npm_prefix_value(flag: str, val: str) -> str | None:
+    if val not in NPM_ALLOWED_PREFIX_VALUES:
+        return (
+            f"prohibited npm {flag} target {val!r} "
+            f"(closed allowlist: only {sorted(NPM_ALLOWED_PREFIX_VALUES)!r})"
+        )
+    return None
+
+
+def _parse_allowed_npm_cmd(words: list[str]) -> tuple[str | None, str | None]:
+    """Enforce closed positive allowlist on npm invocations in docs jobs.
+
+    Allowed:
+      - npm [safe-flags] ci|clean-install [safe-flags]
+      - npm [safe-flags] run|run-script [safe-value-flags] (build|verify:dist)
+    """
+    idx = 1
+    while idx < len(words) and words[idx].startswith("-"):
+        tok = words[idx]
+        if tok in NPM_ALLOWED_BOOL_FLAGS:
+            idx += 1
+            continue
+        if tok in NPM_ALLOWED_VALUE_FLAGS:
+            if idx + 1 >= len(words) or not words[idx + 1] or words[idx + 1].startswith("-"):
+                return None, f"prohibited npm flag {tok!r} missing value (closed allowlist)"
+            pref_err = _validate_npm_prefix_value(tok, words[idx + 1])
+            if pref_err is not None:
+                return None, pref_err
+            idx += 2
+            continue
+        matched_eq = False
+        for f in NPM_ALLOWED_VALUE_FLAGS:
+            if tok.startswith(f"{f}="):
+                val = tok.split("=", 1)[1]
+                pref_err = _validate_npm_prefix_value(f, val)
+                if pref_err is not None:
+                    return None, pref_err
+                matched_eq = True
+                break
+        if matched_eq:
+            idx += 1
+            continue
+        return None, f"prohibited npm flag {tok!r} (closed allowlist)"
+
+    if idx >= len(words):
+        return None, "missing npm subcommand (closed allowlist)"
+
+    sub = words[idx]
+    rest = words[idx + 1 :]
+    if sub in NPM_ALLOWED_CI_SUBCOMMANDS:
+        r_idx = 0
+        while r_idx < len(rest):
+            tok = rest[r_idx]
+            if tok in NPM_ALLOWED_BOOL_FLAGS:
+                r_idx += 1
+                continue
+            if tok in NPM_ALLOWED_VALUE_FLAGS:
+                if (
+                    r_idx + 1 >= len(rest)
+                    or not rest[r_idx + 1]
+                    or rest[r_idx + 1].startswith("-")
+                ):
+                    return None, f"prohibited npm flag {tok!r} missing value (closed allowlist)"
+                pref_err = _validate_npm_prefix_value(tok, rest[r_idx + 1])
+                if pref_err is not None:
+                    return None, pref_err
+                r_idx += 2
+                continue
+            matched_eq = False
+            for f in NPM_ALLOWED_VALUE_FLAGS:
+                if tok.startswith(f"{f}="):
+                    val = tok.split("=", 1)[1]
+                    pref_err = _validate_npm_prefix_value(f, val)
+                    if pref_err is not None:
+                        return None, pref_err
+                    matched_eq = True
+                    break
+            if matched_eq:
+                r_idx += 1
+                continue
+            return None, f"prohibited npm ci argument/flag {tok!r} (closed allowlist)"
+        return "ci", None
+
+    if sub in NPM_ALLOWED_RUN_SUBCOMMANDS:
+        r_idx = 0
+        while r_idx < len(rest) and rest[r_idx].startswith("-"):
+            tok = rest[r_idx]
+            if tok in NPM_ALLOWED_VALUE_FLAGS:
+                if (
+                    r_idx + 1 >= len(rest)
+                    or not rest[r_idx + 1]
+                    or rest[r_idx + 1].startswith("-")
+                ):
+                    return None, f"prohibited npm flag {tok!r} missing value (closed allowlist)"
+                pref_err = _validate_npm_prefix_value(tok, rest[r_idx + 1])
+                if pref_err is not None:
+                    return None, pref_err
+                r_idx += 2
+                continue
+            matched_eq = False
+            for f in NPM_ALLOWED_VALUE_FLAGS:
+                if tok.startswith(f"{f}="):
+                    val = tok.split("=", 1)[1]
+                    pref_err = _validate_npm_prefix_value(f, val)
+                    if pref_err is not None:
+                        return None, pref_err
+                    matched_eq = True
+                    break
+            if matched_eq:
+                r_idx += 1
+                continue
+            return None, f"prohibited npm run flag {tok!r} (closed allowlist)"
+        if r_idx >= len(rest):
+            return None, "npm run missing target script (closed allowlist)"
+        script_name = rest[r_idx]
+        if script_name not in NPM_ALLOWED_RUN_SCRIPTS:
+            return (
+                None,
+                (
+                    f"prohibited npm run script {script_name!r} "
+                    f"(closed allowlist: only 'build' and 'verify:dist')"
+                ),
+            )
+        if r_idx + 1 != len(rest):
+            extra = " ".join(rest[r_idx + 1 :])
+            return (
+                None,
+                (
+                    f"prohibited extra arguments after 'npm run {script_name}': {extra!r} "
+                    f"(closed allowlist)"
+                ),
+            )
+        return script_name, None
+
+    if sub in NPM_KNOWN_FLOATING_SUBCOMMANDS:
+        return (
+            None,
+            (
+                f"prohibited floating 'npm {sub}' (closed allowlist: only 'npm ci' and "
+                f"'npm run build|verify:dist')"
+            ),
+        )
+    return (
+        None,
+        (
+            f"prohibited npm subcommand 'npm {sub}' (closed allowlist: only 'npm ci' and "
+            f"'npm run build|verify:dist')"
+        ),
+    )
+
+
+def _audit_npm_docs_job(
+    rel: str,
+    job_id: str,
+    job_obj: dict[object, object],
+    *,
+    wf_doc: dict[object, object] | None = None,
+    require_smoke_hardening: bool = False,
+    require_upload_after_verify: bool = False,
+) -> list[str]:
+    """Enforce closed npm allowlist, env bans, strict order, and smoke/pages hardening."""
+    errors: list[str] = []
+    if require_smoke_hardening:
+        perms = job_obj.get("permissions")
+        if perms != {"contents": "read"}:
+            errors.append(
+                f"{rel} ({job_id}): permissions must equal {{'contents': 'read'}} (got {perms!r})"
+            )
+
+    errors.extend(
+        _audit_forbidden_env_for_job(
+            rel,
+            job_id,
+            wf_doc,
+            job_obj,
+            banned_exact_lower=frozenset({"node_options"}),
+            banned_prefixes_lower=("npm_config_",),
+        )
+    )
+
+    steps = job_obj.get("steps")
+    saw_pinned_setup_node = False
+    ci_positions: list[tuple[int, int]] = []
+    build_positions: list[tuple[int, int]] = []
+    verify_positions: list[tuple[int, int]] = []
+    upload_step_indices: list[int] = []
+    run_step_indices: list[int] = []
+    step_cmd_indices: dict[int, list[int]] = {}
+
+    if isinstance(steps, list):
+        for step_idx, step in enumerate(steps):
+            if not isinstance(step, dict):
+                continue
+            step_label = str(step.get("name") or f"step #{step_idx + 1}")
+            step_has_if = _has_step_if(step)
+            uses_val = step.get("uses")
+            if isinstance(uses_val, str):
+                match = USES_PIN_RE.match(uses_val.strip())
+                if (
+                    match
+                    and match.group(1).lower() == "actions/setup-node"
+                    and HEX40_RE.match(match.group(2))
+                ):
+                    if step_has_if:
+                        errors.append(
+                            f"{rel} ({job_id} -> {step_label}): prohibited step-level 'if:' "
+                            f"on actions/setup-node step"
+                        )
+                    else:
+                        saw_pinned_setup_node = True
+                elif (
+                    match
+                    and match.group(1).lower() == "actions/upload-pages-artifact"
+                    and HEX40_RE.match(match.group(2))
+                ):
+                    if step_has_if:
+                        errors.append(
+                            f"{rel} ({job_id} -> {step_label}): prohibited step-level 'if:' "
+                            f"on actions/upload-pages-artifact step"
+                        )
+                    else:
+                        upload_step_indices.append(step_idx)
+                        if require_upload_after_verify:
+                            with_val = step.get("with")
+                            upload_path = (
+                                with_val.get("path") if isinstance(with_val, dict) else None
+                            )
+                            if not (
+                                isinstance(upload_path, str)
+                                and upload_path.strip() in {"site/dist", "./site/dist"}
+                            ):
+                                errors.append(
+                                    f"{rel} ({job_id} -> {step_label}): "
+                                    f"actions/upload-pages-artifact 'with.path' must be "
+                                    f"'site/dist' or './site/dist' (got {upload_path!r})"
+                                )
+            run_val = step.get("run")
+            if not isinstance(run_val, str):
+                continue
+            run_step_indices.append(step_idx)
+            parsed = _parse_shell_script_detail(run_val)
+            step_cmd_indices[step_idx] = list(range(len(parsed.commands)))
+            step_had_npm = False
+            for cmd_idx, cmd in enumerate(parsed.commands):
+                if cmd.is_dbl_bracket or not cmd.words:
+                    continue
+                words = _unwrap_command_tokens(list(cmd.words))
+                if not words:
+                    continue
+                exe_norm, _ = _normalize_exe_name(words[0])
+                if exe_norm in DOCS_BANNED_PKG_MGRS:
+                    errors.append(
+                        f"{rel} ({job_id}): prohibited package manager {exe_norm!r} "
+                        f"in docs job (use pinned 'npm ci' + 'npm run build|verify:dist')"
+                    )
+                    continue
+                if exe_norm != "npm":
+                    continue
+                step_had_npm = True
+                action, err_reason = _parse_allowed_npm_cmd(words)
+                if err_reason is not None:
+                    errors.append(f"{rel} ({job_id}): {err_reason}")
+                    continue
+                if parsed.errors or step_has_if or not _is_creditable_cmd(cmd_idx, cmd):
+                    continue
+                pos = (step_idx, cmd_idx)
+                if action == "ci":
+                    ci_positions.append(pos)
+                elif action == "build":
+                    build_positions.append(pos)
+                elif action == "verify:dist":
+                    verify_positions.append(pos)
+            if step_had_npm and step_has_if:
+                errors.append(
+                    f"{rel} ({job_id} -> {step_label}): prohibited step-level 'if:' "
+                    f"on required docs npm step"
+                )
+
+    if require_smoke_hardening and not saw_pinned_setup_node:
+        errors.append(
+            f"{rel} ({job_id}): missing SHA-pinned actions/setup-node@<40-hex> step"
+        )
+    if not ci_positions:
+        errors.append(f"{rel} ({job_id}): missing deterministic 'npm ci' step")
+    if not build_positions:
+        errors.append(f"{rel} ({job_id}): missing 'npm run build' step")
+    if not verify_positions:
+        errors.append(f"{rel} ({job_id}): missing 'npm run verify:dist' zero-CDN/link gate")
+    if ci_positions and build_positions and verify_positions and not (
+        min(ci_positions) < min(build_positions) and max(build_positions) < max(verify_positions)
+    ):
+        errors.append(
+            f"{rel} ({job_id}): docs commands must execute strictly in order "
+            f"'npm ci' -> 'npm run build' -> 'npm run verify:dist' (no post-verify build)"
+        )
+    if require_upload_after_verify:
+        if not upload_step_indices:
+            errors.append(
+                f"{rel} ({job_id}): missing pinned actions/upload-pages-artifact step"
+            )
+        elif verify_positions:
+            last_verify_step, last_verify_cmd = max(verify_positions)
+            if min(upload_step_indices) <= last_verify_step:
+                errors.append(
+                    f"{rel} ({job_id}): 'npm run verify:dist' must execute strictly before "
+                    f"actions/upload-pages-artifact"
+                )
+            elif any(
+                last_verify_step < r_idx < max(upload_step_indices)
+                for r_idx in run_step_indices
+            ):
+                errors.append(
+                    f"{rel} ({job_id}): prohibited 'run:' step between 'npm run verify:dist' "
+                    f"and actions/upload-pages-artifact"
+                )
+            if any(
+                c_idx > last_verify_cmd
+                for c_idx in step_cmd_indices.get(last_verify_step, ())
+            ):
+                errors.append(
+                    f"{rel} ({job_id}): prohibited command after 'npm run verify:dist' "
+                    f"before actions/upload-pages-artifact"
+                )
+    return errors
+
+
+def _is_strict_nonzero_exit_arg(arg: ast.expr) -> bool:
+    """Return True iff arg is a statically proven non-empty str or non-zero int constant."""
+    if not isinstance(arg, ast.Constant):
+        return False
+    val = arg.value
+    if isinstance(val, bool):
+        return False
+    if isinstance(val, str):
+        return len(val) > 0
+    if isinstance(val, int):
+        return val != 0
+    return False
+
+
+def _is_strict_fail_closed_python_stmt(stmt: ast.stmt) -> bool:
+    """Return True if stmt unambiguously terminates Python with a statically proven failure."""
+    if isinstance(stmt, ast.Raise):
+        exc = stmt.exc
+        if exc is None:
+            return False
+        if isinstance(exc, ast.Name):
+            return exc.id != "SystemExit"
+        if isinstance(exc, ast.Call):
+            chain = _dotted_attr_chain(exc.func)
+            if chain in ("SystemExit", "builtins.SystemExit"):
+                return (
+                    len(exc.args) == 1
+                    and not exc.keywords
+                    and _is_strict_nonzero_exit_arg(exc.args[0])
+                )
+            return True
+        return False
+    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+        chain = _dotted_attr_chain(stmt.value.func)
+        if chain in ("sys.exit", "os._exit"):
+            return (
+                len(stmt.value.args) == 1
+                and not stmt.value.keywords
+                and _is_strict_nonzero_exit_arg(stmt.value.args[0])
+            )
+    return False
+
+
+def _is_any_python_terminating_stmt(stmt: ast.stmt) -> bool:
+    """Return True if top-level stmt exits or raises (even sys.exit(0))."""
+    if isinstance(stmt, ast.Raise):
+        return True
+    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+        chain = _dotted_attr_chain(stmt.value.func)
+        if chain in ("sys.exit", "os._exit"):
+            return True
+    return False
+
+
+def _collect_ast_str_constants(node: ast.AST) -> set[str]:
+    return {
+        sub.value
+        for sub in ast.walk(node)
+        if isinstance(sub, ast.Constant) and isinstance(sub.value, str)
+    }
+
+
+def _eval_const_cmp(left: object, op: ast.cmpop, right: object) -> bool | None:
+    if isinstance(op, ast.Eq):
+        return left == right
+    if isinstance(op, ast.NotEq):
+        return left != right
+    if isinstance(op, ast.Is):
+        return left is right
+    if isinstance(op, ast.IsNot):
+        return left is not right
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        if isinstance(op, ast.Lt):
+            return left < right
+        if isinstance(op, ast.LtE):
+            return left <= right
+        if isinstance(op, ast.Gt):
+            return left > right
+        if isinstance(op, ast.GtE):
+            return left >= right
+    return None
+
+
+def _const_bool_value(expr: ast.expr) -> bool | None:
+    """Return constant boolean truth value if statically determinable, else None."""
+    if isinstance(expr, ast.Constant):
+        return bool(expr.value)
+    if isinstance(expr, ast.Dict):
+        return len(expr.keys) > 0
+    if isinstance(expr, (ast.List, ast.Tuple, ast.Set)):
+        return len(expr.elts) > 0
+    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Not):
+        inner = _const_bool_value(expr.operand)
+        return None if inner is None else (not inner)
+    if isinstance(expr, ast.Compare) and isinstance(expr.left, ast.Constant):
+        cur = expr.left.value
+        for op, comp in zip(expr.ops, expr.comparators, strict=True):
+            if not isinstance(comp, ast.Constant):
+                return None
+            assert_val = _eval_const_cmp(cur, op, comp.value)
+            if assert_val is None:
+                return None
+            if not assert_val:
+                return False
+            cur = comp.value
+        return True
+    if isinstance(expr, ast.BoolOp):
+        vals = [_const_bool_value(v) for v in expr.values]
+        if isinstance(expr.op, ast.And):
+            if any(v is False for v in vals):
+                return False
+            if all(v is True for v in vals):
+                return True
+        elif isinstance(expr.op, ast.Or):
+            if any(v is True for v in vals):
+                return True
+            if all(v is False for v in vals):
+                return False
+    return None
+
+
+def _resolve_expr_strs(node: ast.AST, var_strs: dict[str, set[str]]) -> set[str]:
+    strs = _collect_ast_str_constants(node)
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Name) and sub.id in var_strs:
+            strs.update(var_strs[sub.id])
+    return strs
+
+
+def _is_valid_sbom_python_ast(py_source: str) -> bool:
+    """Verify via executed top-level Python AST that CycloneDX and SPDX are both validated."""
+    try:
+        tree = ast.parse(py_source)
+    except SyntaxError:
+        return False
+
+    json_loads_names: set[str] = set()
+    var_strs: dict[str, set[str]] = {}
+    cdx_json_vars: set[str] = set()
+    spdx_json_vars: set[str] = set()
+    cdx_checked_keys: set[str] = set()
+    spdx_checked_keys: set[str] = set()
+    saw_cdx_json_load = False
+    saw_spdx_json_load = False
+    json_parse_calls = 0
+
+    def record_json_loads(
+        expr: ast.AST,
+        assigned_names: list[str],
+    ) -> None:
+        nonlocal saw_cdx_json_load, saw_spdx_json_load, json_parse_calls
+        for sub in ast.walk(expr):
+            if not isinstance(sub, ast.Call):
+                continue
+            chain = _dotted_attr_chain(sub.func)
+            is_json_load = chain in ("json.loads", "json.load") or (
+                isinstance(sub.func, ast.Name) and sub.func.id in json_loads_names
+            )
+            if not is_json_load or not sub.args:
+                continue
+            arg_strs = _resolve_expr_strs(sub.args[0], var_strs)
+            matched_sbom = False
+            if any(".cdx.json" in s for s in arg_strs):
+                saw_cdx_json_load = True
+                cdx_json_vars.update(assigned_names)
+                matched_sbom = True
+            if any(".spdx.json" in s for s in arg_strs):
+                saw_spdx_json_load = True
+                spdx_json_vars.update(assigned_names)
+                matched_sbom = True
+            if matched_sbom:
+                json_parse_calls += 1
+
+    def _extract_dict_lookup_keys(node: ast.AST, target_vars: set[str]) -> set[str]:
+        keys: set[str] = set()
+        for sub in ast.walk(node):
+            if (
+                isinstance(sub, ast.Call)
+                and isinstance(sub.func, ast.Attribute)
+                and sub.func.attr == "get"
+                and isinstance(sub.func.value, ast.Name)
+                and sub.func.value.id in target_vars
+                and sub.args
+                and isinstance(sub.args[0], ast.Constant)
+                and isinstance(sub.args[0].value, str)
+            ):
+                keys.add(sub.args[0].value)
+            elif (
+                isinstance(sub, ast.Subscript)
+                and isinstance(sub.value, ast.Name)
+                and sub.value.id in target_vars
+                and isinstance(sub.slice, ast.Constant)
+                and isinstance(sub.slice.value, str)
+            ):
+                keys.add(sub.slice.value)
+        return keys
+
+    shadowed_protected = False
+
+    def walk_top_stmts(stmts: list[ast.stmt]) -> bool:
+        """Walk strictly top-level executed statements; return True if execution terminated."""
+        nonlocal shadowed_protected
+        for stmt in stmts:
+            if _is_any_python_terminating_stmt(stmt):
+                return True
+            if isinstance(
+                stmt,
+                (
+                    ast.FunctionDef,
+                    ast.AsyncFunctionDef,
+                    ast.ClassDef,
+                    ast.Try,
+                    ast.For,
+                    ast.AsyncFor,
+                    ast.While,
+                ),
+            ) or type(stmt).__name__ == "TryStar":
+                continue
+            if isinstance(stmt, ast.ImportFrom) and stmt.module == "json":
+                for alias in stmt.names:
+                    if alias.name in ("load", "loads"):
+                        json_loads_names.add(alias.asname or alias.name)
+                continue
+            if isinstance(stmt, ast.Assign):
+                names = [t.id for t in stmt.targets if isinstance(t, ast.Name)]
+                if any(n in SBOM_PROTECTED_NAMES for n in names):
+                    shadowed_protected = True
+                    return True
+                for n in names:
+                    cdx_json_vars.discard(n)
+                    spdx_json_vars.discard(n)
+                resolved = _resolve_expr_strs(stmt.value, var_strs)
+                for n in names:
+                    var_strs[n] = set(resolved)
+                record_json_loads(stmt.value, names)
+                continue
+            if isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                names = [stmt.target.id] if isinstance(stmt.target, ast.Name) else []
+                if any(n in SBOM_PROTECTED_NAMES for n in names):
+                    shadowed_protected = True
+                    return True
+                for n in names:
+                    cdx_json_vars.discard(n)
+                    spdx_json_vars.discard(n)
+                resolved = _resolve_expr_strs(stmt.value, var_strs)
+                for n in names:
+                    var_strs[n] = set(resolved)
+                record_json_loads(stmt.value, names)
+                continue
+            if isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    ctx_strs = _resolve_expr_strs(item.context_expr, var_strs)
+                    if isinstance(item.optional_vars, ast.Name):
+                        var_strs[item.optional_vars.id] = set(ctx_strs)
+                if walk_top_stmts(stmt.body):
+                    return True
+                continue
+            if isinstance(stmt, ast.If):
+                # Do NOT recurse into If.body / If.orelse; credit only top-level single-stmt exits.
+                if _const_bool_value(stmt.test) is not None:
+                    continue
+                body_fails = len(stmt.body) == 1 and _is_strict_fail_closed_python_stmt(
+                    stmt.body[0]
+                )
+                else_fails = len(stmt.orelse) == 1 and _is_strict_fail_closed_python_stmt(
+                    stmt.orelse[0]
+                )
+                if body_fails or else_fails:
+                    test_strs = _collect_ast_str_constants(stmt.test)
+                    cdx_lookups = _extract_dict_lookup_keys(stmt.test, cdx_json_vars)
+                    spdx_lookups = _extract_dict_lookup_keys(stmt.test, spdx_json_vars)
+                    cdx_checked_keys.update(cdx_lookups)
+                    if "bomFormat" in cdx_lookups and "CycloneDX" in test_strs:
+                        cdx_checked_keys.add("CycloneDX")
+                    spdx_checked_keys.update(spdx_lookups)
+                continue
+        return False
+
+    walk_top_stmts(tree.body)
+    return (
+        not shadowed_protected
+        and saw_cdx_json_load
+        and saw_spdx_json_load
+        and json_parse_calls >= 2
+        and {"bomFormat", "CycloneDX", "components"}.issubset(cdx_checked_keys)
+        and {"spdxVersion", "packages"}.issubset(spdx_checked_keys)
+    )
+
+
+def _extract_python_inline_source(
+    cmd: _ShellCommand,
+    words: list[str],
+    parsed: _ParsedShellScript,
+) -> str | None:
+    """Extract inline Python source under a closed CLI allowlist and last-stdin redirection check."""
+    args = words[1:]
+    idx = 0
+    reads_stdin = True
+    while idx < len(args):
+        tok = args[idx]
+        if tok == "-":
+            reads_stdin = True
+            break
+        if tok == "-c":
+            if idx + 1 >= len(args):
+                return None
+            return args[idx + 1]
+        if tok in PYTHON_ALLOWED_BOOL_FLAGS:
+            idx += 1
+            continue
+        return None
+    if reads_stdin:
+        stdin_redirs = [
+            redir
+            for redir in cmd.redirections
+            if redir.fd in ("", "0") and redir.op in ("<", "<<", "<<-", "<<<", "<&", "<>")
+        ]
+        if not stdin_redirs:
+            return None
+        last_stdin = stdin_redirs[-1]
+        if (
+            last_stdin.op in ("<<", "<<-")
+            and last_stdin.heredoc_id is not None
+            and 0 <= last_stdin.heredoc_id < len(parsed.heredoc_bodies)
+        ):
+            return parsed.heredoc_bodies[last_stdin.heredoc_id]
+    return None
+
+
+def _audit_sbom_validation(
+    rel: str,
+    job_id: str,
+    steps: list[object],
+    *,
+    require_before_sha256sums: bool,
+) -> list[str]:
+    """Verify non-empty CycloneDX+SPDX JSON validation runs after generation & before SHA256SUMS."""
+    errors: list[str] = []
+    cdx_gen_idx: int | None = None
+    spdx_gen_idx: int | None = None
+    sbom_verify_pos: tuple[int, int] | None = None
+    sha256sums_pos: tuple[int, int] | None = None
+
+    for step_idx, step in enumerate(steps):
+        if not isinstance(step, dict):
+            continue
+        step_label = str(step.get("name") or f"step #{step_idx + 1}")
+        step_has_if = _has_step_if(step)
+        uses_val = step.get("uses")
+        with_val = step.get("with")
+        if (
+            isinstance(uses_val, str)
+            and uses_val.strip().lower().startswith("anchore/sbom-action@")
+            and isinstance(with_val, dict)
+        ):
+            if step_has_if:
+                errors.append(
+                    f"{rel} ({job_id} -> {step_label}): prohibited step-level 'if:' "
+                    f"on SBOM generation step"
+                )
+            else:
+                fmt = str(with_val.get("format", "")).strip().lower()
+                if fmt == "cyclonedx-json":
+                    cdx_gen_idx = step_idx
+                elif fmt == "spdx-json":
+                    spdx_gen_idx = step_idx
+
+        run_val = step.get("run")
+        if not isinstance(run_val, str):
+            continue
+        parsed = _parse_shell_script_detail(run_val)
+        for cmd_idx, cmd in enumerate(parsed.commands):
+            if cmd.is_dbl_bracket or not cmd.words:
+                continue
+            words = _unwrap_command_tokens(list(cmd.words))
+            if not words:
+                continue
+            exe_norm, _ = _normalize_exe_name(words[0])
+            if (
+                sha256sums_pos is None
+                and not step_has_if
+                and not parsed.errors
+                and _is_creditable_cmd(cmd_idx, cmd)
+                and exe_norm == "sha256sum"
+                and any(
+                    r.op in (">", ">|", ">>") and "SHA256SUMS" in r.target
+                    for r in cmd.redirections
+                )
+            ):
+                sha256sums_pos = (step_idx, cmd_idx)
+
+            if (
+                not parsed.errors
+                and _is_creditable_cmd(cmd_idx, cmd)
+                and _is_python_exe(words[0])
+            ):
+                py_src = _extract_python_inline_source(cmd, words, parsed)
+                if py_src is not None and _is_valid_sbom_python_ast(py_src):
+                    if step_has_if:
+                        errors.append(
+                            f"{rel} ({job_id} -> {step_label}): prohibited step-level 'if:' "
+                            f"on SBOM validation step"
+                        )
+                    else:
+                        sbom_verify_pos = (step_idx, cmd_idx)
+
+    if cdx_gen_idx is None or spdx_gen_idx is None:
+        errors.append(
+            f"{rel} ({job_id}): missing CycloneDX and/or SPDX anchore/sbom-action generation step"
+        )
+    if sbom_verify_pos is None:
+        errors.append(
+            f"{rel} ({job_id}): missing fail-closed non-empty CycloneDX & SPDX JSON SBOM "
+            f"validation step (checking bomFormat/CycloneDX/components/spdxVersion/packages)"
+        )
+    else:
+        if (
+            cdx_gen_idx is not None
+            and spdx_gen_idx is not None
+            and sbom_verify_pos[0] <= max(cdx_gen_idx, spdx_gen_idx)
+        ):
+            errors.append(
+                f"{rel} ({job_id}): non-empty SBOM validation must execute after both "
+                f"CycloneDX and SPDX generation steps"
+            )
+        if require_before_sha256sums:
+            if sha256sums_pos is None:
+                errors.append(f"{rel} ({job_id}): missing SHA256SUMS generation command")
+            elif not (sbom_verify_pos < sha256sums_pos):
+                errors.append(
+                    f"{rel} ({job_id}): non-empty SBOM validation must execute strictly before "
+                    f"SHA256SUMS generation"
+                )
+    return errors
+
+
+def _parse_tar_creation_flags(
+    args: list[str],
+) -> tuple[bool, str | None, str | None, bool, bool, str | None]:
+    """Parse tar args under a closed positive flag allowlist.
+
+    Returns (is_create, owner, group, has_numeric_owner, disallowed, bad_tok).
+    """
+    is_create = False
+    owner: str | None = None
+    group: str | None = None
+    has_numeric_owner = False
+    disallowed = False
+    bad_tok: str | None = None
+    short_val_flags = frozenset({"f", "C"})
+
+    idx = 0
+    while idx < len(args):
+        tok = args[idx]
+        if tok == "--":
+            break
+        if tok == "--create":
+            is_create = True
+            idx += 1
+            continue
+        if tok == "--numeric-owner":
+            has_numeric_owner = True
+            idx += 1
+            continue
+        if tok == "--gzip":
+            idx += 1
+            continue
+        if tok == "--owner":
+            if idx + 1 < len(args):
+                owner = args[idx + 1]
+                idx += 2
+            else:
+                disallowed = True
+                bad_tok = tok
+                idx += 1
+            continue
+        if tok.startswith("--owner="):
+            owner = tok.split("=", 1)[1]
+            idx += 1
+            continue
+        if tok == "--group":
+            if idx + 1 < len(args):
+                group = args[idx + 1]
+                idx += 2
+            else:
+                disallowed = True
+                bad_tok = tok
+                idx += 1
+            continue
+        if tok.startswith("--group="):
+            group = tok.split("=", 1)[1]
+            idx += 1
+            continue
+        if tok in ("-C", "--directory", "-f", "--file"):
+            if idx + 1 < len(args):
+                idx += 2
+            else:
+                disallowed = True
+                bad_tok = tok
+                idx += 1
+            continue
+        if tok.startswith(("--directory=", "--file=")):
+            idx += 1
+            continue
+        if tok.startswith("--"):
+            disallowed = True
+            bad_tok = tok
+            idx += 1
+            continue
+        if tok.startswith("-") and len(tok) > 1:
+            flags = tok[1:]
+            consume_next = False
+            for f_idx, ch in enumerate(flags):
+                if ch == "c":
+                    is_create = True
+                elif ch in short_val_flags:
+                    if f_idx == len(flags) - 1:
+                        consume_next = True
+                    break
+                elif ch not in TAR_ALLOWED_SHORT_CREATE_CHARS and ch not in (
+                    TAR_ALLOWED_SHORT_NONCREATE_CHARS
+                ):
+                    disallowed = True
+                    bad_tok = tok
+                    break
+            idx += 2 if consume_next else 1
+            continue
+        if idx == 0 and not tok.startswith("-") and "c" in tok and "x" not in tok:
+            is_create = True
+            if not set(tok).issubset(TAR_ALLOWED_SHORT_CREATE_CHARS):
+                disallowed = True
+                bad_tok = tok
+            idx += 2 if tok.endswith(("f", "C")) else 1
+            continue
+        idx += 1
+    return is_create, owner, group, has_numeric_owner, disallowed, bad_tok
+
+
+def _audit_zip_flags(args: list[str]) -> tuple[bool, bool, str | None]:
+    """Validate zip flags against a closed positive allowlist (-q, -r, -X, -0..-9).
+
+    Returns (has_no_extra, disallowed, bad_tok).
+    """
+    has_no_extra = False
+    disallowed = False
+    bad_tok: str | None = None
+    for tok in args:
+        if tok == "--":
+            break
+        if tok == "--no-extra":
+            has_no_extra = True
+            continue
+        if tok in ("--quiet", "--recurse-paths"):
+            continue
+        if tok.startswith("--"):
+            disallowed = True
+            bad_tok = tok
+            continue
+        if tok == "-":
+            disallowed = True
+            bad_tok = tok
+            continue
+        if tok.startswith("-") and len(tok) > 1:
+            short = tok[1:]
+            if not all(ch in ZIP_ALLOWED_SHORT_CHARS for ch in short):
+                disallowed = True
+                bad_tok = tok
+                continue
+            if "X" in short:
+                has_no_extra = True
+            continue
+    return has_no_extra, disallowed, bad_tok
+
+
+def _has_stage_assignment(cmd: _ShellCommand, words: list[str]) -> bool:
+    for assign in cmd.assignments:
+        if _extract_var_name_from_token(assign) == "stage":
+            return True
+    if words:
+        exe_norm, _ = _normalize_exe_name(words[0])
+        if exe_norm in SHELL_DECL_BUILTINS or exe_norm == "read":
+            for arg in words[1:]:
+                if not arg.startswith("-") and _extract_var_name_from_token(arg) == "stage":
+                    return True
+    return False
+
+
+def _token_touches_stage_or_glob(tok: str) -> bool:
+    if any(ch in tok for ch in ("*", "?", "[")):
+        return True
+    if "stage" in tok:
+        return True
+    return any(tok == name or tok.endswith(f"/{name}") for name in ("pqcmap", "LICENSE", "README.md"))
+
+
+def _audit_release_tarball_step(
+    rel: str,
+    job_id: str,
+    steps: list[object],
+) -> list[str]:
+    """Enforce chmod 0755/0644 (with complete invalidation), closed tar allowlist, and zip -X."""
+    errors: list[str] = []
+    saw_valid_tar = False
+    emitted_tar_error = False
+    saw_valid_zip = False
+    emitted_zip_error = False
+
+    for step_idx, step in enumerate(steps):
+        if not isinstance(step, dict) or not isinstance(step.get("run"), str):
+            continue
+        step_label = str(step.get("name") or f"step #{step_idx + 1}")
+        step_has_if = _has_step_if(step)
+        parsed = _parse_shell_script_detail(step["run"])
+        has_chmod_pqcmap = False
+        has_chmod_license = False
+        has_chmod_readme = False
+
+        for cmd_idx, cmd in enumerate(parsed.commands):
+            if cmd.is_dbl_bracket:
+                continue
+            words = _unwrap_command_tokens(list(cmd.words)) if cmd.words else []
+            if _has_stage_assignment(cmd, words):
+                has_chmod_pqcmap = False
+                has_chmod_license = False
+                has_chmod_readme = False
+            if not words:
+                continue
+            exe_norm, _ = _normalize_exe_name(words[0])
+            if exe_norm == "chmod":
+                c_idx = 1
+                has_any_flag = False
+                while c_idx < len(words) and words[c_idx].startswith("-"):
+                    if words[c_idx] == "--":
+                        c_idx += 1
+                        break
+                    has_any_flag = True
+                    c_idx += 1
+                if has_any_flag or c_idx + 1 >= len(words):
+                    has_chmod_pqcmap = False
+                    has_chmod_license = False
+                    has_chmod_readme = False
+                    continue
+                mode = words[c_idx]
+                targets = words[c_idx + 1 :]
+                has_glob = any(any(ch in t for ch in ("*", "?", "[")) for t in targets)
+                creditable = (
+                    not parsed.errors
+                    and not step_has_if
+                    and _is_creditable_cmd(cmd_idx, cmd, allow_nonempty_for=True)
+                )
+                if has_glob:
+                    has_chmod_pqcmap = False
+                    has_chmod_license = False
+                    has_chmod_readme = False
+                elif mode in ("0755", "755") and all(
+                    t == "pqcmap" or t.endswith("/pqcmap") for t in targets
+                ):
+                    if creditable:
+                        has_chmod_pqcmap = True
+                elif mode in ("0644", "644") and all(
+                    t in ("LICENSE", "README.md") or t.endswith(("/LICENSE", "/README.md"))
+                    for t in targets
+                ):
+                    if creditable:
+                        if any(t == "LICENSE" or t.endswith("/LICENSE") for t in targets):
+                            has_chmod_license = True
+                        if any(t == "README.md" or t.endswith("/README.md") for t in targets):
+                            has_chmod_readme = True
+                else:
+                    has_chmod_pqcmap = False
+                    has_chmod_license = False
+                    has_chmod_readme = False
+                continue
+
+            if exe_norm in ("install", "cp", "mv", "rm"):
+                arg_tokens = [t for t in words[1:] if not t.startswith("-")]
+                if any(_token_touches_stage_or_glob(t) for t in arg_tokens):
+                    has_chmod_pqcmap = False
+                    has_chmod_license = False
+                    has_chmod_readme = False
+                continue
+
+            if exe_norm == "zip":
+                has_no_extra, zip_disallowed, zip_bad = _audit_zip_flags(words[1:])
+                if zip_disallowed:
+                    errors.append(
+                        f"{rel} ({job_id}): prohibited release zip flag {zip_bad!r} "
+                        f"(closed allowlist; got {' '.join(words)!r})"
+                    )
+                    emitted_zip_error = True
+                elif not has_no_extra:
+                    errors.append(
+                        f"{rel} ({job_id}): release zip creation must pass '-X' "
+                        f"to strip host UID/GID extra attributes (got {' '.join(words)!r})"
+                    )
+                    emitted_zip_error = True
+                elif step_has_if:
+                    errors.append(
+                        f"{rel} ({job_id} -> {step_label}): prohibited step-level 'if:' "
+                        f"on release zip packaging step"
+                    )
+                    emitted_zip_error = True
+                elif not parsed.errors and _is_creditable_cmd(
+                    cmd_idx, cmd, allow_nonempty_for=True
+                ):
+                    saw_valid_zip = True
+                continue
+
+            if exe_norm != "tar":
+                continue
+            is_create, owner, group, has_numeric, tar_disallowed, tar_bad = (
+                _parse_tar_creation_flags(words[1:])
+            )
+            if not is_create:
+                continue
+            tar_ok = True
+            if tar_disallowed:
+                if tar_bad is not None and (
+                    tar_bad == "--mode" or tar_bad.startswith("--mode=")
+                ):
+                    errors.append(
+                        f"{rel} ({job_id}): release tar creation must not override "
+                        f"staged permissions with '--mode' (got {' '.join(words)!r})"
+                    )
+                else:
+                    errors.append(
+                        f"{rel} ({job_id}): prohibited release tar flag {tar_bad!r} "
+                        f"(closed allowlist; got {' '.join(words)!r})"
+                    )
+                tar_ok = False
+                emitted_tar_error = True
+            if owner != "0" or group != "0" or not has_numeric:
+                errors.append(
+                    f"{rel} ({job_id}): release tar creation must pass "
+                    f"'--owner=0 --group=0 --numeric-owner' (got {' '.join(words)!r})"
+                )
+                tar_ok = False
+                emitted_tar_error = True
+            if not (has_chmod_pqcmap and has_chmod_license and has_chmod_readme):
+                errors.append(
+                    f"{rel} ({job_id}): release tar creation must be preceded by explicit "
+                    f"'chmod 0755 .../pqcmap' and 'chmod 0644 .../LICENSE .../README.md'"
+                )
+                tar_ok = False
+                emitted_tar_error = True
+            if step_has_if:
+                errors.append(
+                    f"{rel} ({job_id} -> {step_label}): prohibited step-level 'if:' "
+                    f"on release tar packaging step"
+                )
+                tar_ok = False
+                emitted_tar_error = True
+            if tar_ok and not parsed.errors and _is_creditable_cmd(
+                cmd_idx, cmd, allow_nonempty_for=True
+            ):
+                saw_valid_tar = True
+            has_chmod_pqcmap = False
+            has_chmod_license = False
+            has_chmod_readme = False
+
+    if not saw_valid_tar and not emitted_tar_error:
+        errors.append(
+            f"{rel} ({job_id}): missing normalized release tarball creation step "
+            f"(chmod 0755/0644 + tar --owner=0 --group=0 --numeric-owner)"
+        )
+    if not saw_valid_zip and not emitted_zip_error:
+        errors.append(
+            f"{rel} ({job_id}): missing normalized Windows release zip creation step ('zip ... -X')"
+        )
+    return errors
+
+
+def _parse_grep_version_flags(
+    exe_norm: str,
+    args: list[str],
+) -> tuple[bool, bool, bool, list[str]]:
+    """Parse grep args under a closed flag allowlist (-F, -q, -e only; zero file operands).
+
+    Returns (fixed_strings, quiet, disallowed, patterns).
+    """
+    fixed_strings = exe_norm == "fgrep"
+    quiet = False
+    disallowed = False
+    patterns: list[str] = []
+    positional: list[str] = []
+    used_e_flag = False
+    idx = 0
+    end_of_opts = False
+    while idx < len(args):
+        tok = args[idx]
+        if end_of_opts:
+            positional.append(tok)
+            idx += 1
+            continue
+        if tok == "--":
+            end_of_opts = True
+            idx += 1
+            continue
+        if tok == "--fixed-strings":
+            fixed_strings = True
+            idx += 1
+            continue
+        if tok in ("--quiet", "--silent"):
+            quiet = True
+            idx += 1
+            continue
+        if tok == "--regexp":
+            used_e_flag = True
+            if idx + 1 < len(args):
+                patterns.append(args[idx + 1])
+                idx += 2
+            else:
+                disallowed = True
+                idx += 1
+            continue
+        if tok.startswith("--regexp="):
+            used_e_flag = True
+            patterns.append(tok.split("=", 1)[1])
+            idx += 1
+            continue
+        if tok.startswith("--"):
+            disallowed = True
+            idx += 1
+            continue
+        if tok.startswith("-") and len(tok) > 1:
+            short = tok[1:]
+            s_idx = 0
+            while s_idx < len(short):
+                ch = short[s_idx]
+                if ch == "F":
+                    fixed_strings = True
+                elif ch == "q":
+                    quiet = True
+                elif ch == "e":
+                    used_e_flag = True
+                    if s_idx + 1 < len(short):
+                        patterns.append(short[s_idx + 1 :])
+                    elif idx + 1 < len(args):
+                        idx += 1
+                        patterns.append(args[idx])
+                    else:
+                        disallowed = True
+                    break
+                else:
+                    disallowed = True
+                    break
+                s_idx += 1
+            idx += 1
+            continue
+        positional.append(tok)
+        idx += 1
+
+    if used_e_flag:
+        if positional:
+            disallowed = True
+    else:
+        if len(positional) == 1:
+            patterns.append(positional[0])
+        else:
+            disallowed = True
+    return fixed_strings, quiet, disallowed, patterns
+
+
+def _is_extracted_binary_version_lhs(prev_words: list[str]) -> bool:
+    return (
+        len(prev_words) == 2
+        and prev_words[1] == "version"
+        and prev_words[0] in ALLOWED_SMOKE_EXTRACTED_BINS
+    )
+
+
+def _audit_smoke_test_artifacts_job(
+    rel: str,
+    jobs: dict[object, object],
+    *,
+    wf_doc: dict[object, object] | None = None,
+    require_os_matrix: bool = True,
+) -> list[str]:
     errors: list[str] = []
     smoke_job = jobs.get("smoke-test-artifacts")
     smoke_steps = smoke_job.get("steps") if isinstance(smoke_job, dict) else None
     if not isinstance(smoke_steps, list):
         return [f"{rel}: missing 'smoke-test-artifacts' steps"]
 
+    if isinstance(smoke_job, dict):
+        errors.extend(
+            _audit_forbidden_env_for_job(
+                rel,
+                "smoke-test-artifacts",
+                wf_doc,
+                smoke_job,
+                banned_exact_lower=frozenset({"grep_options"}),
+                banned_prefixes_lower=(),
+            )
+        )
+
+    if require_os_matrix and isinstance(smoke_job, dict):
+        if smoke_job.get("runs-on") != "${{ matrix.os }}":
+            errors.append(
+                f"{rel} (smoke-test-artifacts): runs-on must equal '${{{{ matrix.os }}}}' "
+                f"(got {smoke_job.get('runs-on')!r})"
+            )
+        strat = smoke_job.get("strategy")
+        matrix = strat.get("matrix") if isinstance(strat, dict) else None
+        include = matrix.get("include") if isinstance(matrix, dict) else None
+        smoke_oses: set[str] = set()
+        if isinstance(include, list):
+            for entry in include:
+                if isinstance(entry, dict) and isinstance(entry.get("os"), str):
+                    smoke_oses.add(entry["os"])
+        if smoke_oses != REQUIRED_SMOKE_OS_SET:
+            errors.append(
+                f"{rel} (smoke-test-artifacts): strategy.matrix.include os set must equal "
+                f"{sorted(REQUIRED_SMOKE_OS_SET)!r} (got {sorted(smoke_oses)!r})"
+            )
+        if isinstance(matrix, dict) and matrix.get("exclude"):
+            errors.append(
+                f"{rel} (smoke-test-artifacts): strategy.matrix.exclude is prohibited on smoke gate"
+            )
+
     setup_python_ids: set[str] = set()
     has_bound_py_bin_step = False
-    for step in smoke_steps:
+    has_anchored_version_grep = False
+    emitted_version_grep_error = False
+    for step_idx, step in enumerate(smoke_steps):
         if not isinstance(step, dict):
             continue
+        step_label = str(step.get("name") or f"step #{step_idx + 1}")
+        step_has_if = _has_step_if(step)
         uses_val = step.get("uses")
         if (
             isinstance(uses_val, str)
             and uses_val.strip().lower().startswith("actions/setup-python@")
         ):
-            step_id = step.get("id")
-            if isinstance(step_id, str) and step_id.strip():
-                setup_python_ids.add(step_id.strip())
-            else:
+            if step_has_if:
                 errors.append(
-                    f"{rel} (smoke-test-artifacts): actions/setup-python step must declare 'id'"
+                    f"{rel} (smoke-test-artifacts -> {step_label}): prohibited step-level 'if:' "
+                    f"on actions/setup-python step"
                 )
+            else:
+                step_id = step.get("id")
+                if isinstance(step_id, str) and step_id.strip():
+                    setup_python_ids.add(step_id.strip())
+                else:
+                    errors.append(
+                        f"{rel} (smoke-test-artifacts): actions/setup-python step must declare 'id'"
+                    )
         run_val = step.get("run")
         if not isinstance(run_val, str):
             continue
         parsed_run = _parse_shell_script_detail(run_val)
+        for cmd_idx, cmd in enumerate(parsed_run.commands):
+            if cmd.is_dbl_bracket or not cmd.words or cmd.prev_op != "|" or cmd_idx == 0:
+                continue
+            words = _unwrap_command_tokens(list(cmd.words))
+            if not words:
+                continue
+            exe_norm, _ = _normalize_exe_name(words[0])
+            if exe_norm not in ("grep", "fgrep"):
+                continue
+            prev_cmd = parsed_run.commands[cmd_idx - 1]
+            prev_words = _unwrap_command_tokens(list(prev_cmd.words))
+            if not _is_extracted_binary_version_lhs(prev_words):
+                if "version" in prev_words[1:]:
+                    errors.append(
+                        f"{rel} (smoke-test-artifacts): version smoke check LHS must invoke "
+                        f"the extracted binary '<extracted>/$BIN_NAME version' "
+                        f"(got {' '.join(prev_words)!r})"
+                    )
+                    emitted_version_grep_error = True
+                continue
+            if cmd.redirections:
+                errors.append(
+                    f"{rel} (smoke-test-artifacts): version smoke check grep must not have "
+                    f"redirections (got {' '.join(words)!r})"
+                )
+                emitted_version_grep_error = True
+                continue
+            if any(
+                (
+                    r.op in (">", ">|", ">>", ">&", "<>", "&>", "&>>")
+                    and r.fd in ("", "1", "&")
+                )
+                or r.op in ("&>", "&>>")
+                for r in prev_cmd.redirections
+            ):
+                errors.append(
+                    f"{rel} (smoke-test-artifacts): version smoke check binary must not "
+                    f"redirect stdout (got {' '.join(prev_words)!r})"
+                )
+                emitted_version_grep_error = True
+                continue
+            fixed, quiet, disallowed, patterns = _parse_grep_version_flags(exe_norm, words[1:])
+            anchored_ok = (
+                fixed
+                and quiet
+                and not disallowed
+                and len(patterns) == 1
+                and patterns[0] in ("pqcmap ${VERSION} ", "pqcmap $VERSION ")
+            )
+            if not anchored_ok:
+                errors.append(
+                    f"{rel} (smoke-test-artifacts): version smoke check must use anchored "
+                    f"fixed-string 'grep -Fq \"pqcmap ${{VERSION}} \"' with closed flags and "
+                    f"zero file operands (got {' '.join(words)!r})"
+                )
+                emitted_version_grep_error = True
+                continue
+            if step_has_if:
+                errors.append(
+                    f"{rel} (smoke-test-artifacts -> {step_label}): prohibited step-level 'if:' "
+                    f"on version smoke check step"
+                )
+                emitted_version_grep_error = True
+                continue
+            next_is_pipe = (
+                cmd_idx + 1 < len(parsed_run.commands)
+                and parsed_run.commands[cmd_idx + 1].prev_op in ("|", "|&")
+            )
+            prev_creditable = _is_creditable_cmd(
+                cmd_idx - 1,
+                prev_cmd,
+                allow_input_pipe=True,
+                next_is_pipe=False,
+            )
+            if (
+                not parsed_run.errors
+                and prev_creditable
+                and _is_creditable_cmd(
+                    cmd_idx,
+                    cmd,
+                    allow_input_pipe=True,
+                    next_is_pipe=next_is_pipe,
+                )
+            ):
+                has_anchored_version_grep = True
+
         if not _parsed_mentions_text(parsed_run, "PY_BIN"):
             continue
         if _has_py_bin_shell_assignment(parsed_run):
@@ -3511,7 +5778,8 @@ def _audit_smoke_test_artifacts_job(rel: str, jobs: dict[object, object]) -> lis
             norm_actual = re.sub(r"\s+", " ", py_bin_env)
             if norm_actual == expected_expr:
                 matched_id = True
-                has_bound_py_bin_step = True
+                if not step_has_if:
+                    has_bound_py_bin_step = True
                 break
         if not matched_id:
             errors.append(
@@ -3525,6 +5793,159 @@ def _audit_smoke_test_artifacts_job(rel: str, jobs: dict[object, object]) -> lis
         errors.append(
             f"{rel} (smoke-test-artifacts): missing verification step using "
             f"env.PY_BIN from setup-python outputs.python-path"
+        )
+    if not has_anchored_version_grep and not emitted_version_grep_error:
+        errors.append(
+            f"{rel} (smoke-test-artifacts): missing anchored fixed-string version smoke check "
+            f"('grep -Fq \"pqcmap ${{VERSION}} \"')"
+        )
+    return errors
+
+
+def _audit_shellcheck_targets(
+    rel: str,
+    jobs: dict[object, object],
+    *,
+    wf_doc: dict[object, object] | None = None,
+) -> list[str]:
+    """Positive shellcheck gate: require creditable scripts/*.sh + docs/demo/*.sh; closed flags."""
+    errors: list[str] = []
+    saw_valid_shellcheck = False
+    is_release_rel = rel.endswith(("release.yml", "release.yaml"))
+    for job_id_obj, job_obj in jobs.items():
+        job_id = str(job_id_obj)
+        if not isinstance(job_obj, dict) or not isinstance(job_obj.get("steps"), list):
+            continue
+        errors.extend(
+            _audit_forbidden_env_for_job(
+                rel,
+                job_id,
+                wf_doc,
+                job_obj,
+                banned_exact_lower=frozenset({"shellcheck_opts"}),
+                banned_prefixes_lower=(),
+            )
+        )
+        raw_job_if = job_obj.get("if")
+        job_if_allowed = raw_job_if is None or (
+            is_release_rel
+            and isinstance(raw_job_if, str)
+            and raw_job_if.strip() == RELEASE_TAG_JOB_IF
+        )
+        for step_idx, step in enumerate(job_obj["steps"]):
+            if not isinstance(step, dict) or not isinstance(step.get("run"), str):
+                continue
+            step_label = str(step.get("name") or f"step #{step_idx + 1}")
+            step_has_if = _has_step_if(step)
+            parsed = _parse_shell_script_detail(step["run"])
+            for cmd_idx, cmd in enumerate(parsed.commands):
+                if cmd.is_dbl_bracket or not cmd.words:
+                    continue
+                words = _unwrap_command_tokens(list(cmd.words))
+                if not words:
+                    continue
+                exe_norm, _ = _normalize_exe_name(words[0])
+                if exe_norm != "shellcheck":
+                    continue
+                args = words[1:]
+                has_bad_flag = False
+                has_norc = False
+                a_idx = 0
+                targets: list[str] = []
+                while a_idx < len(args):
+                    tok = args[a_idx]
+                    if tok == "--":
+                        targets.extend(args[a_idx + 1 :])
+                        break
+                    if tok in SHELLCHECK_ALLOWED_VALUE_FLAGS:
+                        if a_idx + 1 >= len(args):
+                            errors.append(
+                                f"{rel} ({job_id}): shellcheck flag {tok!r} missing value"
+                            )
+                            has_bad_flag = True
+                            a_idx += 1
+                        else:
+                            a_idx += 2
+                        continue
+                    if tok in SHELLCHECK_ALLOWED_BOOL_FLAGS:
+                        if tok == "--norc":
+                            has_norc = True
+                        a_idx += 1
+                        continue
+                    if tok.startswith("--"):
+                        flag_name, has_eq, eq_val = tok.partition("=")
+                        if has_eq and flag_name in SHELLCHECK_ALLOWED_VALUE_FLAGS and eq_val:
+                            a_idx += 1
+                            continue
+                        errors.append(
+                            f"{rel} ({job_id}): prohibited shellcheck flag {tok!r} "
+                            f"(closed allowlist)"
+                        )
+                        has_bad_flag = True
+                        a_idx += 1
+                        continue
+                    if tok.startswith("-") and len(tok) > 1:
+                        short = tok[1:]
+                        consume_next = False
+                        bad_short = False
+                        for s_idx, ch in enumerate(short):
+                            if ch in SHELLCHECK_ALLOWED_SHORT_VAL:
+                                if s_idx == len(short) - 1:
+                                    consume_next = True
+                                break
+                            if ch not in SHELLCHECK_ALLOWED_SHORT_BOOL:
+                                bad_short = True
+                                break
+                        if bad_short:
+                            errors.append(
+                                f"{rel} ({job_id}): prohibited shellcheck flag {tok!r} "
+                                f"(closed allowlist)"
+                            )
+                            has_bad_flag = True
+                            a_idx += 2 if tok in ("-e", "-S", "-i") else 1
+                            continue
+                        a_idx += 2 if consume_next else 1
+                        continue
+                    targets.append(tok)
+                    a_idx += 1
+
+                if "docs/demo/demo-env.sh" in targets and "docs/demo/*.sh" not in targets:
+                    errors.append(
+                        f"{rel} ({job_id}): shellcheck must target 'docs/demo/*.sh' "
+                        f"rather than single file 'docs/demo/demo-env.sh'"
+                    )
+                if "scripts/run-pqcmap-lab.sh" in targets and "scripts/*.sh" not in targets:
+                    errors.append(
+                        f"{rel} ({job_id}): shellcheck must target 'scripts/*.sh' "
+                        f"rather than single file 'scripts/run-pqcmap-lab.sh'"
+                    )
+                if not has_norc:
+                    errors.append(
+                        f"{rel} ({job_id}): shellcheck must pass '--norc' to ignore rc files"
+                    )
+                if step_has_if:
+                    errors.append(
+                        f"{rel} ({job_id} -> {step_label}): prohibited step-level 'if:' "
+                        f"on shellcheck step"
+                    )
+                elif not job_if_allowed:
+                    errors.append(
+                        f"{rel} ({job_id}): unauthorized job-level 'if: {raw_job_if!r}' "
+                        f"on shellcheck job"
+                    )
+                elif (
+                    not parsed.errors
+                    and not has_bad_flag
+                    and has_norc
+                    and "scripts/*.sh" in targets
+                    and "docs/demo/*.sh" in targets
+                    and _is_creditable_cmd(cmd_idx, cmd)
+                ):
+                    saw_valid_shellcheck = True
+    if not saw_valid_shellcheck:
+        errors.append(
+            f"{rel}: missing creditable shellcheck step covering both 'scripts/*.sh' "
+            f"and 'docs/demo/*.sh'"
         )
     return errors
 
@@ -3696,6 +6117,8 @@ def _audit_release_workflow(
         )
 
     val_job = jobs.get("validation-gate")
+    if isinstance(val_job, dict):
+        errors.extend(_audit_required_job_if(rel, "validation-gate", val_job, allowed_if=None))
     val_steps = val_job.get("steps") if isinstance(val_job, dict) else None
     if not isinstance(val_steps, list):
         errors.append(f"{rel}: missing 'validation-gate' steps")
@@ -3712,7 +6135,7 @@ def _audit_release_workflow(
                 and uses_val.strip().lower().startswith("actions/checkout@")
             ):
                 first_checkout = idx
-            if first_checkout is None:
+            if first_checkout is None and not _has_step_if(step):
                 run_val = step.get("run")
                 env_val = step.get("env")
                 env_str = str(env_val) if isinstance(env_val, dict) else ""
@@ -3732,14 +6155,41 @@ def _audit_release_workflow(
                 f"in a step prior to actions/checkout"
             )
 
+    for tag_gated_jid in (
+        "test-go",
+        "test-python",
+        "build-and-sbom",
+        "smoke-test-artifacts",
+        "attest-and-publish",
+    ):
+        tg_job = jobs.get(tag_gated_jid)
+        if isinstance(tg_job, dict):
+            errors.extend(
+                _audit_required_job_if(
+                    rel, tag_gated_jid, tg_job, allowed_if=RELEASE_TAG_JOB_IF
+                )
+            )
+
+    errors.extend(_audit_go_test_workflow(rel, jobs, "test-go", wf_doc=doc))
+    errors.extend(_audit_shellcheck_targets(rel, jobs, wf_doc=doc))
+
     build_job = jobs.get("build-and-sbom")
     build_steps = build_job.get("steps") if isinstance(build_job, dict) else None
     if not isinstance(build_steps, list):
         errors.append(f"{rel}: missing 'build-and-sbom' steps")
     else:
+        errors.extend(_audit_release_tarball_step(rel, "build-and-sbom", build_steps))
+        errors.extend(
+            _audit_sbom_validation(
+                rel,
+                "build-and-sbom",
+                build_steps,
+                require_before_sha256sums=True,
+            )
+        )
         has_fail_closed_gpg = False
         for step in build_steps:
-            if not isinstance(step, dict):
+            if not isinstance(step, dict) or _has_step_if(step):
                 continue
             run_val = step.get("run")
             env_val = step.get("env")
@@ -3774,7 +6224,7 @@ def _audit_release_workflow(
                 f"and verify SHA256SUMS.asc"
             )
 
-    errors.extend(_audit_smoke_test_artifacts_job(rel, jobs))
+    errors.extend(_audit_smoke_test_artifacts_job(rel, jobs, wf_doc=doc))
 
     pub_job = jobs.get("attest-and-publish")
     pub_steps = pub_job.get("steps") if isinstance(pub_job, dict) else None
@@ -3784,7 +6234,7 @@ def _audit_release_workflow(
         has_asc_guard = False
         has_sha256sums_provenance = False
         for step in pub_steps:
-            if not isinstance(step, dict):
+            if not isinstance(step, dict) or _has_step_if(step):
                 continue
             run_val = step.get("run")
             if isinstance(run_val, str):
@@ -3817,12 +6267,73 @@ def _audit_release_workflow(
     return errors
 
 
+def _audit_ci_workflow(
+    rel: str,
+    doc: dict[object, object],
+    jobs: dict[object, object],
+) -> list[str]:
+    errors: list[str] = []
+    for req_jid in (
+        "drift-and-lint",
+        "go-test-matrix",
+        "python-test-matrix",
+        "docs-site-smoke",
+        "build-and-sbom-smoke",
+    ):
+        j_obj = jobs.get(req_jid)
+        if isinstance(j_obj, dict):
+            errors.extend(_audit_required_job_if(rel, req_jid, j_obj, allowed_if=None))
+
+    errors.extend(_audit_go_test_workflow(rel, jobs, "go-test-matrix", wf_doc=doc))
+    errors.extend(_audit_shellcheck_targets(rel, jobs, wf_doc=doc))
+
+    docs_job = jobs.get("docs-site-smoke")
+    if not isinstance(docs_job, dict):
+        errors.append(f"{rel}: missing required 'docs-site-smoke' job")
+    else:
+        errors.extend(
+            _audit_npm_docs_job(
+                rel, "docs-site-smoke", docs_job, wf_doc=doc, require_smoke_hardening=True
+            )
+        )
+
+    sbom_job = jobs.get("build-and-sbom-smoke")
+    if not isinstance(sbom_job, dict) or not isinstance(sbom_job.get("steps"), list):
+        errors.append(f"{rel}: missing required 'build-and-sbom-smoke' job")
+    else:
+        if "docs-site-smoke" not in _job_needs_set(sbom_job):
+            errors.append(
+                f"{rel} (build-and-sbom-smoke): must list 'docs-site-smoke' in 'needs'"
+            )
+        errors.extend(
+            _audit_sbom_validation(
+                rel,
+                "build-and-sbom-smoke",
+                sbom_job["steps"],
+                require_before_sha256sums=False,
+            )
+        )
+    return errors
+
+
 def _audit_rehearsal_workflow(
     rel: str,
     doc: dict[object, object],
     jobs: dict[object, object],
 ) -> list[str]:
     errors: list[str] = []
+    for req_jid in (
+        "validation-gate",
+        "test-go",
+        "test-python",
+        "docs-site-smoke",
+        "build-bundle-sbom-and-sign-dryrun",
+        "smoke-test-artifacts",
+    ):
+        j_obj = jobs.get(req_jid)
+        if isinstance(j_obj, dict):
+            errors.extend(_audit_required_job_if(rel, req_jid, j_obj, allowed_if=None))
+
     on_block = doc.get("on") if "on" in doc else doc.get(True)
     pr_block = on_block.get("pull_request") if isinstance(on_block, dict) else None
     paths = pr_block.get("paths") if isinstance(pr_block, dict) else None
@@ -3830,15 +6341,50 @@ def _audit_rehearsal_workflow(
         errors.append(f"{rel}: missing on.pull_request.paths list")
     else:
         path_set = {str(item) for item in paths}
-        for req_path in ("packaging/**", "analyzer/src/pqcmap_cbom/**"):
+        for req_path in REQUIRED_REHEARSAL_PR_PATHS:
             if req_path not in path_set:
                 errors.append(f"{rel}: on.pull_request.paths must include {req_path!r}")
 
+    errors.extend(_audit_go_test_workflow(rel, jobs, "test-go", wf_doc=doc))
+    errors.extend(_audit_shellcheck_targets(rel, jobs, wf_doc=doc))
+
+    docs_job = jobs.get("docs-site-smoke")
+    if not isinstance(docs_job, dict):
+        errors.append(f"{rel}: missing required 'docs-site-smoke' job")
+    else:
+        errors.extend(
+            _audit_npm_docs_job(
+                rel, "docs-site-smoke", docs_job, wf_doc=doc, require_smoke_hardening=True
+            )
+        )
+
     sign_job = jobs.get("build-bundle-sbom-and-sign-dryrun")
-    if isinstance(sign_job, dict) and isinstance(sign_job.get("steps"), list):
+    if not isinstance(sign_job, dict) or not isinstance(sign_job.get("steps"), list):
+        errors.append(f"{rel}: missing 'build-bundle-sbom-and-sign-dryrun' steps")
+    else:
+        if "docs-site-smoke" not in _job_needs_set(sign_job):
+            errors.append(
+                f"{rel} (build-bundle-sbom-and-sign-dryrun): must list 'docs-site-smoke' in 'needs'"
+            )
+        sign_steps = sign_job["steps"]
+        errors.extend(
+            _audit_release_tarball_step(rel, "build-bundle-sbom-and-sign-dryrun", sign_steps)
+        )
+        errors.extend(
+            _audit_sbom_validation(
+                rel,
+                "build-bundle-sbom-and-sign-dryrun",
+                sign_steps,
+                require_before_sha256sums=True,
+            )
+        )
         has_rehearsal_gpg = False
-        for step in sign_job["steps"]:
-            if not isinstance(step, dict) or not isinstance(step.get("run"), str):
+        for step in sign_steps:
+            if (
+                not isinstance(step, dict)
+                or _has_step_if(step)
+                or not isinstance(step.get("run"), str)
+            ):
                 continue
             parsed_run = _parse_shell_script_detail(step["run"])
             if parsed_run.errors or not _parsed_mentions_text(parsed_run, "SHA256SUMS"):
@@ -3854,8 +6400,7 @@ def _audit_rehearsal_workflow(
                 f"--passphrase-fd 0 GPG import, detach-sign, and verify"
             )
 
-    if "smoke-test-artifacts" in jobs:
-        errors.extend(_audit_smoke_test_artifacts_job(rel, jobs))
+    errors.extend(_audit_smoke_test_artifacts_job(rel, jobs, wf_doc=doc))
     return errors
 
 
@@ -3936,6 +6481,7 @@ def check_workflows(repo_root: pathlib.Path = REPO_ROOT) -> list[str]:
             errors.append(f"{rel}: workflow must define a non-empty 'jobs' mapping")
             continue
 
+        is_ci_wf = wf.name in ("ci.yml", "ci.yaml")
         is_release_wf = wf.name in ("release.yml", "release.yaml")
         is_rehearsal_wf = wf.name in ("release-rehearsal.yml", "release-rehearsal.yaml")
         is_pages_wf = wf.name in ("pages.yml", "pages.yaml")
@@ -3945,6 +6491,26 @@ def check_workflows(repo_root: pathlib.Path = REPO_ROOT) -> list[str]:
             if not isinstance(job_obj, dict):
                 errors.append(f"{rel}: job {job_id!r} must be a mapping")
                 continue
+            timeout_val = job_obj.get("timeout-minutes")
+            if (
+                not isinstance(timeout_val, int)
+                or isinstance(timeout_val, bool)
+                or timeout_val < WORKFLOW_TIMEOUT_MIN
+                or timeout_val > WORKFLOW_TIMEOUT_MAX
+            ):
+                errors.append(
+                    f"{rel} ({job_id}): job must declare integer 'timeout-minutes' in "
+                    f"{WORKFLOW_TIMEOUT_MIN}..{WORKFLOW_TIMEOUT_MAX} (got {timeout_val!r})"
+                )
+            if (
+                "continue-on-error" in job_obj
+                and job_obj["continue-on-error"] is not False
+            ):
+                errors.append(
+                    f"{rel} ({job_id}): prohibited "
+                    f"'continue-on-error: {job_obj['continue-on-error']!r}' "
+                    f"(must be omitted or boolean false)"
+                )
             if job_obj.get("permissions") == "write-all":
                 errors.append(f"{rel} ({job_id}): prohibited 'write-all' job permission")
 
@@ -3965,6 +6531,15 @@ def check_workflows(repo_root: pathlib.Path = REPO_ROOT) -> list[str]:
                     errors.append(f"{rel} ({job_id} step #{step_idx}): step must be a mapping")
                     continue
                 step_label = str(step.get("name") or f"step #{step_idx}")
+                if (
+                    "continue-on-error" in step
+                    and step["continue-on-error"] is not False
+                ):
+                    errors.append(
+                        f"{rel} ({job_id} -> {step_label}): prohibited "
+                        f"'continue-on-error: {step['continue-on-error']!r}' "
+                        f"(must be omitted or boolean false)"
+                    )
                 uses_val = step.get("uses")
                 if uses_val is not None:
                     if not isinstance(uses_val, str):
@@ -4028,14 +6603,28 @@ def check_workflows(repo_root: pathlib.Path = REPO_ROOT) -> list[str]:
                             )
                         errors.extend(_audit_run_script(rel, job_id, step_label, run_val))
 
-        if is_release_wf:
+        if is_ci_wf:
+            errors.extend(_audit_ci_workflow(rel, loaded, jobs))
+        elif is_release_wf:
             errors.extend(_audit_release_workflow(rel, loaded, jobs))
         elif is_rehearsal_wf:
             errors.extend(_audit_rehearsal_workflow(rel, loaded, jobs))
         elif is_pages_wf:
             errors.extend(_audit_pages_workflow(rel, loaded, jobs))
+        elif wf.name in ("codeql.yml", "codeql.yaml"):
+            if isinstance(jobs.get("analyze"), dict):
+                errors.extend(
+                    _audit_required_job_if(rel, "analyze", jobs["analyze"], allowed_if=None)
+                )
+        elif wf.name in ("scorecard.yml", "scorecard.yaml"):
+            if isinstance(jobs.get("analysis"), dict):
+                errors.extend(
+                    _audit_required_job_if(rel, "analysis", jobs["analysis"], allowed_if=None)
+                )
         elif "smoke-test-artifacts" in jobs:
-            errors.extend(_audit_smoke_test_artifacts_job(rel, jobs))
+            errors.extend(
+                _audit_smoke_test_artifacts_job(rel, jobs, wf_doc=loaded, require_os_matrix=False)
+            )
 
     return errors
 
@@ -4059,6 +6648,7 @@ def _audit_pages_workflow(
     if not isinstance(build_job, dict):
         errors.append(f"{rel}: missing required 'build' job")
     else:
+        errors.extend(_audit_required_job_if(rel, "build", build_job, allowed_if=None))
         build_perms = build_job.get("permissions")
         if isinstance(build_perms, dict) and (
             build_perms.get("pages") == "write" or build_perms.get("id-token") == "write"
@@ -4067,42 +6657,24 @@ def _audit_pages_workflow(
                 f"{rel} (build): pages/id-token write permissions must be scoped "
                 "exclusively to the deploy job"
             )
-        build_steps = build_job.get("steps")
-        saw_npm_ci = False
-        saw_verify_dist = False
-        if isinstance(build_steps, list):
-            for step in build_steps:
-                if not isinstance(step, dict):
-                    continue
-                run_val = step.get("run")
-                if not isinstance(run_val, str):
-                    continue
-                parsed = _parse_shell_script_detail(run_val)
-                for cmd in parsed.commands:
-                    words = _unwrap_command_tokens(cmd.words)
-                    if not words:
-                        continue
-                    exe = pathlib.PurePosixPath(words[0]).name
-                    if exe == "npm" and len(words) >= 2:
-                        sub = words[1]
-                        if sub in ("install", "i", "add"):
-                            errors.append(
-                                f"{rel} (build): prohibited floating 'npm {sub}' "
-                                "(use deterministic 'npm ci')"
-                            )
-                        elif sub == "ci":
-                            saw_npm_ci = True
-                        elif sub == "run" and len(words) >= 3 and words[2] == "verify:dist":
-                            saw_verify_dist = True
-        if not saw_npm_ci:
-            errors.append(f"{rel} (build): missing deterministic 'npm ci' step")
-        if not saw_verify_dist:
-            errors.append(f"{rel} (build): missing 'npm run verify:dist' zero-CDN/link gate")
+        errors.extend(
+            _audit_npm_docs_job(
+                rel,
+                "build",
+                build_job,
+                wf_doc=loaded,
+                require_smoke_hardening=True,
+                require_upload_after_verify=True,
+            )
+        )
 
     deploy_job = jobs.get("deploy")
     if not isinstance(deploy_job, dict):
         errors.append(f"{rel}: missing required 'deploy' job")
     else:
+        errors.extend(_audit_required_job_if(rel, "deploy", deploy_job, allowed_if=None))
+        if "build" not in _job_needs_set(deploy_job):
+            errors.append(f"{rel} (deploy): deploy job must list 'build' in 'needs'")
         env_block = deploy_job.get("environment")
         env_name = (
             env_block.get("name")
@@ -4126,7 +6698,7 @@ def _audit_pages_workflow(
         saw_deploy_action = False
         if isinstance(deploy_steps, list):
             for step in deploy_steps:
-                if not isinstance(step, dict):
+                if not isinstance(step, dict) or _has_step_if(step):
                     continue
                 uses_val = step.get("uses")
                 if isinstance(uses_val, str) and uses_val.strip().lower().startswith(
@@ -4354,10 +6926,11 @@ def check_org_and_version_drift(
         "packaging",
         "lab",
         "docs",
+        "site",
     ):
         folder_path = repo_root / folder
         if folder_path.is_dir():
-            scan_targets.extend(sorted(p for p in folder_path.rglob("*") if p.is_file()))
+            scan_targets.extend(_iter_unskipped_files(folder_path, repo_root))
 
     legacy_lower = LEGACY_ORG_SLUG.lower()
     seen_slug_paths: set[str] = set()
@@ -4548,13 +7121,17 @@ def _check_python_suppressions(rel: str, text: str) -> list[str]:
 
 def check_suppressions_and_links(repo_root: pathlib.Path = REPO_ROOT) -> list[str]:
     errors: list[str] = []
+    for path in _iter_unskipped_files(repo_root, repo_root):
+        if path.name in (".shellcheckrc", "shellcheckrc"):
+            rel = path.relative_to(repo_root).as_posix()
+            errors.append(
+                f"{rel}: prohibited shellcheck configuration file (use explicit '--norc')"
+            )
     for folder in ("internal", "cmd", "lab", "analyzer/src", "analyzer/tests", "scripts"):
         root = repo_root / folder
         if not root.exists():
             continue
-        for path in sorted(root.rglob("*")):
-            if not path.is_file():
-                continue
+        for path in _iter_unskipped_files(root, repo_root):
             rel = path.relative_to(repo_root).as_posix()
             if _is_skipped_path(rel, path) or rel == "scripts/check_release_drift.py":
                 continue
@@ -4568,6 +7145,22 @@ def check_suppressions_and_links(repo_root: pathlib.Path = REPO_ROOT) -> list[st
                 for ln, line in enumerate(text.splitlines(), 1):
                     if SUPPRESSION_RE.search(line):
                         errors.append(f"{rel}:{ln}: prohibited suppression token")
+
+    demo_dir = repo_root / "docs" / "demo"
+    if demo_dir.is_dir():
+        for path in _iter_unskipped_files(demo_dir, repo_root):
+            if path.suffix != ".sh":
+                continue
+            rel = path.relative_to(repo_root).as_posix()
+            if _is_skipped_path(rel, path):
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            for ln, line in enumerate(text.splitlines(), 1):
+                if SUPPRESSION_RE.search(line):
+                    errors.append(f"{rel}:{ln}: prohibited suppression token")
 
     md_targets: list[pathlib.Path] = []
     readme = repo_root / "README.md"
@@ -4612,6 +7205,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--tag",
+        "--expected-tag",
+        dest="tag",
         default=None,
         help="Optional release tag vX.Y.Z or vX.Y.Z-rcN to verify.",
     )

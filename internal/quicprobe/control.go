@@ -164,6 +164,8 @@ func runQUICControlProbe(
 			res.Status = "wire_limit_exceeded"
 		} else if parentCtx.Err() != nil {
 			res.Status = "canceled"
+		} else if errors.Is(subCtx.Err(), context.DeadlineExceeded) {
+			res.Status = "dial_timeout"
 		} else {
 			res.Status = classifyDialQUICErr(err)
 		}
@@ -571,5 +573,5 @@ func classifyControlIOErr(err error, subCtx, parentCtx context.Context) string {
 	if errors.Is(subCtx.Err(), context.DeadlineExceeded) {
 		return "timeout"
 	}
-	return classifyQUICNetErr(err)
+	return wireguard.ClassifyNetErr(err, "error")
 }

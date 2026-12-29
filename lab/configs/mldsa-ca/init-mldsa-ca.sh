@@ -3,6 +3,50 @@
 set -euo pipefail
 umask 077
 
+is_verified_darwin_ssv_link() {
+  local path="$1"
+  local ssv_name expected_rel expected_abs raw_target link_target
+  case "$path" in
+    /tmp) ssv_name="tmp" ;;
+    /var) ssv_name="var" ;;
+    *) return 1 ;;
+  esac
+  if [ "$(uname -s 2>/dev/null || true)" != "Darwin" ]; then
+    return 1
+  fi
+  if [ ! -L "$path" ]; then
+    return 1
+  fi
+  if [ "$(stat -f '%u' "$path" 2>/dev/null || true)" != "0" ]; then
+    return 1
+  fi
+  expected_rel="private/$ssv_name"
+  expected_abs="/private/$ssv_name"
+  if ! raw_target="$(readlink "$path" 2>/dev/null && printf 'x')"; then
+    return 1
+  fi
+  if [[ "$raw_target" != *$'\nx' ]]; then
+    return 1
+  fi
+  link_target="${raw_target%$'\nx'}"
+  if [ "$link_target" != "$expected_rel" ] && [ "$link_target" != "$expected_abs" ]; then
+    return 1
+  fi
+  if [ -L "/private" ] || [ ! -d "/private" ]; then
+    return 1
+  fi
+  if [ "$(stat -f '%u' "/private" 2>/dev/null || true)" != "0" ]; then
+    return 1
+  fi
+  if [ -L "$expected_abs" ] || [ ! -d "$expected_abs" ]; then
+    return 1
+  fi
+  if [ "$(stat -f '%u' "$expected_abs" 2>/dev/null || true)" != "0" ]; then
+    return 1
+  fi
+  return 0
+}
+
 if [ "$#" -gt 1 ]; then
   echo "Usage: $0 [output_dir]" >&2
   exit 1
@@ -64,11 +108,16 @@ while [ -n "$remaining" ]; do
   else
     walk="$seg"
   fi
-  if [ -L "$walk" ]; then
+  if [ -L "$walk" ] && ! is_verified_darwin_ssv_link "$walk"; then
     echo "error: output directory path component '$walk' must not be a symlink" >&2
     exit 1
   fi
 done
+
+if [ -L "$OUT_DIR_NORM" ]; then
+  echo "error: output directory '$OUT_DIR' must not be a symlink" >&2
+  exit 1
+fi
 
 OUT_DIR="$OUT_DIR_NORM"
 mkdir -m 700 -- "$OUT_DIR"

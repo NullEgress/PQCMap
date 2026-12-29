@@ -10,9 +10,9 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/NullEgress/PQCMap/internal/schema"
@@ -179,18 +179,14 @@ func wrapIOErr(op string, err error) error {
 		return err
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, os.ErrDeadlineExceeded) ||
 		errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe) {
 		return err
 	}
-	var ne net.Error
-	if errors.As(err, &ne) && ne.Timeout() {
+	if wireguard.HasTimeoutNetErr(err) {
 		return err
 	}
-	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
-		return err
-	}
-	msg := strings.ToLower(err.Error())
-	if strings.Contains(msg, "reset by peer") || strings.Contains(msg, "forcibly closed") {
+	if wireguard.IsNetResetErr(err) {
 		return err
 	}
 	return fmt.Errorf("%w: %s: %w", ErrProtocol, op, err)

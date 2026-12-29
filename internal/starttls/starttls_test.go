@@ -2293,3 +2293,99 @@ func TestStartTLSStrictCRLFAndBEROverflow_LENS_A_R2_02(t *testing.T) {
 		})
 	})
 }
+
+type staticIOErrConn struct {
+	readErr  error
+	writeErr error
+}
+
+func (c *staticIOErrConn) Read([]byte) (int, error) {
+	if c.readErr != nil {
+		return 0, c.readErr
+	}
+	return 0, io.EOF
+}
+
+func (c *staticIOErrConn) Write(p []byte) (int, error) {
+	if c.writeErr != nil {
+		return 0, c.writeErr
+	}
+	return len(p), nil
+}
+
+func (c *staticIOErrConn) Close() error                       { return nil }
+func (c *staticIOErrConn) LocalAddr() net.Addr                { return &net.TCPAddr{} }
+func (c *staticIOErrConn) RemoteAddr() net.Addr               { return &net.TCPAddr{} }
+func (c *staticIOErrConn) SetDeadline(time.Time) error        { return nil }
+func (c *staticIOErrConn) SetReadDeadline(time.Time) error    { return nil }
+func (c *staticIOErrConn) SetWriteDeadline(time.Time) error   { return nil }
+
+func TestUpgradeWindowsConnAbortedPassthroughNotErrProtocol(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	t.Run("WSAECONNABORTED_Errno10053_ReadPassthrough", func(t *testing.T) {
+		wsaErr := &net.OpError{
+			Op:  "read",
+			Net: "tcp",
+			Err: &os.SyscallError{Syscall: "wsarecv", Err: syscall.Errno(10053)},
+		}
+		_, err := starttls.Upgrade(ctx, &staticIOErrConn{readErr: wsaErr}, schema.ProtocolSMTP)
+		if err == nil {
+			t.Fatal("expected non-nil error")
+		}
+		if errors.Is(err, starttls.ErrProtocol) {
+			t.Fatalf("WSAECONNABORTED (10053) must not wrap in ErrProtocol: %v", err)
+		}
+		if st, ok := starttls.ClassifyErr(err); ok || st != "" {
+			t.Fatalf("ClassifyErr(WSAECONNABORTED) = (%q, %v), want (\"\", false)", st, ok)
+		}
+	})
+
+	t.Run("WSAECONNABORTED_Message_WritePassthrough", func(t *testing.T) {
+		wsaMsgErr := errors.New("wsasend: An established connection was aborted by the software in your host machine.")
+		// PostgreSQL Upgrade writes the 8-byte SSLRequest first, exercising writeAll -> wrapIOErr.
+		_, err := starttls.Upgrade(ctx, &staticIOErrConn{writeErr: wsaMsgErr}, schema.ProtocolPostgres)
+		if err == nil {
+			t.Fatal("expected non-nil error")
+		}
+		if errors.Is(err, starttls.ErrProtocol) {
+			t.Fatalf("Windows software-aborted write error must not wrap in ErrProtocol: %v", err)
+		}
+		if st, ok := starttls.ClassifyErr(err); ok || st != "" {
+			t.Fatalf("ClassifyErr(wsasend aborted) = (%q, %v), want (\"\", false)", st, ok)
+		}
+	})
+
+	t.Run("JoinedOsErrDeadlineExceeded_ReadPassthrough", func(t *testing.T) {
+		joinedTimeout := errors.Join(
+			&net.OpError{Op: "read", Net: "tcp", Err: syscall.EINVAL},
+			os.ErrDeadlineExceeded,
+		)
+		_, err := starttls.Upgrade(ctx, &staticIOErrConn{readErr: joinedTimeout}, schema.ProtocolSMTP)
+		if err == nil {
+			t.Fatal("expected non-nil error")
+		}
+		if errors.Is(err, starttls.ErrProtocol) {
+			t.Fatalf("joined os.ErrDeadlineExceeded must not wrap in ErrProtocol: %v", err)
+		}
+		if st, ok := starttls.ClassifyErr(err); ok || st != "" {
+			t.Fatalf("ClassifyErr(joined os.ErrDeadlineExceeded) = (%q, %v), want (\"\", false)", st, ok)
+		}
+	})
+
+	t.Run("RawEOF_And_TimeoutSubstring_StillWrapErrProtocol", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{name: "raw_io_EOF", err: io.EOF},
+			{name: "non_net_timeout_substring", err: errors.New("unexpected transport driver state: idle timeout word")},
+		} {
+			_, err := starttls.Upgrade(ctx, &staticIOErrConn{readErr: tc.err}, schema.ProtocolSMTP)
+			if !errors.Is(err, starttls.ErrProtocol) {
+				t.Fatalf("%s: expected ErrProtocol wrapping, got %v", tc.name, err)
+			}
+		}
+	})
+}

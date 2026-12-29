@@ -139,7 +139,7 @@ Because `pqcmap` is statically linked (`CGO_ENABLED=0`) and `pqcmap-cbom` uses a
 ## 4. Build From Source (Go 1.27)
 
 <Aside type="note" title="Go 1.27 Toolchain Required">
-PQCMap relies on Go 1.27 standard-library post-quantum APIs (`crypto/mlkem`, `crypto/mldsa`, `crypto/tls.QUICClient`). Ensure `go version` reports `go1.27.0` or newer (`GOTOOLCHAIN=auto` fetches it automatically when online).
+PQCMap relies on Go 1.27 standard-library post-quantum APIs (`crypto/mlkem`, `crypto/mldsa`, `crypto/tls.QUICClient`). The `Makefile` defaults to `GOTOOLCHAIN ?= local`, so ensure `go version` reports `go1.27.0` or newer locally—or pass `GOTOOLCHAIN=auto` (for example, `make GOTOOLCHAIN=auto build`) to fetch Go 1.27 automatically when online.
 </Aside>
 
 ```bash
@@ -155,4 +155,8 @@ make build-all
 # Run Go race tests + Python tests + lint/drift checks
 make test
 make lint
+
+# Run the full offline 10-stage CI & release rehearsal (remote Docker host or local Docker)
+PQCMAP_NAS_HOST=user@lab-host.example make rehearsal-nas
+./scripts/nas-pqcmap-rehearsal.sh --local
 ```

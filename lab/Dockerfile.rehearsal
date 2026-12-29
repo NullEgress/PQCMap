@@ -1,0 +1,87 @@
+# syntax=docker/dockerfile:1
+# PQCMap Isolated Air-Gapped CI & Release Rehearsal Image (CI3-10 / CI3-15)
+# Stage 1 pre-fetches all Go modules, Node/Starlight dependencies, Syft SBOM CLI,
+# and hash-locked Python wheels/venvs from multi-arch @sha256-pinned base images.
+# Stage 2 executes 100% offline under --network none, --read-only, and USER 65534:65534.
+
+FROM golang:1.27.0-bookworm@sha256:ded31c68586d2e49e760acc2e65a884b23d032e9bbbed0ae0c55abd3fcaf4452 AS go-toolchain
+ENV GOPATH=/go \
+    GOMODCACHE=/go/pkg/mod \
+    GOTOOLCHAIN=local
+WORKDIR /go-src
+COPY go.mod go.sum ./
+RUN go mod download && go mod download all && go mod verify && chmod -R a+rX /go/pkg/mod
+
+FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS node-deps
+ENV ASTRO_TELEMETRY_DISABLED=1
+WORKDIR /site-deps
+COPY site/package.json site/package-lock.json ./
+RUN npm ci && chmod -R a+rX /site-deps/node_modules
+
+FROM anchore/syft:v1.34.2@sha256:ee1df8b04a53e303238785d200c07d76af70ba401c94735c05867f6e4799b80f AS syft-bin
+
+FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        bash \
+        ca-certificates \
+        gcc \
+        git \
+        gnupg \
+        libc6-dev \
+        make \
+        rsync \
+        shellcheck \
+        tar \
+        zip \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=go-toolchain /usr/local/go /usr/local/go
+COPY --from=go-toolchain /go/pkg/mod /opt/gomodcache
+
+COPY --from=node-deps /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-deps /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+COPY --from=node-deps /site-deps/node_modules /opt/site-node_modules
+
+COPY --from=syft-bin /syft /usr/local/bin/syft
+
+COPY packaging/requirements-build.txt \
+     packaging/requirements-runtime.txt \
+     packaging/requirements-ast.txt \
+     packaging/requirements-ci.txt \
+     /opt/packaging/
+
+RUN python -m venv /opt/venv-build \
+    && /opt/venv-build/bin/pip install --no-cache-dir --require-hashes --only-binary=:all: \
+        -r /opt/packaging/requirements-build.txt \
+    && /opt/venv-build/bin/pip check \
+    && python -m venv /opt/venv-test \
+    && /opt/venv-test/bin/pip install --no-cache-dir --require-hashes --only-binary=:all: \
+        -r /opt/packaging/requirements-build.txt \
+        -r /opt/packaging/requirements-runtime.txt \
+        -r /opt/packaging/requirements-ast.txt \
+        -r /opt/packaging/requirements-ci.txt \
+    && /opt/venv-test/bin/pip check \
+    && mkdir -p /opt/wheelhouse \
+    && /opt/venv-build/bin/pip download --no-cache-dir --require-hashes --only-binary=:all: \
+        -r /opt/packaging/requirements-runtime.txt \
+        -r /opt/packaging/requirements-ast.txt \
+        -d /opt/wheelhouse \
+    && chmod -R a+rX /opt /usr/local/go /usr/local/lib/node_modules /usr/local/bin/node /usr/local/bin/syft
+
+ENV PATH="/usr/local/go/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    GOMODCACHE="/opt/gomodcache" \
+    GOPROXY="off" \
+    GOTOOLCHAIN="local" \
+    PIP_DISABLE_PIP_VERSION_CHECK="1" \
+    PYTHONDONTWRITEBYTECODE="1" \
+    SYFT_CHECK_FOR_APP_UPDATE="false" \
+    ASTRO_TELEMETRY_DISABLED="1" \
+    GIT_CONFIG_GLOBAL="/dev/null" \
+    GIT_CONFIG_NOSYSTEM="1"
+
+WORKDIR /tmp
+USER 65534:65534

@@ -157,7 +157,7 @@ pqcmap-cbom --db pqcmap.duckdb export --redact --redact-key-file /tmp/pqcmap-red
   -o shareable.cbom.json
 pqcmap-cbom --db pqcmap.duckdb report --format html --redact \
   --redact-key-file /tmp/pqcmap-redact.key -o shareable-dashboard.html
-pqcmap-cbom --db pqcmap.duckdb diff --base-scan-id week1 --head-scan-id week2 \
+pqcmap-cbom --db pqcmap.duckdb diff --base week1 --new week2 \
   --redact --redact-key-file /tmp/pqcmap-redact.key
 ```
 

@@ -104,7 +104,7 @@ func TestP0SSHIgnoreFloodPass1WireLimitExceeded(t *testing.T) {
 				if idx == 1 {
 					// Drain until client closes so Windows loopback does not emit a premature RST
 					// wiping unread kexPkt bytes from the client receive buffer.
-					_, _ = io.Copy(io.Discard, io.LimitReader(r, 64*1024))
+					closeWriteAndDrainSSH(conn, r)
 					return
 				}
 				// Read client KEXINIT and ECDH init so closing doesn't RST unread client bytes.
@@ -120,6 +120,7 @@ func TestP0SSHIgnoreFloodPass1WireLimitExceeded(t *testing.T) {
 						return
 					}
 				}
+				closeWriteAndDrainSSH(conn, r)
 			}(c, n)
 		}
 	}()
@@ -193,7 +194,7 @@ func TestP0SSHIgnoreFloodPass2WireLimitExceeded(t *testing.T) {
 					r := bufio.NewReader(conn)
 					_, _ = detect.ReadSSHBanner(r)
 					_, _ = conn.Write(kexPkt)
-					_, _ = io.Copy(io.Discard, io.LimitReader(r, 64*1024))
+					closeWriteAndDrainSSH(conn, r)
 				case 2:
 					sc, _, _, serr := ssh.NewServerConn(conn, srvCfg)
 					if serr == nil {
@@ -223,6 +224,7 @@ func TestP0SSHIgnoreFloodPass2WireLimitExceeded(t *testing.T) {
 							return
 						}
 					}
+					closeWriteAndDrainSSH(conn, r)
 				}
 			}(c, n)
 		}

@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"net"
 	"net/netip"
+	"os"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -2579,4 +2580,183 @@ func TestLENS_A03_QUICFrameAllowanceAndEmptyPayloadDiscard(t *testing.T) {
 			}
 		})
 	}
+}
+
+
+// --- LENS-A-R2-01: QUIC Dial Error Classification & SubCtx Expiry Normalization ---
+
+type stubDialNetErr struct {
+	msg     string
+	timeout bool
+}
+
+func (e *stubDialNetErr) Error() string   { return e.msg }
+func (e *stubDialNetErr) Timeout() bool   { return e.timeout }
+func (e *stubDialNetErr) Temporary() bool { return false }
+
+func TestLENS_AR2_01_ClassifyDialQUICErr(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "nil_ok",
+			err:  nil,
+			want: "ok",
+		},
+		{
+			name: "wire_limit_exceeded",
+			err:  wireguard.ErrReadLimitExceeded,
+			want: "wire_limit_exceeded",
+		},
+		{
+			name: "context_deadline_exceeded",
+			err:  context.DeadlineExceeded,
+			want: "dial_timeout",
+		},
+		{
+			name: "joined_operror_einval_and_os_deadline_exceeded",
+			err: errors.Join(
+				&net.OpError{Op: "dial", Net: "udp", Err: syscall.EINVAL},
+				os.ErrDeadlineExceeded,
+			),
+			want: "dial_timeout",
+		},
+		{
+			name: "joined_non_timeout_net_err_and_timeout_net_err",
+			err: errors.Join(
+				&stubDialNetErr{msg: "non-timeout net.Error", timeout: false},
+				&stubDialNetErr{msg: "timeout net.Error", timeout: true},
+			),
+			want: "dial_timeout",
+		},
+		{
+			name: "econnrefused_connect_error",
+			err:  &net.OpError{Op: "dial", Net: "udp", Err: syscall.ECONNREFUSED},
+			want: "connect_error",
+		},
+		{
+			name: "net_err_closed_connect_error",
+			err:  net.ErrClosed,
+			want: "connect_error",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := classifyDialQUICErr(tc.err); got != tc.want {
+				t.Fatalf("classifyDialQUICErr(%v) = %q, want %q", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLENS_AR2_01_DialSubCtxExpiryAndParentCancel(t *testing.T) {
+	const dummyAddr = "127.0.0.1:4433"
+
+	t.Run("ControlContext_SubCtxExpiry_ReturnsErrClosed_MapsToDialTimeout", func(t *testing.T) {
+		parentCtx, parentCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer parentCancel()
+
+		dialer := &net.Dialer{
+			ControlContext: func(dctx context.Context, _, _ string, _ syscall.RawConn) error {
+				<-dctx.Done()
+				return net.ErrClosed
+			},
+		}
+
+		res := Probe(parentCtx, Options{
+			DialAddr:   dummyAddr,
+			ServerName: "quic.localhost",
+			ProbePQC:   false,
+			Timeout:    60 * time.Millisecond,
+			Dialer:     dialer,
+		})
+		if res.Pass1.Status != "dial_timeout" {
+			t.Fatalf("Probe Pass1.Status = %q (%s), want dial_timeout", res.Pass1.Status, res.Pass1.Error)
+		}
+
+		subCtx, subCancel := context.WithTimeout(parentCtx, 60*time.Millisecond)
+		defer subCancel()
+		ctrl := runQUICControlProbe(subCtx, parentCtx, dialer, dummyAddr, "quic.localhost", []string{"h3"})
+		if ctrl.Status != "dial_timeout" {
+			t.Fatalf("runQUICControlProbe Status = %q (%s), want dial_timeout", ctrl.Status, ctrl.Error)
+		}
+	})
+
+	t.Run("Control_BlocksPastSubCtxDeadline_ReturnsErrClosed_MapsToDialTimeout", func(t *testing.T) {
+		parentCtx, parentCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer parentCancel()
+
+		probeDialer := &net.Dialer{
+			Control: func(_, _ string, _ syscall.RawConn) error {
+				waitCtx, waitCancel := context.WithTimeout(parentCtx, 90*time.Millisecond)
+				defer waitCancel()
+				<-waitCtx.Done()
+				return net.ErrClosed
+			},
+		}
+		res := Probe(parentCtx, Options{
+			DialAddr:   dummyAddr,
+			ServerName: "quic.localhost",
+			ProbePQC:   false,
+			Timeout:    50 * time.Millisecond,
+			Dialer:     probeDialer,
+		})
+		if res.Pass1.Status != "dial_timeout" {
+			t.Fatalf("Probe (Dialer.Control) Pass1.Status = %q (%s), want dial_timeout", res.Pass1.Status, res.Pass1.Error)
+		}
+
+		subCtx, subCancel := context.WithTimeout(parentCtx, 50*time.Millisecond)
+		defer subCancel()
+		ctrlDialer := &net.Dialer{
+			Control: func(_, _ string, _ syscall.RawConn) error {
+				<-subCtx.Done()
+				return net.ErrClosed
+			},
+		}
+		ctrl := runQUICControlProbe(subCtx, parentCtx, ctrlDialer, dummyAddr, "quic.localhost", []string{"h3"})
+		if ctrl.Status != "dial_timeout" {
+			t.Fatalf("runQUICControlProbe (Dialer.Control) Status = %q (%s), want dial_timeout", ctrl.Status, ctrl.Error)
+		}
+	})
+
+	t.Run("ParentCtxCanceled_DuringDialControl_MapsToCanceled", func(t *testing.T) {
+		parentCtx1, parentCancel1 := context.WithCancel(context.Background())
+		defer parentCancel1()
+
+		dialer1 := &net.Dialer{
+			Control: func(_, _ string, _ syscall.RawConn) error {
+				parentCancel1()
+				return net.ErrClosed
+			},
+		}
+		res := Probe(parentCtx1, Options{
+			DialAddr:   dummyAddr,
+			ServerName: "quic.localhost",
+			ProbePQC:   false,
+			Timeout:    2 * time.Second,
+			Dialer:     dialer1,
+		})
+		if res.Pass1.Status != "canceled" {
+			t.Fatalf("Probe Pass1.Status = %q (%s), want canceled", res.Pass1.Status, res.Pass1.Error)
+		}
+
+		parentCtx2, parentCancel2 := context.WithCancel(context.Background())
+		defer parentCancel2()
+		subCtx2, subCancel2 := context.WithTimeout(parentCtx2, 2*time.Second)
+		defer subCancel2()
+
+		dialer2 := &net.Dialer{
+			Control: func(_, _ string, _ syscall.RawConn) error {
+				parentCancel2()
+				return net.ErrClosed
+			},
+		}
+		ctrl := runQUICControlProbe(subCtx2, parentCtx2, dialer2, dummyAddr, "quic.localhost", []string{"h3"})
+		if ctrl.Status != "canceled" {
+			t.Fatalf("runQUICControlProbe Status = %q (%s), want canceled", ctrl.Status, ctrl.Error)
+		}
+	})
 }

@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/NullEgress/PQCMap/internal/tlswire"
@@ -566,7 +565,7 @@ func runRawClientHelloProbe(dctx, parentCtx context.Context, dialCfg rawDialConf
 		} else if errors.Is(dctx.Err(), context.DeadlineExceeded) {
 			res.Status = "timeout"
 		} else {
-			res.Status = classifyNetErr(err)
+			res.Status = wireguard.ClassifyNetErr(err, "connect_error")
 		}
 		res.Error = err.Error()
 		return res
@@ -583,7 +582,7 @@ func runRawClientHelloProbe(dctx, parentCtx context.Context, dialCfg rawDialConf
 		} else if errors.Is(dctx.Err(), context.DeadlineExceeded) {
 			res.Status = "timeout"
 		} else {
-			res.Status = classifyNetErr(err)
+			res.Status = wireguard.ClassifyNetErr(err, "connect_error")
 		}
 		res.Error = err.Error()
 		return res
@@ -612,7 +611,7 @@ func runRawClientHelloProbe(dctx, parentCtx context.Context, dialCfg rawDialConf
 		} else if errors.Is(dctx.Err(), context.DeadlineExceeded) {
 			res.Status = "timeout"
 		} else {
-			res.Status = classifyNetErr(err)
+			res.Status = wireguard.ClassifyNetErr(err, "connect_error")
 		}
 		res.Error = err.Error()
 		return res
@@ -705,41 +704,11 @@ func isDialErr(err error) bool {
 }
 
 func classifyDialErr(err error) string {
-	switch classifyNetErr(err) {
+	switch wireguard.ClassifyNetErr(err, "connect_error") {
 	case "timeout":
 		return "dial_timeout"
 	case "reset":
 		return "dial_reset"
-	default:
-		return "connect_error"
-	}
-}
-
-func classifyNetErr(err error) string {
-	if err == nil {
-		return "ok"
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return "timeout"
-	}
-	var ne net.Error
-	if errors.As(err, &ne) && ne.Timeout() {
-		return "timeout"
-	}
-	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
-		return "reset"
-	}
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return "eof"
-	}
-	msg := strings.ToLower(err.Error())
-	switch {
-	case strings.Contains(msg, "reset by peer"), strings.Contains(msg, "forcibly closed"):
-		return "reset"
-	case strings.Contains(msg, "timeout"), strings.Contains(msg, "deadline exceeded"):
-		return "timeout"
-	case strings.Contains(msg, "eof"):
-		return "eof"
 	default:
 		return "connect_error"
 	}

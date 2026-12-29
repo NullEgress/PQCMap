@@ -18,6 +18,7 @@ jobs:
   drift-and-lint:
     name: Drift Gate & Static Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -67,17 +68,18 @@ jobs:
         run: |
           set -euo pipefail
           .venv/bin/ruff check analyzer scripts/check_release_drift.py
-          shellcheck -s bash scripts/run-pqcmap-lab.sh lab/configs/mldsa-ca/init-mldsa-ca.sh lab/configs/reverse-proxy/pmtu-check.sh docs/demo/demo-env.sh
+          shellcheck --norc -s bash scripts/*.sh lab/configs/mldsa-ca/init-mldsa-ca.sh lab/configs/reverse-proxy/pmtu-check.sh docs/demo/*.sh
 
   go-test-matrix:
     name: Go Test Matrix (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
+        os: [ubuntu-latest, macos-14, windows-latest]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -97,9 +99,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$RUNNER_OS_NAME" = "Windows" ]; then
-            go test -count=1 ./...
+            go test -count=1 -p 4 -timeout 10m ./...
           else
-            go test -count=1 -race -p 4 ./...
+            go test -count=1 -race -p 4 -timeout 10m ./...
           fi
 
       - name: Verify static zero-CGO build
@@ -119,6 +121,7 @@ jobs:
   python-test-matrix:
     name: Python Test Matrix (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     strategy:
@@ -161,10 +164,38 @@ jobs:
         shell: bash
         run: .venv/bin/pytest -v -W error::DeprecationWarning analyzer/tests
 
+  docs-site-smoke:
+    name: Docs Site Smoke (Astro Starlight)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24 LTS
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - name: Build and verify Astro Starlight docs
+        shell: bash
+        env:
+          ASTRO_TELEMETRY_DISABLED: "1"
+        run: |
+          set -euo pipefail
+          cd site && npm ci --no-fund --no-audit && npm run build && npm run verify:dist
+
   build-and-sbom-smoke:
     name: Build Cross-Platform Binaries & SBOM Smoke
-    needs: [drift-and-lint, go-test-matrix, python-test-matrix]
+    needs: [drift-and-lint, go-test-matrix, python-test-matrix, docs-site-smoke]
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:

@@ -89,8 +89,9 @@ On Pass-2/control-probe drops (`timeout`/`reset`/`eof`, `dial_timeout`/`dial_res
 
 ## Shared Wire & Safe-File Primitives
 
-To avoid parallel protocol parsers or duplicated OS containment logic across probes and lab simulators, PQCMap consolidates four shared internal packages:
+To avoid parallel protocol parsers, duplicated error classifiers, or divergent OS containment logic across probes and lab simulators, PQCMap consolidates five shared internal packages:
 
+- **`internal/wireguard`** — Tier-0 per-connection wire bounds and cross-OS error classification (`BoundedConn`, `BoundedPacketConn` via `NewBoundedUDPConn` / `NewBoundedPacketConn`, `WrapWithPriorUsage`, `IsWireLimitErr`, `TargetBudget`, and `neterr.go`: `ClassifyNetErr`, `IsNetResetErr`, `IsNetRefusedErr`, `HasTimeoutNetErr`). Normalizes Unix errnos (`ECONNRESET`, `EPIPE`, `ECONNABORTED`, `ECONNREFUSED`) and Windows Winsock codes (`WSAECONNABORTED` `10053`, `WSAECONNRESET` `10054`, `WSAECONNREFUSED` `10061`) plus recursive single/multi-error timeout unwrapping across `internal/tlsprobe`, `internal/quicprobe`, `internal/sshprobe`, and `internal/starttls`.
 - **`internal/tlswire`** — TLS record/ClientHello/ServerHello parsing, PQC/CNSA 2.0 group-codepoint predicates, ClientHello cipher/group rewriters, and bounded record reading (`MaxTLSPlaintextRecordLen = 16384`, `MaxServerHelloLen = 256 KiB`, `MaxClientHelloRecords = 64`), shared by `internal/tlsprobe`, `internal/quicprobe`, and `lab/simulators/cmd/labserver`.
 - **`internal/quicwire`** — QUIC v1 varint, packet header, `CRYPTO`/`ACK`/`Retry`/Version-Negotiation framing, and RFC 9001 Initial packet protection, shared by `internal/quicprobe` and `lab/simulators/cmd/labserver/quic.go`.
 - **`internal/safefile`** — Cross-platform symlink-safe, regular-file-only helpers (`OpenRegularReadOnly`, `ReadRegularDirFiles`, `ReadRegularFileBounded`, `WriteAtomicFile`, `MkdirAllNoFollow`, `MkdirAllNoFollowExactMode`, `SyncDir`), shared by `internal/x509diag`, `internal/redact`, `internal/target`, `lab/simulators/cmd/labpki`, and `lab/simulators/cmd/labserver`.

@@ -260,11 +260,11 @@ const labIntro = `PQCMap includes a reproducible, hardened non-root Docker Compo
 ### Reproduce Locally
 
 \`\`\`bash
-# Run the complete 14-endpoint air-gapped benchmark, baseline-to-migrated diff, cbomkit-theia + mTLS correlation, and dashboard build
+# Run the complete 14-endpoint air-gapped benchmark, baseline-to-migrated diff, cbomkit-theia + mTLS correlation, and dashboard build (auto-cleans on exit)
 ./scripts/run-pqcmap-lab.sh telemetry
 
-# Tear down lab containers cleanly when finished
-./scripts/run-pqcmap-lab.sh down
+# Or keep the lab running locally for manual inspection (prints the exact docker compose teardown command on startup)
+./scripts/run-pqcmap-lab.sh up --local
 \`\`\`
 
 > **Tip:** Browse the reference Nginx, HAProxy, Caddy, OpenSSH, and test ML-DSA-87 PKI scripts directly in [\`lab/configs/\`](${GH_BLOB}/lab/configs/reverse-proxy/nginx-pqc.conf).

@@ -7,11 +7,9 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/NullEgress/PQCMap/internal/quicwire"
@@ -747,7 +745,7 @@ func runQUICHandshake(
 	conn, ip, err := dialBoundedUDP(subCtx, dialer, dialAddr)
 	if err != nil {
 		out.isDialErr = true
-		out.err = err
+		out.err = normalizeIOErr(err, subCtx, parentCtx)
 		return out
 	}
 	out.resolvedIP = ip
@@ -1297,54 +1295,18 @@ func classifyHandshakeErr(res handshakeOutcome, parentCtx context.Context) strin
 	if res.isDialErr {
 		return classifyDialQUICErr(res.err)
 	}
-	return classifyQUICNetErr(res.err)
+	return wireguard.ClassifyNetErr(res.err, "error")
 }
 
 func classifyDialQUICErr(err error) string {
-	if err == nil {
+	switch wireguard.ClassifyNetErr(err, "connect_error") {
+	case "ok":
 		return "ok"
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	case "wire_limit_exceeded":
+		return "wire_limit_exceeded"
+	case "timeout":
 		return "dial_timeout"
-	}
-	var ne net.Error
-	if errors.As(err, &ne) && ne.Timeout() {
-		return "dial_timeout"
-	}
-	return "connect_error"
-}
-
-func classifyQUICNetErr(err error) string {
-	if err == nil {
-		return "ok"
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return "timeout"
-	}
-	var ne net.Error
-	if errors.As(err, &ne) && ne.Timeout() {
-		return "timeout"
-	}
-	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
-		return "reset"
-	}
-	if errors.Is(err, syscall.ECONNREFUSED) {
-		return "connect_error"
-	}
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return "eof"
-	}
-	msg := strings.ToLower(err.Error())
-	switch {
-	case strings.Contains(msg, "timeout"), strings.Contains(msg, "deadline exceeded"):
-		return "timeout"
-	case strings.Contains(msg, "reset by peer"), strings.Contains(msg, "forcibly closed"):
-		return "reset"
-	case strings.Contains(msg, "connection refused"):
-		return "connect_error"
-	case strings.Contains(msg, "eof"):
-		return "eof"
 	default:
-		return "error"
+		return "connect_error"
 	}
 }

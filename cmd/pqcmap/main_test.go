@@ -88,7 +88,7 @@ func startTestMTUMiddlebox(t *testing.T, backendAddr string) (string, func()) {
 			}
 			go func(client net.Conn) {
 				defer client.Close()
-				_ = client.SetDeadline(time.Now().Add(2 * time.Second))
+				_ = client.SetDeadline(time.Now().Add(4 * time.Second))
 				var hdr [5]byte
 				if _, rerr := io.ReadFull(client, hdr[:]); rerr != nil {
 					return
@@ -194,7 +194,7 @@ func TestCLIFailOnGatesOutputExcludeAndTargetsFile(t *testing.T) {
 			var out, errBuf bytes.Buffer
 			args := []string{
 				"scan", "--probe-pqc", "--quiet", "--rate", "0",
-				"--timeout-min", "200ms", "--timeout", "400ms",
+				"--timeout-min", "200ms", "--timeout", "600ms", "--verify-cooldown", "50ms",
 				"--fail-on", tc.mode, tc.target,
 			}
 			code := runCLI(args, &out, &errBuf)

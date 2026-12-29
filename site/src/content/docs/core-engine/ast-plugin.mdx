@@ -17,7 +17,7 @@ PQCMap's optional **`[ast]`** plugin inspects source repositories completely off
 | :--- | :--- | :---: |
 | **Python** (`.py`) | Python standard library `ast` | None |
 | **Go** (`.go`) | Prebuilt `py-tree-sitter` + `tree-sitter-go` wheel | None |
-| **JavaScript / TypeScript** (`.js`, `.mjs`, `.cjs`, `.ts`, `.tsx`) | Prebuilt `tree-sitter-javascript` / `tree-sitter-typescript` wheels | None |
+| **JavaScript / TypeScript** (`.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.tsx`) | Prebuilt `tree-sitter-javascript` / `tree-sitter-typescript` wheels | None |
 | **Java** (`.java`) | Prebuilt `tree-sitter-java` wheel | None |
 | **C** (`.c`, `.h`) | Prebuilt `tree-sitter-c` wheel | None |
 
@@ -67,5 +67,5 @@ PQCMap's optional **`[ast]`** plugin inspects source repositories completely off
 - **Intraprocedural & cross-function call chains:** Traces callers inside the repository (`main -> startServer -> buildTLSConfig`) so developers see both the exact `file:line` sink and its entry point.
 
 <Aside type="note" title="Built-In Defensive Resource Bounds">
-`ast_plugin` walks repositories using symlink-safe file-descriptor traversal (`O_DIRECTORY | O_NOFOLLOW` on Unix) and enforces hard safety limits (`10,000` files max, `2 MiB` per source file, `128 MiB` total scanned bytes, and `100` AST recursion depth) so malformed or hostile repos cannot exhaust memory or follow symlinks outside the repository root.
+`ast_plugin` walks repositories using symlink-safe file-descriptor traversal (`O_DIRECTORY | O_NOFOLLOW` on Unix) and enforces hard safety limits (`10,000` files max, `10,000` directories max, `128` max directory depth, `2 MiB` per source file, `128 MiB` total scanned bytes, `10,000` max findings, and iterative `512` max AST depth) so malformed or hostile repos cannot exhaust memory or follow symlinks outside the repository root.
 </Aside>

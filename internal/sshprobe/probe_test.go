@@ -14,11 +14,13 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -27,7 +29,19 @@ import (
 	"github.com/NullEgress/PQCMap/internal/detect"
 	"github.com/NullEgress/PQCMap/internal/grade"
 	"github.com/NullEgress/PQCMap/internal/schema"
+	"github.com/NullEgress/PQCMap/internal/wireguard"
 )
+
+func closeWriteAndDrainSSH(conn net.Conn, r io.Reader) {
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.CloseWrite()
+	}
+	if r == nil {
+		r = conn
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+	_, _ = io.Copy(io.Discard, io.LimitReader(r, 64*1024))
+}
 
 func buildRawKEXInitPacket(kex, hostKeys string) []byte {
 	var payload []byte
@@ -156,7 +170,9 @@ func TestSSHSntrupDoesNotMaskMLKEMMiddlebox(t *testing.T) {
 					if tc, ok := conn.(*net.TCPConn); ok {
 						_ = tc.SetLinger(0)
 					}
+					return
 				}
+				closeWriteAndDrainSSH(conn, br)
 			}(c, n)
 		}
 	}()
@@ -183,13 +199,13 @@ func TestProbeSSHMLKEMNoAuthSent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var authAttempted bool
+	var authAttempted atomic.Bool
 	srvCfg := &ssh.ServerConfig{
 		Config: ssh.Config{
 			KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519, ssh.KeyExchangeCurve25519},
 		},
 		PasswordCallback: func(_ ssh.ConnMetadata, _ []byte) (*ssh.Permissions, error) {
-			authAttempted = true
+			authAttempted.Store(true)
 			return nil, nil
 		},
 	}
@@ -228,7 +244,7 @@ func TestProbeSSHMLKEMNoAuthSent(t *testing.T) {
 	if out.Pass1.SSH.HostKeyFingerprintSHA256 == "" {
 		t.Fatal("expected captured host key fingerprint")
 	}
-	if authAttempted {
+	if authAttempted.Load() {
 		t.Fatal("scanner must never attempt SSH authentication")
 	}
 }
@@ -248,11 +264,15 @@ func TestSSHUnnegotiatedSpoofAndRSABitsZero(t *testing.T) {
 			}
 			go func(conn net.Conn) {
 				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
 				_, _ = conn.Write([]byte("SSH-2.0-SpoofSSH_1.0\r\n"))
-				_, _ = conn.Read(make([]byte, 256))
+				br := bufio.NewReader(conn)
+				if _, berr := detect.ReadSSHBanner(br); berr != nil {
+					return
+				}
 				pkt := buildRawKEXInitPacket("mlkem768x25519-sha256", "mldsa87-spoof")
 				_, _ = conn.Write(pkt)
-				_, _ = conn.Read(make([]byte, 2048))
+				closeWriteAndDrainSSH(conn, br)
 			}(c)
 		}
 	}()
@@ -1120,11 +1140,15 @@ func TestSSHPQCOnlyUnsupportedKEXAndBannerOnlyDropNotMiddlebox(t *testing.T) {
 				}
 				go func(conn net.Conn) {
 					defer conn.Close()
+					_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
 					_, _ = conn.Write([]byte("SSH-2.0-CNSA2Only_1.0\r\n"))
-					_, _ = conn.Read(make([]byte, 256))
+					br := bufio.NewReader(conn)
+					if _, berr := detect.ReadSSHBanner(br); berr != nil {
+						return
+					}
 					pkt := buildRawKEXInitPacket("mlkem1024nistp384-sha384", "ssh-mldsa-87")
 					_, _ = conn.Write(pkt)
-					_, _ = conn.Read(make([]byte, 2048))
+					closeWriteAndDrainSSH(conn, br)
 				}(c)
 			}
 		}()
@@ -1206,7 +1230,9 @@ func TestSSHPQCOnlyUnsupportedKEXAndBannerOnlyDropNotMiddlebox(t *testing.T) {
 							if tc, ok := conn.(*net.TCPConn); ok {
 								_ = tc.SetLinger(0)
 							}
+							return
 						}
+						closeWriteAndDrainSSH(conn, conn)
 					}(c, n)
 				}
 			}()
@@ -1322,7 +1348,9 @@ func TestSSHPass2BannerAndKEXInitDropWithoutServerKEXInitNotMiddlebox(t *testing
 							if tc, ok := conn.(*net.TCPConn); ok {
 								_ = tc.SetLinger(0)
 							}
+							return
 						}
+						closeWriteAndDrainSSH(conn, br)
 					}(c, n)
 				}
 			}()
@@ -1455,7 +1483,7 @@ func TestSSHClientVersionUserAgent(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for i := range 2 {
+		for range 2 {
 			c, aerr := ln.Accept()
 			if aerr != nil {
 				return
@@ -1470,11 +1498,7 @@ func TestSSHClientVersionUserAgent(t *testing.T) {
 				mu.Unlock()
 			}
 			_, _ = c.Write(buildRawKEXInitPacket(ssh.KeyExchangeCurve25519, ssh.KeyAlgoED25519))
-			if i == 0 {
-				// Drain until client closes so Windows loopback does not emit a premature RST
-				// before captureKEXInit reads the server KEXINIT packet.
-				_, _ = io.Copy(io.Discard, io.LimitReader(r, 64*1024))
-			}
+			closeWriteAndDrainSSH(c, r)
 			_ = c.Close()
 		}
 	}()
@@ -1501,11 +1525,38 @@ func TestSSHClientVersionUserAgent(t *testing.T) {
 }
 
 func TestClassifySSHNetErrWindowsForciblyClosed(t *testing.T) {
-	wsaReset := errors.New("ssh: handshake failed: read tcp 127.0.0.1:49429->127.0.0.1:49426: wsarecv: An existing connection was forcibly closed by the remote host.")
-	if got := classifySSHNetErr(wsaReset); got != "reset" {
-		t.Fatalf("classifySSHNetErr(WSAECONNRESET) = %q, want reset", got)
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "WSAECONNRESET_msg",
+			err:  errors.New("ssh: handshake failed: read tcp 127.0.0.1:49429->127.0.0.1:49426: wsarecv: An existing connection was forcibly closed by the remote host."),
+			want: "reset",
+		},
+		{
+			name: "WSAECONNRESET_errno_10054",
+			err:  &net.OpError{Op: "read", Net: "tcp", Err: &os.SyscallError{Syscall: "wsarecv", Err: syscall.Errno(10054)}},
+			want: "reset",
+		},
+		{
+			name: "WSAECONNABORTED_msg",
+			err:  errors.New("ssh: handshake failed: write tcp 127.0.0.1:49429->127.0.0.1:49426: wsasend: An established connection was aborted by the software in your host machine."),
+			want: "reset",
+		},
+		{
+			name: "WSAECONNABORTED_errno_10053",
+			err:  &net.OpError{Op: "read", Net: "tcp", Err: &os.SyscallError{Syscall: "wsarecv", Err: syscall.Errno(10053)}},
+			want: "reset",
+		},
 	}
-	if got := classifySSHErr(wsaReset); got != "reset" {
-		t.Fatalf("classifySSHErr(WSAECONNRESET) = %q, want reset", got)
+	for _, tc := range cases {
+		if got := wireguard.ClassifyNetErr(tc.err, "connect_error"); got != tc.want {
+			t.Fatalf("%s: wireguard.ClassifyNetErr = %q, want %q", tc.name, got, tc.want)
+		}
+		if got := classifySSHErr(tc.err); got != tc.want {
+			t.Fatalf("%s: classifySSHErr = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

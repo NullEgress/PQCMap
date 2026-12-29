@@ -115,7 +115,8 @@ func normalizeHostKey(host string) string {
 
 // selectPinnedIP enforces exclusions across ALL resolved valid addresses first (including zoned
 // IPv6 addresses before rejecting zones) so dual-stack/multi-homed excluded hosts always fail
-// closed, then selects the first valid non-zoned address.
+// closed, then deterministically selects the canonical minimum valid non-zoned address
+// (IPv4-first on dual-stack A+AAAA, lowest IPv6 on IPv6-only) without mutating addrs.
 func selectPinnedIP(host string, addrs []netip.Addr, exclusions target.Exclusions) (netip.Addr, error) {
 	for _, a := range addrs {
 		if !a.IsValid() {
@@ -125,7 +126,11 @@ func selectPinnedIP(host string, addrs []netip.Addr, exclusions target.Exclusion
 			return netip.Addr{}, fmt.Errorf("target IP %s excluded by --exclude", a.Unmap().WithZone(""))
 		}
 	}
-	var sawZoned bool
+	var (
+		best     netip.Addr
+		hasBest  bool
+		sawZoned bool
+	)
 	for _, a := range addrs {
 		if !a.IsValid() {
 			continue
@@ -134,7 +139,14 @@ func selectPinnedIP(host string, addrs []netip.Addr, exclusions target.Exclusion
 			sawZoned = true
 			continue
 		}
-		return a.Unmap(), nil
+		u := a.Unmap()
+		if !hasBest || u.Compare(best) < 0 {
+			best = u
+			hasBest = true
+		}
+	}
+	if hasBest {
+		return best, nil
 	}
 	if sawZoned {
 		return netip.Addr{}, fmt.Errorf("resolved IPv6 address with zone identifier rejected for %q", host)

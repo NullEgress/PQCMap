@@ -332,8 +332,8 @@ func TestPerIPAliasConcurrencyLimit(t *testing.T) {
 					}
 				}
 				time.Sleep(60 * time.Millisecond)
-				_ = conn.(*tls.Conn).Handshake()
 				active.Add(-1)
+				_ = conn.(*tls.Conn).Handshake()
 			}(c)
 		}
 	}()
@@ -362,6 +362,76 @@ func TestPerIPAliasConcurrencyLimit(t *testing.T) {
 	if got := maxActive.Load(); got != 1 {
 		t.Fatalf("expected maxActive == 1 across 127.0.0.1 and localhost aliases, got %d", got)
 	}
+
+	// Deterministic rendezvous-barrier positive control: PerHostConcurrency == 2 MUST reach maxActive == 2,
+	// proving the concurrency detector actively observes overlapping in-flight probes across aliases.
+	t.Run("positive_control_per_host_2_reaches_2", func(t *testing.T) {
+		ln2, lerr := tls.Listen("tcp", net.JoinHostPort(pinned.String(), "0"), &tls.Config{
+			Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+			MinVersion:   tls.VersionTLS13,
+		})
+		if lerr != nil {
+			t.Fatal(lerr)
+		}
+		defer ln2.Close()
+
+		var active2, maxActive2 atomic.Int32
+		var closeOnce atomic.Bool
+		bothArrived := make(chan struct{})
+		go func() {
+			for {
+				c, aerr := ln2.Accept()
+				if aerr != nil {
+					return
+				}
+				go func(conn net.Conn) {
+					defer conn.Close()
+					cur := active2.Add(1)
+					for {
+						prev := maxActive2.Load()
+						if cur <= prev || maxActive2.CompareAndSwap(prev, cur) {
+							break
+						}
+					}
+					if cur >= 2 && closeOnce.CompareAndSwap(false, true) {
+						close(bothArrived)
+					}
+					waitTimer := time.NewTimer(1500 * time.Millisecond)
+					select {
+					case <-bothArrived:
+					case <-waitTimer.C:
+					}
+					waitTimer.Stop()
+					active2.Add(-1)
+					_ = conn.(*tls.Conn).Handshake()
+				}(c)
+			}
+		}()
+
+		_, p2Str, _ := net.SplitHostPort(ln2.Addr().String())
+		p2, _ := strconv.Atoi(p2Str)
+		var buf2 bytes.Buffer
+		sum2, rerr := Run(context.Background(), []target.Spec{
+			{Scheme: "tls", Host: pinned.String(), Port: p2},
+			{Scheme: "tls", Host: "localhost", Port: p2},
+		}, Config{
+			ScanID:             "alias-concurrency-pos-ctrl",
+			Concurrency:        4,
+			PerHostConcurrency: 2,
+			Rate:               0,
+			TimeoutMin:         500 * time.Millisecond,
+			TimeoutMax:         2 * time.Second,
+		}, &buf2)
+		if rerr != nil {
+			t.Fatalf("positive control Run error: %v", rerr)
+		}
+		if sum2.Total != 2 {
+			t.Fatalf("expected 2 records in positive control, got %+v", sum2)
+		}
+		if got := maxActive2.Load(); got != 2 {
+			t.Fatalf("expected positive control PerHostConcurrency=2 to achieve maxActive == 2, got %d", got)
+		}
+	})
 }
 
 func TestMidProbeCancellationDoesNotEmitOrUpdateSummary(t *testing.T) {
@@ -667,8 +737,8 @@ func TestDirectRunHostExclusionAndNormalizedHostGate(t *testing.T) {
 					}
 				}
 				time.Sleep(50 * time.Millisecond)
-				_ = conn.(*tls.Conn).Handshake()
 				active.Add(-1)
+				_ = conn.(*tls.Conn).Handshake()
 			}(c)
 		}
 	}()
@@ -909,4 +979,192 @@ func TestScannerWriteAtomicFileSymlinkTraversalHardening(t *testing.T) {
 	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("expected mode 0600, got %#o", fi.Mode().Perm())
 	}
+}
+func TestSelectPinnedIPPermutationInvarianceAndNonMutation(t *testing.T) {
+	// 1. Dual-stack permutation invariance (IPv4-first)
+	t.Run("dualStackIPv4FirstInvariance", func(t *testing.T) {
+		want := netip.MustParseAddr("127.0.0.1")
+		for _, addrs := range [][]string{
+			{"::1", "127.0.0.1"},
+			{"127.0.0.1", "::1"},
+		} {
+			parsed := make([]netip.Addr, 0, len(addrs))
+			for _, raw := range addrs {
+				parsed = append(parsed, netip.MustParseAddr(raw))
+			}
+			// Snapshot for non-mutation check
+			before := make([]netip.Addr, len(parsed))
+			copy(before, parsed)
+			got, err := selectPinnedIP("dualstack.example", parsed, target.Exclusions{})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != want {
+				t.Fatalf("expected %s, got %s", want, got)
+			}
+			// Non-mutation assertion
+			for i, a := range parsed {
+				if a != before[i] {
+					t.Fatalf("input mutated at index %d: before=%s after=%s", i, before[i], a)
+				}
+			}
+		}
+	})
+
+	// 2. Multi-homed dual-stack permutations
+	t.Run("multiHomedDualStackInvariance", func(t *testing.T) {
+		want := netip.MustParseAddr("198.51.100.5")
+		for _, addrs := range [][]string{
+			{"2001:db8::9", "198.51.100.20", "2001:db8::1", "198.51.100.5"},
+			{"198.51.100.20", "198.51.100.5", "2001:db8::1", "2001:db8::9"},
+			{"198.51.100.5", "2001:db8::9", "198.51.100.20", "2001:db8::1"},
+		} {
+			parsed := make([]netip.Addr, 0, len(addrs))
+			for _, raw := range addrs {
+				parsed = append(parsed, netip.MustParseAddr(raw))
+			}
+			before := make([]netip.Addr, len(parsed))
+			copy(before, parsed)
+			got, err := selectPinnedIP("multi.example", parsed, target.Exclusions{})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != want {
+				t.Fatalf("expected %s, got %s", want, got)
+			}
+			for i, a := range parsed {
+				if a != before[i] {
+					t.Fatalf("input mutated at index %d: before=%s after=%s", i, before[i], a)
+				}
+			}
+		}
+	})
+
+	// 3. 4-in-6 mapped IPv4 unmapping & dual-stack ordering
+	t.Run("fourInSixUnmappingInvariance", func(t *testing.T) {
+		want := netip.MustParseAddr("198.51.100.5")
+		for _, addrs := range [][]string{
+			{"2001:db8::1", "::ffff:198.51.100.5"},
+			{"::ffff:198.51.100.5", "2001:db8::1"},
+		} {
+			parsed := make([]netip.Addr, 0, len(addrs))
+			for _, raw := range addrs {
+				parsed = append(parsed, netip.MustParseAddr(raw))
+			}
+			before := make([]netip.Addr, len(parsed))
+			copy(before, parsed)
+			got, err := selectPinnedIP("mapped.example", parsed, target.Exclusions{})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != want {
+				t.Fatalf("expected %s, got %s", want, got)
+			}
+			if !got.Is4() || got.Is4In6() {
+				t.Fatalf("expected pure IPv4, got Is4=%v Is4In6=%v", got.Is4(), got.Is4In6())
+			}
+			for i, a := range parsed {
+				if a != before[i] {
+					t.Fatalf("input mutated at index %d: before=%s after=%s", i, before[i], a)
+				}
+			}
+		}
+	})
+
+	// 4. IPv6-only deterministic canonical ordering
+	t.Run("ipv6OnlyCanonicalInvariance", func(t *testing.T) {
+		want := netip.MustParseAddr("2001:db8::2")
+		for _, addrs := range [][]string{
+			{"2001:db8::b", "2001:db8::2", "2001:db8::a"},
+			{"2001:db8::a", "2001:db8::b", "2001:db8::2"},
+			{"2001:db8::2", "2001:db8::a", "2001:db8::b"},
+		} {
+			parsed := make([]netip.Addr, 0, len(addrs))
+			for _, raw := range addrs {
+				parsed = append(parsed, netip.MustParseAddr(raw))
+			}
+			before := make([]netip.Addr, len(parsed))
+			copy(before, parsed)
+			got, err := selectPinnedIP("ipv6only.example", parsed, target.Exclusions{})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != want {
+				t.Fatalf("expected %s, got %s", want, got)
+			}
+			for i, a := range parsed {
+				if a != before[i] {
+					t.Fatalf("input mutated at index %d: before=%s after=%s", i, before[i], a)
+				}
+			}
+		}
+	})
+
+	// 5. Non-zoned selection when zoned IPv6 is present without exclusion
+	t.Run("zonedIPv6NonMutation", func(t *testing.T) {
+		want := netip.MustParseAddr("2001:db8::5")
+		for _, addrs := range [][]string{
+			{"fe80::1%eth0", "2001:db8::5"},
+			{"2001:db8::5", "fe80::1%eth0"},
+		} {
+			parsed := make([]netip.Addr, 0, len(addrs))
+			for _, raw := range addrs {
+				parsed = append(parsed, netip.MustParseAddr(raw))
+			}
+			before := make([]netip.Addr, len(parsed))
+			copy(before, parsed)
+			got, err := selectPinnedIP("zoned.example", parsed, target.Exclusions{})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != want {
+				t.Fatalf("expected %s, got %s", want, got)
+			}
+			for i, a := range parsed {
+				if a != before[i] {
+					t.Fatalf("input mutated at index %d: before=%s after=%s", i, before[i], a)
+				}
+			}
+		}
+	})
+
+	// 6. Fail-closed permutation tests
+	t.Run("failClosedPermutations", func(t *testing.T) {
+		excl4In6, err := target.CompileExclusions([]string{"::ffff:0:0/95"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, addrs := range [][]string{
+			{"198.51.100.5", "::ffff:127.0.0.1"},
+			{"::ffff:127.0.0.1", "198.51.100.5"},
+		} {
+			parsed := make([]netip.Addr, 0, len(addrs))
+			for _, raw := range addrs {
+				parsed = append(parsed, netip.MustParseAddr(raw))
+			}
+			_, serr := selectPinnedIP("mappedexcl.example", parsed, excl4In6)
+			if serr == nil {
+				t.Fatalf("expected fail-closed error for %v, got nil", addrs)
+			}
+			if !strings.Contains(serr.Error(), "excluded by --exclude") {
+				t.Fatalf("expected 'excluded by --exclude' in %v, got %v", addrs, serr)
+			}
+		}
+
+		exclLinkLocal, err := target.CompileExclusions([]string{"fe80::/10"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		zonedAddrs := []netip.Addr{
+			netip.MustParseAddr("198.51.100.5"),
+			netip.MustParseAddr("fe80::1%eth0"),
+		}
+		_, serr := selectPinnedIP("zonedexcl.example", zonedAddrs, exclLinkLocal)
+		if serr == nil {
+			t.Fatalf("expected fail-closed error for zoned link-local, got nil")
+		}
+		if !strings.Contains(serr.Error(), "excluded by --exclude") {
+			t.Fatalf("expected 'excluded by --exclude' for zoned link-local, got %v", serr)
+		}
+	})
 }

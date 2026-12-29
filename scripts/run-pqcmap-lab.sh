@@ -36,6 +36,50 @@ build_ssh_cmd() {
   printf '%s' "$out"
 }
 
+is_verified_darwin_ssv_link() {
+  local path="$1"
+  local ssv_name expected_rel expected_abs raw_target link_target
+  case "$path" in
+    /tmp) ssv_name="tmp" ;;
+    /var) ssv_name="var" ;;
+    *) return 1 ;;
+  esac
+  if [ "$(uname -s 2>/dev/null || true)" != "Darwin" ]; then
+    return 1
+  fi
+  if [ ! -L "$path" ]; then
+    return 1
+  fi
+  if [ "$(stat -f '%u' "$path" 2>/dev/null || true)" != "0" ]; then
+    return 1
+  fi
+  expected_rel="private/$ssv_name"
+  expected_abs="/private/$ssv_name"
+  if ! raw_target="$(readlink "$path" 2>/dev/null && printf 'x')"; then
+    return 1
+  fi
+  if [[ "$raw_target" != *$'\nx' ]]; then
+    return 1
+  fi
+  link_target="${raw_target%$'\nx'}"
+  if [ "$link_target" != "$expected_rel" ] && [ "$link_target" != "$expected_abs" ]; then
+    return 1
+  fi
+  if [ -L "/private" ] || [ ! -d "/private" ]; then
+    return 1
+  fi
+  if [ "$(stat -f '%u' "/private" 2>/dev/null || true)" != "0" ]; then
+    return 1
+  fi
+  if [ -L "$expected_abs" ] || [ ! -d "$expected_abs" ]; then
+    return 1
+  fi
+  if [ "$(stat -f '%u' "$expected_abs" 2>/dev/null || true)" != "0" ]; then
+    return 1
+  fi
+  return 0
+}
+
 validate_base_tmp_dir() {
   local raw_base="$1"
   if [ -z "$raw_base" ] || [[ "$raw_base" == *$'\n'* || "$raw_base" == *$'\r'* ]]; then
@@ -67,7 +111,7 @@ validate_base_tmp_dir() {
       exit 1
     fi
     cur="$cur/$seg"
-    if [ -L "$cur" ] || [ ! -d "$cur" ]; then
+    if { [ -L "$cur" ] && ! is_verified_darwin_ssv_link "$cur"; } || [ ! -d "$cur" ]; then
       echo "error: unsafe temp directory ancestor '$cur' (symlink or non-dir)" >&2
       exit 1
     fi
@@ -95,7 +139,7 @@ safe_to_remove_local_work() {
       return 1
     fi
     cur="$cur/$seg"
-    if [ ! -d "$cur" ] || [ -L "$cur" ]; then
+    if [ ! -d "$cur" ] || { [ -L "$cur" ] && ! is_verified_darwin_ssv_link "$cur"; }; then
       return 1
     fi
   done
@@ -983,7 +1027,7 @@ find "$GEN_DIR/private" "$GEN_DIR/ssh" -maxdepth 1 -type f -exec chmod 0600 -- {
 
 REMOTE_CLEANED=0
 remote_cleanup() {
-  local rc=$?
+  local rc="${1:-0}"
   trap '' HUP INT TERM
   if [ "$REMOTE_CLEANED" -eq 1 ]; then
     return
@@ -1002,7 +1046,7 @@ remote_cleanup() {
     rm -rf -- "$REMOTE_WORK" >/dev/null 2>&1 || true
   fi
 }
-trap remote_cleanup EXIT
+trap 'remote_cleanup "$?"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM

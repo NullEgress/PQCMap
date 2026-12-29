@@ -162,10 +162,14 @@ python3.12 -m venv .venv
   -r packaging/requirements-ast.txt
 .venv/bin/pip install --no-cache-dir --no-deps --no-build-isolation -e ./analyzer
 
-# Run test and lint suites
-make test-go     # Go 1.27 race-detector suite across all packages
-make test-py     # Python 3.12 pytest suite (incl. CycloneDX 1.6/1.7 schemas & XSS/symlink checks)
-make lint        # go vet + ruff check + shellcheck
+# Run test and lint suites (Makefile defaults GOTOOLCHAIN ?= local; pass GOTOOLCHAIN=auto if needed)
+make test-go       # Go 1.27 race-detector suite across all packages
+make test-py       # Python 3.12 pytest suite (-W error::DeprecationWarning; CycloneDX 1.6/1.7, XSS & symlink checks)
+make lint          # 3-OS go vet (linux/amd64, windows/amd64, darwin/arm64) + go mod tidy -diff + ruff + shellcheck --norc + check_release_drift.py
+
+# Run the offline 10-stage release rehearsal (remote Docker host or local Docker)
+PQCMAP_NAS_HOST=user@lab-host.example make rehearsal-nas
+./scripts/nas-pqcmap-rehearsal.sh --local
 ```
 
 </details>
@@ -225,8 +229,9 @@ PQCMAP_REMOTE_HOST=user@lab-host.example ./scripts/run-pqcmap-lab.sh telemetry #
 - **Sample Vendor PQC Evaluation Template:** [docs/vendor-procurement-rubric.md](docs/vendor-procurement-rubric.md) · [docs/vendor-procurement-rubric.csv](docs/vendor-procurement-rubric.csv)
 - **Architecture & Wire Specs:** [docs/architecture.md](docs/architecture.md)
 - **Security & Threat Model:** [docs/security-threat-model.md](docs/security-threat-model.md)
+- **Security Policy:** [SECURITY.md](SECURITY.md)
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
-- **CI/CD & Release Pipelines:** `.github/workflows/ci.yml`, `.github/workflows/release-rehearsal.yml`, `.github/workflows/release.yml`, `.github/workflows/codeql.yml`, `.github/workflows/scorecard.yml`
+- **CI/CD & Release Pipelines:** `.github/workflows/ci.yml`, `.github/workflows/release-rehearsal.yml`, `.github/workflows/release.yml`, `.github/workflows/pages.yml`, `.github/workflows/codeql.yml`, `.github/workflows/scorecard.yml`
 - **Lab Telemetry Artifacts:** `lab/telemetry/lab_report.md`, `lab/telemetry/lab_report.json`, `lab/telemetry/latency_mtu_summary.json`, `lab/telemetry/correlation_summary.json`, `lab/telemetry/lab_diff.json`, `lab/telemetry/lab_baseline.jsonl`, `lab/telemetry/lab_migrated.jsonl`, `lab/telemetry/lab_dashboard.html`, `lab/telemetry/unified_lab.cdx-1.7.cbom.json`, `lab/telemetry/unified_lab.cdx-1.6.cbom.json`, `lab/telemetry/theia_lab.cbom.json`, `lab/telemetry/lab_mtls.cdx.json`
 - **Reference Configs:** [init-mldsa-ca.sh](lab/configs/mldsa-ca/init-mldsa-ca.sh), [nginx-pqc.conf](lab/configs/reverse-proxy/nginx-pqc.conf), [haproxy-pqc.cfg](lab/configs/reverse-proxy/haproxy-pqc.cfg), [Caddyfile.pqc](lab/configs/reverse-proxy/Caddyfile.pqc), [gitlab-pqc.rb.snippet](lab/configs/gitlab/gitlab-pqc.rb.snippet), [10-pqc-hybrid.conf](lab/configs/openssh/10-pqc-hybrid.conf)
 

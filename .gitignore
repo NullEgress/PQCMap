@@ -25,6 +25,18 @@ lab/telemetry/theia_stderr.log
 mldsa87-ca-out/
 *.key
 
+# Local private lab, NAS, & environment overrides (never commit host metadata)
+.env
+.env.*
+.lab_targets/
+lab/.local/
+lab/*.local.*
+docs/internal/
+docs/*.local.md
+*.nas.md
+*.local.md
+*.rehearsal.log
+
 # OS / editor noise
 .DS_Store
 *.swp

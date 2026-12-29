@@ -93,7 +93,14 @@ def _extract_bash_function(path: Path, name: str) -> str:
     content = path.read_text(encoding="utf-8")
     match = re.search(rf"^{re.escape(name)}\(\)\s*\{{.*?^\}}", content, re.MULTILINE | re.DOTALL)
     assert match is not None, f"bash function {name!r} not found in {path}"
-    return match.group(0)
+    fn_body = match.group(0)
+    if name != "is_verified_darwin_ssv_link" and "is_verified_darwin_ssv_link" in fn_body:
+        helper = re.search(
+            r"^is_verified_darwin_ssv_link\(\)\s*\{.*?^\}", content, re.MULTILINE | re.DOTALL
+        )
+        assert helper is not None, f"is_verified_darwin_ssv_link not found in {path}"
+        return f"{helper.group(0)}\n{fn_body}"
+    return fn_body
 
 
 def _make_logging_stubs(tmp_path: Path, *, ssh_exit: int = 255) -> tuple[Path, Path, Path]:
@@ -123,7 +130,7 @@ class TestLAB05FailClosedRemoteMode:
         bin_dir, docker_log, ssh_log = _make_logging_stubs(tmp_path, ssh_exit=255)
         env = os.environ.copy()
         env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
-        env["PQCMAP_REMOTE_HOST"] = "lab-runner@192.0.2.1"
+        env["PQCMAP_REMOTE_HOST"] = "user@192.0.2.1"
         result = _run([BASH_BIN, str(RUN_LAB_SH), "telemetry"], env=env)
         assert result.returncode == 1
         assert "refusing local fallback" in result.stderr
@@ -172,7 +179,7 @@ class TestLAB05FailClosedRemoteMode:
         bin_dir, docker_log, ssh_log = _make_logging_stubs(tmp_path)
         env = os.environ.copy()
         env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
-        env["PQCMAP_REMOTE_HOST"] = "lab-runner@192.0.2.1"
+        env["PQCMAP_REMOTE_HOST"] = "user@192.0.2.1"
         env["PQCMAP_REMOTE_WORK_ROOT"] = bad_root
         result = _run([BASH_BIN, str(RUN_LAB_SH), "telemetry"], env=env)
         assert result.returncode == 1
@@ -186,7 +193,7 @@ class TestLAB05FailClosedRemoteMode:
         go_stub.chmod(0o755)
         env = os.environ.copy()
         env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
-        env["PQCMAP_REMOTE_HOST"] = "lab-runner@192.0.2.1"
+        env["PQCMAP_REMOTE_HOST"] = "user@192.0.2.1"
         env["GO_BIN"] = str(go_stub)
         result = _run([BASH_BIN, str(RUN_LAB_SH), "telemetry", "--local"], env=env)
         assert result.returncode == 1
@@ -2647,3 +2654,870 @@ class TestPhase4FinalVerifierRemediation:
         assert res_big.returncode != 0
         assert "exceeds maximum size" in str(res_big.stderr)
         assert list(dst_big.iterdir()) == []
+
+
+INIT_MLDSA_CA_SH = LAB_DIR / "configs" / "mldsa-ca" / "init-mldsa-ca.sh"
+NAS_REHEARSAL_SH = SCRIPTS_DIR / "nas-pqcmap-rehearsal.sh"
+SSV_TMP = UNSAFE_TMP
+SSV_VAR = os.sep + "var"
+SSV_PRIV = os.sep + "private"
+SSV_PRIV_TMP = SSV_PRIV + SSV_TMP
+SSV_PRIV_VAR = SSV_PRIV + SSV_VAR
+
+
+class TestWave1CDarwinSSVAndHeredocShellCheck:
+    """CI3-11/12/13: Darwin SSV validation, tamper rejection, and heredoc shellcheck gates."""
+
+    @staticmethod
+    def _setup_ssv_simulation(
+        base_dir: Path,
+        *,
+        uname_s: str = "Darwin",
+        tmp_target: str = "private/tmp",
+        var_target: str = "private/var",
+        uid_map: dict[str, int] | None = None,
+        private_is_symlink: bool = False,
+        private_tmp_is_symlink: bool = False,
+    ) -> tuple[Path, dict[str, str], Path]:
+        """Build fake_root with SSV symlinks, POSIX PATH stubs, and BASH_ENV shim."""
+        fake_root = base_dir / "fake_root"
+        fake_root.mkdir(parents=True, exist_ok=True)
+        (fake_root / "etc").mkdir(exist_ok=True)
+
+        if private_is_symlink:
+            real_priv = fake_root / "real_private"
+            (real_priv / "tmp").mkdir(parents=True, exist_ok=True)
+            (real_priv / "var" / "folders" / "zz" / "T").mkdir(parents=True, exist_ok=True)
+            (fake_root / "private").symlink_to("real_private")
+        else:
+            priv_dir = fake_root / "private"
+            priv_dir.mkdir(exist_ok=True)
+            if private_tmp_is_symlink:
+                real_ptmp = fake_root / "real_private_tmp"
+                real_ptmp.mkdir(exist_ok=True)
+                (priv_dir / "tmp").symlink_to("../real_private_tmp")
+            else:
+                (priv_dir / "tmp").mkdir(exist_ok=True)
+            (priv_dir / "var" / "folders" / "zz" / "T").mkdir(parents=True, exist_ok=True)
+
+        disk_tmp_target = (
+            "private/tmp"
+            if tmp_target.rstrip("\n") in {"private/tmp", SSV_PRIV_TMP}
+            else tmp_target
+        )
+        disk_var_target = (
+            "private/var"
+            if var_target.rstrip("\n") in {"private/var", SSV_PRIV_VAR}
+            else var_target
+        )
+        (fake_root / "tmp").symlink_to(disk_tmp_target)
+        (fake_root / "var").symlink_to(disk_var_target)
+        fake_root_phys = str(fake_root.resolve())
+
+        bin_dir = base_dir / "ssv_bin"
+        bin_dir.mkdir(exist_ok=True)
+
+        real_test = shutil.which("[") or "/usr/bin/["
+        real_readlink = shutil.which("readlink") or "/usr/bin/readlink"
+        real_mkdir = shutil.which("mkdir") or "/bin/mkdir"
+        real_chmod = shutil.which("chmod") or "/bin/chmod"
+        real_rm = shutil.which("rm") or "/bin/rm"
+        real_stat = shutil.which("stat") or "/usr/bin/stat"
+
+        def _make_stub(name: str, body: str) -> None:
+            stub = bin_dir / name
+            stub.write_text(body, encoding="utf-8")
+            stub.chmod(0o755)
+
+        match_pat = f"{SSV_TMP}|{SSV_TMP}/*|{SSV_VAR}|{SSV_VAR}/*|{SSV_PRIV}|{SSV_PRIV}/*"
+        sub_pat = f"{SSV_TMP}/*|{SSV_VAR}/*|{SSV_PRIV}/*"
+
+        def _rewrite_exec_stub(real_bin: str) -> str:
+            return (
+                "#!/bin/sh\n"
+                "n=$#\n"
+                "i=0\n"
+                'while [ "$i" -lt "$n" ]; do\n'
+                '  a="$1"\n'
+                "  shift\n"
+                '  case "$a" in\n'
+                '    "$SSV_FAKE_ROOT"|"$SSV_FAKE_ROOT"/*)\n'
+                '      set -- "$@" "$a"\n'
+                "      ;;\n"
+                '    "$SSV_FAKE_ROOT_PHYS"|"$SSV_FAKE_ROOT_PHYS"/*)\n'
+                '      set -- "$@" "$a"\n'
+                "      ;;\n"
+                f"    {match_pat})\n"
+                '      set -- "$@" "${SSV_FAKE_ROOT}${a}"\n'
+                "      ;;\n"
+                "    *)\n"
+                '      set -- "$@" "$a"\n'
+                "      ;;\n"
+                "  esac\n"
+                "  i=$((i + 1))\n"
+                "done\n"
+                f'exec "{real_bin}" "$@"\n'
+            )
+
+        bracket_body = _rewrite_exec_stub(real_test)
+        _make_stub("[", bracket_body)
+        _make_stub("test", bracket_body)
+        esc_tmp_target = tmp_target.replace("\\", "\\\\").replace("\n", "\\n")
+        esc_var_target = var_target.replace("\\", "\\\\").replace("\n", "\\n")
+        _make_stub(
+            "readlink",
+            (
+                "#!/bin/sh\n"
+                f'if [ "$#" -eq 1 ] && [ "$1" = "{SSV_TMP}" ]; then\n'
+                f'  printf "%b\\n" "{esc_tmp_target}"\n'
+                "  exit 0\n"
+                "fi\n"
+                f'if [ "$#" -eq 1 ] && [ "$1" = "{SSV_VAR}" ]; then\n'
+                f'  printf "%b\\n" "{esc_var_target}"\n'
+                "  exit 0\n"
+                "fi\n"
+                + _rewrite_exec_stub(real_readlink).removeprefix("#!/bin/sh\n")
+            ),
+        )
+        _make_stub("mkdir", _rewrite_exec_stub(real_mkdir))
+        _make_stub("chmod", _rewrite_exec_stub(real_chmod))
+        _make_stub("rm", _rewrite_exec_stub(real_rm))
+
+        _make_stub(
+            "uname",
+            (
+                "#!/bin/sh\n"
+                'if [ "${1:-}" = "-s" ] || [ "$#" -eq 0 ]; then\n'
+                '  printf "%s\\n" "$SSV_UNAME_S"\n'
+                "  exit 0\n"
+                "fi\n"
+                'printf "%s\\n" "$SSV_UNAME_S"\n'
+            ),
+        )
+
+        uids = uid_map or {}
+        uid_tmp = uids.get(SSV_TMP, 0)
+        uid_var = uids.get(SSV_VAR, 0)
+        uid_priv = uids.get(SSV_PRIV, 0)
+        uid_ptmp = uids.get(SSV_PRIV_TMP, 0)
+        uid_pvar = uids.get(SSV_PRIV_VAR, 0)
+        user_uid = os.getuid()
+        _make_stub(
+            "stat",
+            (
+                "#!/bin/sh\n"
+                'if [ "${1:-}" = "-f" ] && [ "${2:-}" = "%u" ]; then\n'
+                '  target="${3:-}"\n'
+                '  case "$target" in\n'
+                '    "$SSV_FAKE_ROOT"|"$SSV_FAKE_ROOT"/*)\n'
+                '      mapped="$target"\n'
+                "      ;;\n"
+                f"    {match_pat})\n"
+                '      mapped="${SSV_FAKE_ROOT}${target}"\n'
+                "      ;;\n"
+                "    *)\n"
+                '      mapped="$target"\n'
+                "      ;;\n"
+                "  esac\n"
+                '  if [ ! -L "$mapped" ] && [ ! -e "$mapped" ]; then\n'
+                "    exit 1\n"
+                "  fi\n"
+                '  case "$target" in\n'
+                f'    {SSV_TMP}) printf "%s\\n" "{uid_tmp}" ;;\n'
+                f'    {SSV_VAR}) printf "%s\\n" "{uid_var}" ;;\n'
+                f'    {SSV_PRIV}) printf "%s\\n" "{uid_priv}" ;;\n'
+                f'    {SSV_PRIV_TMP}) printf "%s\\n" "{uid_ptmp}" ;;\n'
+                f'    {SSV_PRIV_VAR}) printf "%s\\n" "{uid_pvar}" ;;\n'
+                f'    *) printf "%s\\n" "{user_uid}" ;;\n'
+                "  esac\n"
+                "  exit 0\n"
+                "fi\n"
+                f'exec "{real_stat}" "$@"\n'
+            ),
+        )
+
+        openssl_log = base_dir / "openssl.log"
+        _make_stub(
+            "openssl",
+            (
+                "#!/bin/sh\n"
+                f'printf "%s\\n" "$*" >> "{openssl_log}"\n'
+                'if [ "${1:-}" = "version" ]; then\n'
+                '  printf "OpenSSL 3.5.0-stub\\n"\n'
+                "  exit 0\n"
+                "fi\n"
+                'prev=""\n'
+                'for arg in "$@"; do\n'
+                '  if [ "$prev" = "-out" ]; then\n'
+                '    case "$arg" in\n'
+                '      "$SSV_FAKE_ROOT"/*)\n'
+                '        : > "$arg"\n'
+                "        ;;\n"
+                f"      {sub_pat})\n"
+                '        : > "${SSV_FAKE_ROOT}${arg}"\n'
+                "        ;;\n"
+                "      *)\n"
+                '        : > "$arg"\n'
+                "        ;;\n"
+                "    esac\n"
+                "  fi\n"
+                '  prev="$arg"\n'
+                "done\n"
+                "exit 0\n"
+            ),
+        )
+
+        docker_log = base_dir / "docker.log"
+        _make_stub(
+            "docker",
+            f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{docker_log}"\nexit 0\n',
+        )
+
+        shim = base_dir / "ssv_bash_env.bash"
+        shim.write_text(
+            "enable -n [ test\n"
+            "cd() {\n"
+            '  local target="$1"\n'
+            '  case "$target" in\n'
+            '    "$SSV_FAKE_ROOT"|"$SSV_FAKE_ROOT"/*)\n'
+            "      ;;\n"
+            f"    {match_pat})\n"
+            '      target="${SSV_FAKE_ROOT}${target}"\n'
+            "      ;;\n"
+            "  esac\n"
+            '  builtin cd "$target"\n'
+            "}\n"
+            "pwd() {\n"
+            "  local out\n"
+            '  out="$(builtin pwd "$@")" || return $?\n'
+            '  case "$out" in\n'
+            '    "$SSV_FAKE_ROOT_PHYS"/*)\n'
+            '      out="${out#"$SSV_FAKE_ROOT_PHYS"}"\n'
+            "      ;;\n"
+            '    "$SSV_FAKE_ROOT"/*)\n'
+            '      out="${out#"$SSV_FAKE_ROOT"}"\n'
+            "      ;;\n"
+            "  esac\n"
+            '  printf "%s\\n" "$out"\n'
+            "}\n"
+            "mkdir() {\n"
+            '  "$SSV_BIN_DIR/mkdir" "$@" || return $?\n'
+            '  if [ -n "${OUT_DIR:-}" ] && [ "$#" -gt 0 ]; then\n'
+            '    local last_arg="${!#}"\n'
+            '    if [ "$last_arg" = "$OUT_DIR" ]; then\n'
+            '      case "$last_arg" in\n'
+            f"        {sub_pat})\n"
+            '          OUT_DIR="${SSV_FAKE_ROOT}${OUT_DIR}"\n'
+            "          ;;\n"
+            "      esac\n"
+            "    fi\n"
+            "  fi\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        orig_path = os.environ.get("PATH", "")
+        env = {
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{orig_path}",
+            "SSV_FAKE_ROOT": str(fake_root),
+            "SSV_FAKE_ROOT_PHYS": fake_root_phys,
+            "SSV_UNAME_S": uname_s,
+            "SSV_BIN_DIR": str(bin_dir),
+            "BASH_ENV": str(shim),
+        }
+        return fake_root, env, docker_log
+
+    @staticmethod
+    def _call_fn(path: Path, fn_name: str, arg: str, env: dict[str, str]) -> _ProcResult:
+        """Invoke an extracted bash function in isolated non-interactive bash."""
+        fn_def = _extract_bash_function(path, fn_name)
+        script = f'set -euo pipefail\nREPO_ROOT="{REPO_ROOT}"\n{fn_def}\n{fn_name} "$1"\n'
+        return _run([BASH_BIN, "-c", script, "--", arg], env=env, cwd=REPO_ROOT)
+
+    def test_ci3_linux_rejects_darwin_ssv_root_symlinks(self, tmp_path: Path) -> None:
+        """CI3-11: Linux strictly fails closed on /tmp -> private/tmp and /var -> private/var."""
+        fake_root, env, _ = self._setup_ssv_simulation(tmp_path / "linux_case", uname_s="Linux")
+        (fake_root / "private" / "tmp" / "pqcmap-lab.Ab12Cd").mkdir()
+        (fake_root / "private" / "var" / "folders" / "zz" / "T" / "pqcmap-lab.Ab12Cd").mkdir()
+
+        for bad_base in (SSV_TMP, f"{SSV_VAR}/folders/zz/T"):
+            r_lab = self._call_fn(RUN_LAB_SH, "validate_base_tmp_dir", bad_base, env)
+            assert r_lab.returncode != 0
+            assert "unsafe temp directory ancestor" in str(r_lab.stderr)
+
+            r_demo_base = self._call_fn(DEMO_ENV_SH, "validate_base_tmp_dir", bad_base, env)
+            assert r_demo_base.returncode != 0
+            assert "unsafe runtime/temp directory ancestor" in str(r_demo_base.stderr)
+
+        for bad_work in (
+            f"{SSV_TMP}/pqcmap-lab.Ab12Cd",
+            f"{SSV_VAR}/folders/zz/T/pqcmap-lab.Ab12Cd",
+        ):
+            r_safe = self._call_fn(RUN_LAB_SH, "safe_to_remove_local_work", bad_work, env)
+            assert r_safe.returncode != 0
+
+        r_demo_dir = self._call_fn(DEMO_ENV_SH, "validate_demo_dir", f"{SSV_TMP}/demo-run", env)
+        assert r_demo_dir.returncode != 0
+        assert f"symlink component '{SSV_TMP}'" in str(r_demo_dir.stderr)
+
+        r_demo_mk = self._call_fn(
+            DEMO_ENV_SH, "mkdir_0700_verified", f"{SSV_TMP}/demo-run/bin", env
+        )
+        assert r_demo_mk.returncode != 0
+        assert f"refusing symlink component '{SSV_TMP}'" in str(r_demo_mk.stderr)
+
+        for bad_ca in (f"{SSV_TMP}/ca-out", f"{SSV_VAR}/folders/zz/ca-out"):
+            r_ca = _run([BASH_BIN, str(INIT_MLDSA_CA_SH), bad_ca], env=env, cwd=REPO_ROOT)
+            assert r_ca.returncode != 0
+            assert "must not be a symlink" in str(r_ca.stderr)
+
+    def test_ci3_simulated_darwin_accepts_verified_ssv_across_all_four_siblings(
+        self, tmp_path: Path
+    ) -> None:
+        """CI3-11/13: Simulated Darwin accepts verified SSV (/tmp, /var) across all 4 siblings."""
+        for label, tmp_tgt, var_tgt in (
+            ("rel_ssv", "private/tmp", "private/var"),
+            ("abs_ssv", SSV_PRIV_TMP, SSV_PRIV_VAR),
+        ):
+            fake_root, env, docker_log = self._setup_ssv_simulation(
+                tmp_path / label,
+                uname_s="Darwin",
+                tmp_target=tmp_tgt,
+                var_target=var_tgt,
+            )
+
+            for ok_base in (SSV_TMP, f"{SSV_TMP}/", f"{SSV_VAR}/folders/zz/T"):
+                r_lab = self._call_fn(RUN_LAB_SH, "validate_base_tmp_dir", ok_base, env)
+                assert r_lab.returncode == 0, r_lab.stderr
+
+                r_demo_b = self._call_fn(DEMO_ENV_SH, "validate_base_tmp_dir", ok_base, env)
+                assert r_demo_b.returncode == 0, r_demo_b.stderr
+
+            tmp_work = fake_root / "private" / "tmp" / "pqcmap-lab.Ab12Cd"
+            var_work = fake_root / "private" / "var" / "folders" / "zz" / "T" / "pqcmap-lab.Ab12Cd"
+            tmp_work.mkdir()
+            var_work.mkdir()
+
+            for ok_work in (
+                f"{SSV_TMP}/pqcmap-lab.Ab12Cd",
+                f"{SSV_VAR}/folders/zz/T/pqcmap-lab.Ab12Cd",
+            ):
+                r_safe = self._call_fn(RUN_LAB_SH, "safe_to_remove_local_work", ok_work, env)
+                assert r_safe.returncode == 0, r_safe.stderr
+
+            for bare_root in (SSV_TMP, SSV_VAR):
+                r_bare = self._call_fn(RUN_LAB_SH, "safe_to_remove_local_work", bare_root, env)
+                assert r_bare.returncode != 0
+
+            # Verify cleanup() executes docker compose down AND removes WORK_DIR under /var/folders.
+            run_content = RUN_LAB_SH.read_text(encoding="utf-8")
+            cleanup_match = re.search(
+                r"^cleanup\(\)\s*\{.*?\n\}\ntrap cleanup EXIT",
+                run_content,
+                re.MULTILINE | re.DOTALL,
+            )
+            assert cleanup_match is not None
+            cleanup_fn = cleanup_match.group(0).removesuffix("\ntrap cleanup EXIT")
+            safe_fn = _extract_bash_function(RUN_LAB_SH, "safe_to_remove_local_work")
+            cleanup_script = (
+                "set -euo pipefail\n"
+                f"{safe_fn}\n"
+                f"{cleanup_fn}\n"
+                'CLEANED=0; CORR_TMP=""; REMOTE_MODE=0; PROJECT_NAME="proj-ssv"\n'
+                'WORK_DIR="$1"\n'
+                "cleanup\n"
+            )
+            r_clean = _run(
+                [
+                    BASH_BIN,
+                    "-c",
+                    cleanup_script,
+                    "--",
+                    f"{SSV_VAR}/folders/zz/T/pqcmap-lab.Ab12Cd",
+                ],
+                env=env,
+                cwd=REPO_ROOT,
+            )
+            assert r_clean.returncode == 0, r_clean.stderr
+            assert docker_log.exists()
+            assert "down -v --rmi local --remove-orphans" in docker_log.read_text(encoding="utf-8")
+            assert not var_work.exists()
+
+            # demo-env.sh: validate_demo_dir and mkdir_0700_verified
+            for ok_demo in (f"{SSV_TMP}/demo-run", f"{SSV_VAR}/folders/zz/T/demo-run"):
+                r_dd = self._call_fn(DEMO_ENV_SH, "validate_demo_dir", ok_demo, env)
+                assert r_dd.returncode == 0, r_dd.stderr
+
+            r_mk_tmp = self._call_fn(
+                DEMO_ENV_SH, "mkdir_0700_verified", f"{SSV_TMP}/demo-run/bin", env
+            )
+            assert r_mk_tmp.returncode == 0, r_mk_tmp.stderr
+            created_bin = fake_root / "private" / "tmp" / "demo-run" / "bin"
+            assert created_bin.is_dir() and not created_bin.is_symlink()
+            assert (created_bin.stat().st_mode & 0o777) == 0o700
+
+            r_mk_var = self._call_fn(
+                DEMO_ENV_SH, "mkdir_0700_verified", f"{SSV_VAR}/folders/zz/T/demo-run/pki", env
+            )
+            assert r_mk_var.returncode == 0, r_mk_var.stderr
+            created_pki = (
+                fake_root / "private" / "var" / "folders" / "zz" / "T" / "demo-run" / "pki"
+            )
+            assert created_pki.is_dir() and not created_pki.is_symlink()
+            assert (created_pki.stat().st_mode & 0o777) == 0o700
+
+            for bare_mk in (SSV_TMP, SSV_VAR):
+                r_mk_bare = self._call_fn(DEMO_ENV_SH, "mkdir_0700_verified", bare_mk, env)
+                assert r_mk_bare.returncode != 0
+
+            # init-mldsa-ca.sh: /tmp/ca-out and /var/folders/zz/ca-out
+            r_ca_tmp = _run(
+                [BASH_BIN, str(INIT_MLDSA_CA_SH), f"{SSV_TMP}/ca-out"], env=env, cwd=REPO_ROOT
+            )
+            assert r_ca_tmp.returncode == 0, r_ca_tmp.stderr
+            ca_tmp_dir = fake_root / "private" / "tmp" / "ca-out"
+            assert ca_tmp_dir.is_dir() and (ca_tmp_dir.stat().st_mode & 0o777) == 0o700
+            assert (ca_tmp_dir / "server.pem").is_file()
+
+            r_ca_var = _run(
+                [BASH_BIN, str(INIT_MLDSA_CA_SH), f"{SSV_VAR}/folders/zz/ca-out"],
+                env=env,
+                cwd=REPO_ROOT,
+            )
+            assert r_ca_var.returncode == 0, r_ca_var.stderr
+            ca_var_dir = fake_root / "private" / "var" / "folders" / "zz" / "ca-out"
+            assert ca_var_dir.is_dir() and (ca_var_dir.stat().st_mode & 0o777) == 0o700
+            assert (ca_var_dir / "server.pem").is_file()
+
+    def test_ci3_simulated_darwin_rejects_tampered_ssv_and_protected_roots(
+        self, tmp_path: Path
+    ) -> None:
+        """CI3-11/13: Simulated Darwin rejects non-root UID, bad targets, nested links, roots."""
+        # (a) Non-root ownership on /tmp, /private, or /private/tmp individually
+        for idx, bad_path in enumerate((SSV_TMP, SSV_PRIV, SSV_PRIV_TMP)):
+            fake_a, env_a, _ = self._setup_ssv_simulation(
+                tmp_path / f"uid_tamper_{idx}",
+                uname_s="Darwin",
+                uid_map={bad_path: 501},
+            )
+            (fake_a / "private" / "tmp" / "work").mkdir()
+            assert (
+                self._call_fn(RUN_LAB_SH, "validate_base_tmp_dir", SSV_TMP, env_a).returncode != 0
+            )
+            assert (
+                self._call_fn(
+                    RUN_LAB_SH, "safe_to_remove_local_work", f"{SSV_TMP}/work", env_a
+                ).returncode
+                != 0
+            )
+            assert (
+                self._call_fn(DEMO_ENV_SH, "validate_base_tmp_dir", SSV_TMP, env_a).returncode != 0
+            )
+            assert (
+                self._call_fn(DEMO_ENV_SH, "validate_demo_dir", f"{SSV_TMP}/demo", env_a).returncode
+                != 0
+            )
+            assert (
+                self._call_fn(
+                    DEMO_ENV_SH, "mkdir_0700_verified", f"{SSV_TMP}/demo/bin", env_a
+                ).returncode
+                != 0
+            )
+            assert (
+                _run([BASH_BIN, str(INIT_MLDSA_CA_SH), f"{SSV_TMP}/ca-out"], env=env_a).returncode
+                != 0
+            )
+
+        # (b) Wrong readlink targets (/var -> private/var/../etc, /tmp -> private/var)
+        _fake_b, env_b, _ = self._setup_ssv_simulation(
+            tmp_path / "bad_target",
+            uname_s="Darwin",
+            tmp_target="private/var",
+            var_target="private/var/../etc",
+        )
+        assert self._call_fn(RUN_LAB_SH, "validate_base_tmp_dir", SSV_TMP, env_b).returncode != 0
+        assert self._call_fn(RUN_LAB_SH, "validate_base_tmp_dir", SSV_VAR, env_b).returncode != 0
+        assert self._call_fn(DEMO_ENV_SH, "validate_base_tmp_dir", SSV_VAR, env_b).returncode != 0
+        assert (
+            self._call_fn(DEMO_ENV_SH, "validate_demo_dir", f"{SSV_VAR}/demo", env_b).returncode
+            != 0
+        )
+        assert (
+            _run([BASH_BIN, str(INIT_MLDSA_CA_SH), f"{SSV_VAR}/ca-out"], env=env_b).returncode != 0
+        )
+
+        # (c) Nested symlink /tmp/sub -> /etc
+        fake_c, env_c, _ = self._setup_ssv_simulation(tmp_path / "nested_sym", uname_s="Darwin")
+        (fake_c / "etc" / "work").mkdir(parents=True)
+        (fake_c / "private" / "tmp" / "sub").symlink_to("../../etc")
+        assert (
+            self._call_fn(RUN_LAB_SH, "validate_base_tmp_dir", f"{SSV_TMP}/sub", env_c).returncode
+            != 0
+        )
+        assert (
+            self._call_fn(
+                RUN_LAB_SH, "safe_to_remove_local_work", f"{SSV_TMP}/sub/work", env_c
+            ).returncode
+            != 0
+        )
+        assert (
+            self._call_fn(DEMO_ENV_SH, "validate_base_tmp_dir", f"{SSV_TMP}/sub", env_c).returncode
+            != 0
+        )
+        assert (
+            self._call_fn(
+                DEMO_ENV_SH, "validate_demo_dir", f"{SSV_TMP}/sub/demo", env_c
+            ).returncode
+            != 0
+        )
+        assert (
+            self._call_fn(
+                DEMO_ENV_SH, "mkdir_0700_verified", f"{SSV_TMP}/sub/demo", env_c
+            ).returncode
+            != 0
+        )
+        assert (
+            _run([BASH_BIN, str(INIT_MLDSA_CA_SH), f"{SSV_TMP}/sub/ca-out"], env=env_c).returncode
+            != 0
+        )
+
+        # (d) Symlinked /private and symlinked /private/tmp
+        _fake_d1, env_d1, _ = self._setup_ssv_simulation(
+            tmp_path / "sym_priv", uname_s="Darwin", private_is_symlink=True
+        )
+        _fake_d2, env_d2, _ = self._setup_ssv_simulation(
+            tmp_path / "sym_ptmp", uname_s="Darwin", private_tmp_is_symlink=True
+        )
+        for env_d in (env_d1, env_d2):
+            assert (
+                self._call_fn(RUN_LAB_SH, "validate_base_tmp_dir", SSV_TMP, env_d).returncode != 0
+            )
+            assert (
+                self._call_fn(DEMO_ENV_SH, "validate_base_tmp_dir", SSV_TMP, env_d).returncode != 0
+            )
+            assert (
+                self._call_fn(DEMO_ENV_SH, "validate_demo_dir", f"{SSV_TMP}/demo", env_d).returncode
+                != 0
+            )
+            assert (
+                _run([BASH_BIN, str(INIT_MLDSA_CA_SH), f"{SSV_TMP}/ca-out"], env=env_d).returncode
+                != 0
+            )
+
+        # (e) Protected roots passed as DEMO_DIR to demo-env.sh on valid Darwin SSV
+        _fake_e, env_e, _ = self._setup_ssv_simulation(tmp_path / "prot_roots", uname_s="Darwin")
+        for prot_root in (
+            SSV_PRIV,
+            SSV_PRIV_TMP,
+            SSV_PRIV_VAR,
+            f"{SSV_PRIV_VAR}{SSV_TMP}",
+            f"{SSV_PRIV}/etc",
+            "/Users",
+            "/System",
+            "/Library",
+            SSV_TMP,
+            SSV_VAR,
+        ):
+            r_prot = self._call_fn(DEMO_ENV_SH, "validate_demo_dir", prot_root, env_e)
+            assert r_prot.returncode != 0, f"expected protected root rejection for {prot_root!r}"
+
+    def test_ci3_heredoc_streams_and_scripts_pass_bash_n_and_shellcheck(
+        self, tmp_path: Path
+    ) -> None:
+        """CI3-12: All 3 scripts + all 4 composed heredoc streams pass bash -n and shellcheck."""
+        shellcheck_bin = shutil.which("shellcheck")
+        assert shellcheck_bin is not None, "shellcheck binary must be installed"
+
+        sc_directive = " ".join(("shellcheck", "disable"))
+        sc_re = re.compile("".join(("shellcheck", r"\s+", "disable")))
+        scripts = (RUN_LAB_SH, DEMO_ENV_SH, INIT_MLDSA_CA_SH)
+        helpers: list[str] = []
+        for sp in scripts:
+            content = sp.read_text(encoding="utf-8")
+            assert sc_re.search(content) is None, f"forbidden {sc_directive} in {sp}"
+            assert "realpath" not in content, f"forbidden realpath in {sp}"
+            assert "ALLOW_SYMLINK" not in content, f"forbidden env symlink bypass in {sp}"
+            helpers.append(_extract_bash_function(sp, "is_verified_darwin_ssv_link"))
+            r_bn = _run([BASH_BIN, "-n", str(sp)])
+            assert r_bn.returncode == 0, f"bash -n failed on {sp}: {r_bn.stderr}"
+            r_sc = _run([shellcheck_bin, "-s", "bash", str(sp)])
+            assert r_sc.returncode == 0, f"shellcheck failed on {sp}: {r_sc.stdout} {r_sc.stderr}"
+            assert str(r_sc.stdout).strip() == ""
+            assert str(r_sc.stderr).strip() == ""
+
+        assert helpers[0] == helpers[1] == helpers[2], (
+            "is_verified_darwin_ssv_link must stay identical across all 3 scripts"
+        )
+
+        safe_remote_sh = _extract_heredoc(RUN_LAB_SH, "SAFE_REMOTE_WORK_SH")
+        clean_sh = _extract_heredoc(RUN_LAB_SH, "CLEAN_SH")
+        mkdir_sh = _extract_heredoc(RUN_LAB_SH, "MKDIR_SH")
+        runner_sh = _extract_heredoc(RUN_LAB_SH, "RUNNER_SH")
+        remote_hdr = _extract_heredoc(RUN_LAB_SH, "REMOTE_HDR")
+
+        assert 'local rc="${1:-0}"' in remote_hdr
+        assert "trap 'remote_cleanup \"$?\"' EXIT" in remote_hdr
+        assert "local rc=$?" not in remote_hdr
+
+        streams = {
+            "clean_stream": f"{safe_remote_sh}\n{clean_sh}\n",
+            "mkdir_stream": f"{mkdir_sh}\n",
+            "runner_stream": f"{runner_sh}\n",
+            "remote_exec_stream": f"{safe_remote_sh}\n{remote_hdr}\n{runner_sh}\n",
+        }
+        for stream_name, stream_body in streams.items():
+            stream_file = tmp_path / f"{stream_name}.sh"
+            stream_file.write_text(stream_body, encoding="utf-8")
+            r_bn = _run([BASH_BIN, "-n", str(stream_file)])
+            assert r_bn.returncode == 0, f"bash -n failed on {stream_name}: {r_bn.stderr}"
+            r_sc = _run([shellcheck_bin, "-s", "bash", str(stream_file)])
+            assert r_sc.returncode == 0, (
+                f"shellcheck failed on {stream_name}: {r_sc.stdout} {r_sc.stderr}"
+            )
+            assert str(r_sc.stdout).strip() == ""
+            assert str(r_sc.stderr).strip() == ""
+
+
+class TestPhase2Round1LensC04AndC07Remediation:
+    """Phase 2 Round 1: C04 Darwin tmpdir protection and C07 NAS rehearsal parity."""
+
+    def test_c04_demo_env_protects_tmpdir_ancestors_and_var_folders_on_darwin(
+        self, tmp_path: Path
+    ) -> None:
+        """C04: demo-env.sh rejects bad_dir ancestors and protects sentinel under TMPDIR."""
+        fake_root, env, _ = TestWave1CDarwinSSVAndHeredocShellCheck._setup_ssv_simulation(
+            tmp_path / "c04_darwin",
+            uname_s="Darwin",
+        )
+        sentinel_dir = fake_root / "private" / "var" / "folders" / "zz" / "T"
+        sentinel_dir.mkdir(parents=True, exist_ok=True)
+        sentinel = sentinel_dir / "sentinel.txt"
+        sentinel.write_text("do-not-delete", encoding="utf-8")
+
+        env_t = {**env, "TMPDIR": f"{SSV_VAR}/folders/zz/T/"}
+        bad_dirs = (
+            f"{SSV_VAR}/folders/zz/T",
+            f"{SSV_PRIV_VAR}/folders/zz/T",
+            f"{SSV_VAR}/folders/zz",
+            f"{SSV_PRIV_VAR}/folders/zz",
+            f"{SSV_VAR}/folders",
+            f"{SSV_PRIV_VAR}/folders",
+        )
+        for bad_dir in bad_dirs:
+            for action in ("start", "stop"):
+                res = _run(
+                    [BASH_BIN, str(DEMO_ENV_SH), bad_dir, action],
+                    env=env_t,
+                    cwd=REPO_ROOT,
+                )
+                assert res.returncode != 0, (
+                    f"expected failure for bad_dir={bad_dir!r} action={action!r}"
+                )
+                assert sentinel.read_text(encoding="utf-8") == "do-not-delete"
+
+        env_no_tmp = {k: v for k, v in env.items() if k != "TMPDIR"}
+        for bad_root in (f"{SSV_VAR}/folders", f"{SSV_PRIV_VAR}/folders"):
+            r_val = TestWave1CDarwinSSVAndHeredocShellCheck._call_fn(
+                DEMO_ENV_SH, "validate_demo_dir", bad_root, env_no_tmp
+            )
+            assert r_val.returncode != 0, f"expected failure for bad_root={bad_root!r}"
+
+        demo_child = fake_root / "private" / "var" / "folders" / "zz" / "T" / "demo-child"
+        demo_child.mkdir(parents=True, exist_ok=True)
+        r_child = TestWave1CDarwinSSVAndHeredocShellCheck._call_fn(
+            DEMO_ENV_SH, "validate_demo_dir", f"{SSV_VAR}/folders/zz/T/demo-child", env_t
+        )
+        assert r_child.returncode == 0, "expected success for demo-child under TMPDIR"
+
+    def test_c07_nas_rehearsal_fourth_sibling_ssv_and_four_script_parity(
+        self, tmp_path: Path
+    ) -> None:
+        """C07: is_verified_darwin_ssv_link parity and NAS rehearsal fail-closed gates."""
+        sp = NAS_REHEARSAL_SH
+        fn_name = "is_verified_darwin_ssv_link"
+        fn_nas = _extract_bash_function(sp, fn_name)
+        fn_run = _extract_bash_function(RUN_LAB_SH, fn_name)
+        fn_demo = _extract_bash_function(DEMO_ENV_SH, fn_name)
+        fn_ca = _extract_bash_function(INIT_MLDSA_CA_SH, fn_name)
+        assert fn_nas == fn_run == fn_demo == fn_ca, (
+            "is_verified_darwin_ssv_link must be byte-identical across all 4 scripts"
+        )
+
+        fake_linux, env_linux, _ = TestWave1CDarwinSSVAndHeredocShellCheck._setup_ssv_simulation(
+            tmp_path / "nas_linux",
+            uname_s="Linux",
+        )
+        (fake_linux / "private" / "tmp" / "work").mkdir(parents=True, exist_ok=True)
+        (fake_linux / "private" / "var" / "folders" / "zz" / "T" / "work").mkdir(
+            parents=True, exist_ok=True
+        )
+        r_vbt = TestWave1CDarwinSSVAndHeredocShellCheck._call_fn(
+            NAS_REHEARSAL_SH, "validate_base_tmp_dir", SSV_TMP, env_linux
+        )
+        assert r_vbt.returncode != 0, "Linux should reject SSV_TMP in validate_base_tmp_dir"
+        r_vbt2 = TestWave1CDarwinSSVAndHeredocShellCheck._call_fn(
+            NAS_REHEARSAL_SH, "validate_base_tmp_dir", f"{SSV_VAR}/folders/zz/T", env_linux
+        )
+        assert r_vbt2.returncode != 0, "Linux should reject SSV_VAR path in validate_base_tmp_dir"
+        r_safe1 = TestWave1CDarwinSSVAndHeredocShellCheck._call_fn(
+            NAS_REHEARSAL_SH, "safe_to_remove_local_work", f"{SSV_TMP}/work", env_linux
+        )
+        assert r_safe1.returncode != 0, "Linux should reject SSV_TMP work dir"
+        r_safe2 = TestWave1CDarwinSSVAndHeredocShellCheck._call_fn(
+            NAS_REHEARSAL_SH, "safe_to_remove_local_work", f"{SSV_VAR}/folders/zz/T/work", env_linux
+        )
+        assert r_safe2.returncode != 0, "Linux should reject SSV_VAR work dir"
+
+        for label, tmp_tgt, var_tgt in (
+            ("nas_rel", "private/tmp", "private/var"),
+            ("nas_abs", SSV_PRIV_TMP, SSV_PRIV_VAR),
+        ):
+            fake_darwin, env_darwin, _ = (
+                TestWave1CDarwinSSVAndHeredocShellCheck._setup_ssv_simulation(
+                    tmp_path / label,
+                    uname_s="Darwin",
+                    tmp_target=tmp_tgt,
+                    var_target=var_tgt,
+                )
+            )
+            for ok_base in (SSV_TMP, f"{SSV_TMP}/", f"{SSV_VAR}/folders/zz/T"):
+                r_vbt_ok = TestWave1CDarwinSSVAndHeredocShellCheck._call_fn(
+                    NAS_REHEARSAL_SH, "validate_base_tmp_dir", ok_base, env_darwin
+                )
+                assert r_vbt_ok.returncode == 0, (
+                    f"Darwin should accept {ok_base!r} in validate_base_tmp_dir"
+                )
+            tmp_work = fake_darwin / "private" / "tmp" / "pqcmap-rehearsal.Ab12Cd"
+            var_work = (
+                fake_darwin / "private" / "var" / "folders" / "zz" / "T" / "pqcmap-rehearsal.Ab12Cd"
+            )
+            tmp_work.mkdir(parents=True, exist_ok=True)
+            var_work.mkdir(parents=True, exist_ok=True)
+            for ok_work in (
+                f"{SSV_TMP}/pqcmap-rehearsal.Ab12Cd",
+                f"{SSV_VAR}/folders/zz/T/pqcmap-rehearsal.Ab12Cd",
+            ):
+                r_safe_ok = TestWave1CDarwinSSVAndHeredocShellCheck._call_fn(
+                    NAS_REHEARSAL_SH, "safe_to_remove_local_work", ok_work, env_darwin
+                )
+                assert r_safe_ok.returncode == 0, (
+                    f"Darwin should accept {ok_work!r} in safe_to_remove_local_work"
+                )
+            for bare_root in (SSV_TMP, SSV_VAR):
+                r_bare = TestWave1CDarwinSSVAndHeredocShellCheck._call_fn(
+                    NAS_REHEARSAL_SH, "safe_to_remove_local_work", bare_root, env_darwin
+                )
+                assert r_bare.returncode != 0, (
+                    f"Darwin should reject bare {bare_root!r} in safe_to_remove_local_work"
+                )
+
+        tamper_cases: list[dict[str, Any]] = [
+            {"uid_map": {SSV_TMP: 501}},
+            {"uid_map": {SSV_PRIV: 501}},
+            {"uid_map": {SSV_PRIV_TMP: 501}},
+            {"tmp_target": "private/var", "var_target": "private/var/../etc"},
+            {"private_is_symlink": True},
+            {"private_tmp_is_symlink": True},
+        ]
+        for idx, tc in enumerate(tamper_cases):
+            fake_tamper, env_tamper, _ = (
+                TestWave1CDarwinSSVAndHeredocShellCheck._setup_ssv_simulation(
+                    tmp_path / f"tamper_{idx}",
+                    uname_s="Darwin",
+                    **tc,
+                )
+            )
+            if tc.get("private_is_symlink"):
+                (fake_tamper / "real_private" / "tmp" / "work").mkdir(parents=True, exist_ok=True)
+            elif tc.get("private_tmp_is_symlink"):
+                (fake_tamper / "real_private_tmp" / "work").mkdir(parents=True, exist_ok=True)
+            else:
+                (fake_tamper / "private" / "tmp" / "work").mkdir(parents=True, exist_ok=True)
+            r_vbt_t = TestWave1CDarwinSSVAndHeredocShellCheck._call_fn(
+                NAS_REHEARSAL_SH, "validate_base_tmp_dir", SSV_TMP, env_tamper
+            )
+            assert r_vbt_t.returncode != 0, (
+                f"Tampered SSV {tc} should reject SSV_TMP in validate_base_tmp_dir"
+            )
+            r_safe_t = TestWave1CDarwinSSVAndHeredocShellCheck._call_fn(
+                NAS_REHEARSAL_SH, "safe_to_remove_local_work", f"{SSV_TMP}/work", env_tamper
+            )
+            assert r_safe_t.returncode != 0, (
+                f"Tampered SSV {tc} should reject SSV_TMP/work in safe_to_remove_local_work"
+            )
+
+        fake_nest, env_nest, _ = TestWave1CDarwinSSVAndHeredocShellCheck._setup_ssv_simulation(
+            tmp_path / "nas_nested", uname_s="Darwin"
+        )
+        (fake_nest / "etc" / "work").mkdir(parents=True, exist_ok=True)
+        (fake_nest / "private" / "tmp" / "sub").symlink_to("../../etc")
+        assert (
+            TestWave1CDarwinSSVAndHeredocShellCheck._call_fn(
+                NAS_REHEARSAL_SH, "validate_base_tmp_dir", f"{SSV_TMP}/sub", env_nest
+            ).returncode
+            != 0
+        )
+        assert (
+            TestWave1CDarwinSSVAndHeredocShellCheck._call_fn(
+                NAS_REHEARSAL_SH, "safe_to_remove_local_work", f"{SSV_TMP}/sub/work", env_nest
+            ).returncode
+            != 0
+        )
+
+    def test_c07_darwin_ssv_rejects_trailing_newline_targets_across_all_four_scripts(
+        self, tmp_path: Path
+    ) -> None:
+        """C07: Trailing newline in readlink targets must be rejected across all 4 scripts."""
+        for label, t_tgt, v_tgt in (
+            ("nl_rel", "private/tmp\n", "private/var\n"),
+            ("nl_abs", f"{SSV_PRIV_TMP}\n", f"{SSV_PRIV_VAR}\n"),
+        ):
+            fake_nl, env_nl, _ = TestWave1CDarwinSSVAndHeredocShellCheck._setup_ssv_simulation(
+                tmp_path / label,
+                uname_s="Darwin",
+                tmp_target=t_tgt,
+                var_target=v_tgt,
+            )
+            (fake_nl / "private" / "tmp" / "work").mkdir(parents=True, exist_ok=True)
+            (fake_nl / "private" / "var" / "folders" / "zz" / "T" / "work").mkdir(
+                parents=True, exist_ok=True
+            )
+            for script, fn_name, arg in [
+                (RUN_LAB_SH, "validate_base_tmp_dir", SSV_TMP),
+                (RUN_LAB_SH, "validate_base_tmp_dir", SSV_VAR),
+                (RUN_LAB_SH, "safe_to_remove_local_work", f"{SSV_TMP}/work"),
+                (RUN_LAB_SH, "safe_to_remove_local_work", f"{SSV_VAR}/folders/zz/T/work"),
+                (NAS_REHEARSAL_SH, "validate_base_tmp_dir", SSV_TMP),
+                (NAS_REHEARSAL_SH, "validate_base_tmp_dir", SSV_VAR),
+                (NAS_REHEARSAL_SH, "safe_to_remove_local_work", f"{SSV_TMP}/work"),
+                (NAS_REHEARSAL_SH, "safe_to_remove_local_work", f"{SSV_VAR}/folders/zz/T/work"),
+                (DEMO_ENV_SH, "validate_base_tmp_dir", SSV_TMP),
+                (DEMO_ENV_SH, "validate_base_tmp_dir", SSV_VAR),
+                (DEMO_ENV_SH, "validate_demo_dir", f"{SSV_TMP}/demo"),
+                (DEMO_ENV_SH, "validate_demo_dir", f"{SSV_VAR}/folders/zz/T/demo"),
+                (DEMO_ENV_SH, "mkdir_0700_verified", f"{SSV_TMP}/demo/bin"),
+                (DEMO_ENV_SH, "mkdir_0700_verified", f"{SSV_VAR}/folders/zz/T/demo/bin"),
+            ]:
+                r = TestWave1CDarwinSSVAndHeredocShellCheck._call_fn(
+                    script, fn_name, arg, env_nl
+                )
+                assert r.returncode != 0, (
+                    f"Trailing newline should reject {script.name} {fn_name}({arg!r})"
+                )
+            r_ca_tmp = _run(
+                [BASH_BIN, str(INIT_MLDSA_CA_SH), f"{SSV_TMP}/ca-out"],
+                env=env_nl,
+                cwd=REPO_ROOT,
+            )
+            assert r_ca_tmp.returncode != 0, (
+                "Trailing newline should reject INIT_MLDSA_CA_SH on SSV_TMP"
+            )
+            r_ca_var = _run(
+                [BASH_BIN, str(INIT_MLDSA_CA_SH), f"{SSV_VAR}/folders/zz/ca-out"],
+                env=env_nl,
+                cwd=REPO_ROOT,
+            )
+            assert r_ca_var.returncode != 0, (
+                "Trailing newline should reject INIT_MLDSA_CA_SH on SSV_VAR"
+            )

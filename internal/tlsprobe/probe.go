@@ -855,7 +855,7 @@ func classifyTLSErr(err error) string {
 		strings.Contains(msg, "oversized record received") {
 		return "protocol_mismatch"
 	}
-	return classifyNetErr(err)
+	return wireguard.ClassifyNetErr(err, "connect_error")
 }
 
 // tlsAlertTextToCode maps every Go crypto/tls remote alert error string (0..255) back to

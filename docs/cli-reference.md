@@ -97,4 +97,21 @@ PQCMAP_REMOTE_HOST=user@lab-host.example ./scripts/run-pqcmap-lab.sh telemetry #
 ./scripts/run-pqcmap-lab.sh up --local                                         # Keeps air-gapped lab running for manual inspection
 ```
 
-Optional environment variables: `PQCMAP_REMOTE_HOST` (`user@host` for remote SSH Docker execution), `PQCMAP_REMOTE_WORK_ROOT` (remote staging base directory, default `/tmp/pqcmap-lab`), and `GO_BIN` (explicit Go 1.27 binary path).
+Optional environment variables: `PQCMAP_REMOTE_HOST` (`user@host` for remote SSH Docker execution), `PQCMAP_REMOTE_WORK_ROOT` (remote staging base directory, default `$HOME/.cache/pqcmap-lab`), and `GO_BIN` (explicit Go 1.27 binary path).
+
+---
+
+## Offline Release Rehearsal (`scripts/nas-pqcmap-rehearsal.sh` / `make rehearsal-nas`)
+
+Runs all 10 CI and release verification stages offline inside an `@sha256`-pinned container (`lab/Dockerfile.rehearsal`) with `--network none`, `--read-only`, `--cap-drop ALL`, and non-root `65534:65534`. The script fails closed unless you pass `--local`, `--remote <user@host>`, or set an explicit remote host environment variable.
+
+```bash
+PQCMAP_NAS_HOST=user@lab-host.example make rehearsal-nas                  # Remote Docker host via SSH
+./scripts/nas-pqcmap-rehearsal.sh --remote user@lab-host.example        # Explicit remote flag (or --remote=user@host)
+./scripts/nas-pqcmap-rehearsal.sh --local                               # Local Docker daemon
+KEEP_IMAGE=1 ./scripts/nas-pqcmap-rehearsal.sh --local                  # Retain ephemeral Stage-1 image after run
+```
+
+CLI flags: `--local`, `--remote <user@host>` (mutually exclusive with `--local`), and `-h` / `--help`.
+
+Environment variables: `PQCMAP_NAS_HOST` (preferred remote SSH Docker host), `PQCMAP_REMOTE_HOST` (fallback remote host if `PQCMAP_NAS_HOST` is unset), `PQCMAP_REMOTE_WORK_ROOT` (remote staging parent directory, default `$HOME/.cache/pqcmap-rehearsal`), and `KEEP_IMAGE` (set to `1` to keep the ephemeral Stage-1 Docker image after cleanup; default `0`).
