@@ -516,6 +516,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
           TAG: ${{ needs.validation-gate.outputs.tag }}
           TARGET_SHA: ${{ github.sha }}
           IS_PRERELEASE: ${{ needs.validation-gate.outputs.is_prerelease }}
@@ -530,6 +531,7 @@ jobs:
             EXTRA_FLAGS+=(--prerelease)
           fi
           gh release create "$TAG" \
+            --repo "$REPO" \
             --target "$TARGET_SHA" \
             --title "PQCMap ${TAG}" \
             --generate-notes \
