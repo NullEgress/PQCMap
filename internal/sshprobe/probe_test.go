@@ -1455,7 +1455,7 @@ func TestSSHClientVersionUserAgent(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for range 2 {
+		for i := range 2 {
 			c, aerr := ln.Accept()
 			if aerr != nil {
 				return
@@ -1470,6 +1470,11 @@ func TestSSHClientVersionUserAgent(t *testing.T) {
 				mu.Unlock()
 			}
 			_, _ = c.Write(buildRawKEXInitPacket(ssh.KeyExchangeCurve25519, ssh.KeyAlgoED25519))
+			if i == 0 {
+				// Drain until client closes so Windows loopback does not emit a premature RST
+				// before captureKEXInit reads the server KEXINIT packet.
+				_, _ = io.Copy(io.Discard, io.LimitReader(r, 64*1024))
+			}
 			_ = c.Close()
 		}
 	}()
@@ -1480,6 +1485,7 @@ func TestSSHClientVersionUserAgent(t *testing.T) {
 		Timeout:   2 * time.Second,
 		UserAgent: "pqcmap-0.1.0",
 	})
+	_ = ln.Close()
 	<-done
 
 	mu.Lock()
