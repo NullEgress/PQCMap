@@ -120,7 +120,7 @@ def _make_valid_repo(tmp_path: pathlib.Path) -> pathlib.Path:
                   contents: read
                 strategy:
                   matrix:
-                    os: [ubuntu-latest, macos-14, windows-latest]
+                    os: [ubuntu-latest, macos-latest, windows-latest]
                 steps:
                   - name: Run Go tests
                     shell: bash
@@ -223,7 +223,7 @@ def _make_valid_repo(tmp_path: pathlib.Path) -> pathlib.Path:
                   matrix:
                     include:
                       - os: ubuntu-latest
-                      - os: macos-14
+                      - os: macos-latest
                       - os: windows-latest
                 steps:
                   - name: Setup Python
@@ -296,7 +296,7 @@ def _make_valid_repo(tmp_path: pathlib.Path) -> pathlib.Path:
                   contents: read
                 strategy:
                   matrix:
-                    os: [ubuntu-latest, macos-14, windows-latest]
+                    os: [ubuntu-latest, macos-latest, windows-latest]
                 steps:
                   - name: Run Go tests
                     shell: bash
@@ -387,7 +387,7 @@ def _make_valid_repo(tmp_path: pathlib.Path) -> pathlib.Path:
                   matrix:
                     include:
                       - os: ubuntu-latest
-                      - os: macos-14
+                      - os: macos-latest
                       - os: windows-latest
                 steps:
                   - name: Setup Python
@@ -436,7 +436,7 @@ def _make_valid_repo(tmp_path: pathlib.Path) -> pathlib.Path:
                   contents: read
                 strategy:
                   matrix:
-                    os: [ubuntu-latest, macos-14, windows-latest]
+                    os: [ubuntu-latest, macos-latest, windows-latest]
                 steps:
                   - name: Run Go tests
                     shell: bash
@@ -3666,14 +3666,14 @@ class TestPhase2Round1B01B02B03:
                 f"{bad_cmd!r}: expected {expected_substr!r}, got {errs}"
             )
 
-        # Go test matrix regression to macos-15 or dropped OS
+        # Go test matrix regression to retired macos-14 or dropped OS
         for wf_name in ("ci.yml", "release-rehearsal.yml", "release.yml"):
             repo_m = _make_valid_repo(tmp_path / f"b03_go_mat_{wf_name}")
             wf_path = repo_m / ".github" / "workflows" / wf_name
             orig = wf_path.read_text(encoding="utf-8")
             mutated = orig.replace(
+                "os: [ubuntu-latest, macos-latest, windows-latest]",
                 "os: [ubuntu-latest, macos-14, windows-latest]",
-                "os: [ubuntu-latest, macos-15, windows-latest]",
                 1,
             )
             assert mutated != orig
@@ -3681,12 +3681,14 @@ class TestPhase2Round1B01B02B03:
             errs = _drift_mod.check_workflows(repo_root=repo_m)
             assert any("strategy.matrix.os must equal" in e for e in errs), errs
 
-        # Smoke test matrix regression to macos-15 or dropped OS
+        # Smoke test matrix regression to retired macos-14 or dropped OS
         for wf_name in ("release-rehearsal.yml", "release.yml"):
             repo_s = _make_valid_repo(tmp_path / f"b03_smoke_mat_{wf_name}")
             wf_path = repo_s / ".github" / "workflows" / wf_name
             orig = wf_path.read_text(encoding="utf-8")
-            mutated = orig.replace("          - os: macos-14\n", "          - os: macos-15\n", 1)
+            mutated = orig.replace(
+                "          - os: macos-latest\n", "          - os: macos-14\n", 1
+            )
             assert mutated != orig
             wf_path.write_text(mutated, encoding="utf-8")
             errs = _drift_mod.check_workflows(repo_root=repo_s)
@@ -4242,10 +4244,10 @@ class TestPhase2Round2R2B01ThroughR2B04:
         # ci.yml go-test-matrix strategy.matrix.exclude
         ci_path.write_text(
             ci_orig.replace(
-                "        os: [ubuntu-latest, macos-14, windows-latest]",
-                "        os: [ubuntu-latest, macos-14, windows-latest]\n"
+                "        os: [ubuntu-latest, macos-latest, windows-latest]",
+                "        os: [ubuntu-latest, macos-latest, windows-latest]\n"
                 "        exclude:\n"
-                "          - os: macos-14",
+                "          - os: macos-latest",
                 1,
             ),
             encoding="utf-8",
@@ -4275,7 +4277,7 @@ class TestPhase2Round2R2B01ThroughR2B04:
         rel_path.write_text(
             rel_orig.replace(
                 smoke_inc_marker,
-                "          - os: windows-latest\n        exclude:\n          - os: macos-14",
+                "          - os: windows-latest\n        exclude:\n          - os: macos-latest",
                 1,
             ),
             encoding="utf-8",

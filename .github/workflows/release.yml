@@ -122,7 +122,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-14, windows-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - name: Checkout pinned commit SHA
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -371,7 +371,7 @@ jobs:
           - os: ubuntu-latest
             archive_suffix: linux-amd64.tar.gz
             bin_name: pqcmap
-          - os: macos-14
+          - os: macos-latest
             archive_suffix: darwin-arm64.tar.gz
             bin_name: pqcmap
           - os: windows-latest

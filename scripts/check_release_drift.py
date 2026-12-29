@@ -113,7 +113,7 @@ GO_TEST_ALLOWED_VALUE_FLAGS = frozenset(
         "-mod",
     }
 )
-REQUIRED_GO_TEST_OS_MATRIX = ["ubuntu-latest", "macos-14", "windows-latest"]
+REQUIRED_GO_TEST_OS_MATRIX = ["ubuntu-latest", "macos-latest", "windows-latest"]
 REQUIRED_SMOKE_OS_SET = frozenset(REQUIRED_GO_TEST_OS_MATRIX)
 DOCS_BANNED_PKG_MGRS = frozenset(
     {"npx", "yarn", "yarnpkg", "pnpm", "pnpx", "bun", "bunx", "corepack"}
