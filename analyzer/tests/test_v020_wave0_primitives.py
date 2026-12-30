@@ -5,7 +5,10 @@ from __future__ import annotations
 import ast
 import base64
 import errno
+import gc
 import os
+import statistics
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1153,35 +1156,50 @@ class TestRound1Wave0Gates:
             finally:
                 con.close()
 
+    @staticmethod
+    def _measure_cpu_pair(
+        fn_15k, fn_60k, rounds: int = 5
+    ) -> tuple[float, float, object]:
+        """Measure paired 15 KiB vs 60 KiB CPU times via interleaved median-of-N."""
+        s15: list[float] = []
+        s60: list[float] = []
+        last_out: object = None
+        for _ in range(rounds):
+            gc.collect()
+            t0 = time.process_time()
+            fn_15k()
+            s15.append(time.process_time() - t0)
+            gc.collect()
+            t1 = time.process_time()
+            last_out = fn_60k()
+            s60.append(time.process_time() - t1)
+        return statistics.median(s15), statistics.median(s60), last_out
+
     def test_b07_text_linear_scaling_and_scan_already_redacted(self) -> None:
         """Redactor.text() must run in O(N) time and support scan_already_redacted."""
-        import time
-
         Redactor("b07-warm").text("a:0:: " * 64 + "1.2.3.4 " * 64)
 
         red_key = Redactor("b07-key")
         text_15k = "a:0:: " * 2500
         text_60k = "a:0:: " * 10000
 
-        t0 = time.perf_counter()
-        red_key.text(text_15k)
-        elapsed_15k = time.perf_counter() - t0
-
-        t1 = time.perf_counter()
-        red_key.text(text_60k)
-        elapsed_60k = time.perf_counter() - t1
+        elapsed_15k, elapsed_60k, _ = self._measure_cpu_pair(
+            lambda: red_key.text(text_15k),
+            lambda: red_key.text(text_60k),
+        )
 
         assert elapsed_60k < 0.100, f"60 KiB IPv6 prefix scan too slow: {elapsed_60k * 1000:.2f} ms"
-        ratio = elapsed_60k / max(elapsed_15k, 1e-6)
+        ratio = elapsed_60k / max(elapsed_15k, 1e-4)
         assert ratio < 5.0, (
             f"Non-linear scaling: 15KiB={elapsed_15k * 1000:.2f}ms, "
             f"60KiB={elapsed_60k * 1000:.2f}ms, ratio={ratio:.2f}x"
         )
 
         text_ipv4_60k = "1.2.3.4 " * 7500
-        t2 = time.perf_counter()
+        gc.collect()
+        t2 = time.process_time()
         red_ipv4 = red_key.text(text_ipv4_60k)
-        elapsed_ipv4 = time.perf_counter() - t2
+        elapsed_ipv4 = time.process_time() - t2
         assert elapsed_ipv4 < 0.100, f"60 KiB IPv4 scan too slow: {elapsed_ipv4 * 1000:.2f} ms"
         assert "1.2.3.4" not in red_ipv4
 
@@ -1593,12 +1611,11 @@ class TestRound1Wave0Gates:
                 "1a" * 30000 + "http://api.corp.internal/s",
             ),
         ):
-            t0 = time.perf_counter()
-            red.text(p15k)
-            dt15 = time.perf_counter() - t0
-            t1 = time.perf_counter()
-            out60 = red.text(p60k)
-            dt60 = time.perf_counter() - t1
+            dt15, dt60, raw_out60 = self._measure_cpu_pair(
+                lambda p=p15k: red.text(p),
+                lambda p=p60k: red.text(p),
+            )
+            out60 = str(raw_out60)
             assert dt60 < 0.100, f"{label} 60 KiB too slow: {dt60 * 1000:.2f} ms"
             ratio = dt60 / max(dt15, 1e-4)
             assert ratio < 5.0, (
@@ -1618,9 +1635,10 @@ class TestRound1Wave0Gates:
             ("v6_overlong_dash_60k", "1:2:3:4:5:6:7::8:9-" + "a" * 60000 + ":1"),
             ("uri_empty_tail_60k", "a" * 30000 + ":// " + "a" * 30000 + ":// "),
         ):
-            t0 = time.perf_counter()
+            gc.collect()
+            t0 = time.process_time()
             red.text(payload)
-            dt = time.perf_counter() - t0
+            dt = time.process_time() - t0
             assert dt < 0.100, f"{label} 60 KiB too slow: {dt * 1000:.2f} ms"
 
     def test_r4b_zone_and_port_range_parity(self) -> None:
@@ -1905,9 +1923,10 @@ class TestRound1Wave0Gates:
             ("v6_dash_60k_a_trail", "fe80::1%eth0-" + "a" * 60000 + "::2"),
             ("v6_dash_60k_bracket", "[::1]:443-[" + "a" * 60000),
         ):
-            t0 = time.perf_counter()
+            gc.collect()
+            t0 = time.process_time()
             out = red.text(payload)
-            dt = time.perf_counter() - t0
+            dt = time.process_time() - t0
             assert dt < 0.100, f"{label} 60 KiB too slow: {dt * 1000:.2f} ms"
             if label == "v6_dash_repeat":
                 assert "fe80" not in out
@@ -2267,9 +2286,10 @@ class TestRound6ColonAndPct25Parity:
         ]
 
         for label, payload, sensitive_check in payloads:
-            t0 = time.perf_counter()
+            gc.collect()
+            t0 = time.process_time()
             out = red.text(payload)
-            dt = time.perf_counter() - t0
+            dt = time.process_time() - t0
             assert dt < 0.100, f"{label} 60 KiB too slow: {dt * 1000:.2f} ms"
             for s in sensitive_check:
                 assert s not in out, f"Leak '{s}' in {label}"
@@ -2619,9 +2639,10 @@ class TestRound6BParity:
         ]
 
         for label, payload, sensitive_check in payloads:
-            t0 = time.perf_counter()
+            gc.collect()
+            t0 = time.process_time()
             out = red.text(payload)
-            dt = time.perf_counter() - t0
+            dt = time.process_time() - t0
             assert dt < 0.100, f"{label} 60 KiB too slow: {dt * 1000:.2f} ms"
             for s in sensitive_check:
                 assert s not in out, f"Leak '{s}' in {label}"
