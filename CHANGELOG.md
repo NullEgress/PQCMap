@@ -6,7 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-29
+
 ### Added
+- **CLI Help Menus, Topic Reference & Interactive Guided Wizard (`pqcmap`, `pqcmap-cbom`):** Added a categorized top-level `pqcmap help` menu with focused topics (`scan`, `schemes`, `grades`, `examples`, `wizard`, `version`), a 5-section `pqcmap scan --help` written to stdout with exit `0` (guarded by an automated flag-parity test), a TTY-only interactive guided scan builder (`pqcmap wizard` / `pqcmap interactive`, fail-closed on non-TTY with zero shell execution), and `pqcmap-cbom --version`/`-V`, `pqcmap-cbom help [command]`, and workflow example epilogs.
+- **Offline HTML Dashboard `? Help` Modal & Keyboard Shortcuts:** Added a header `? Help` button opening an accessible offline Help & Shortcuts modal (`?` help, `/` search, `1`–`3` workspace tabs, `r` raw enums, `Esc` close/clear filter, plus one-click **Jump to Full Glossary** expanding `#glossary-section`), strictly preserving dual SHA-256 CSP (`default-src 'none'`) and `textContent`-only DOM safety.
 - **Air-gapped 10-stage release rehearsal runner (`scripts/nas-pqcmap-rehearsal.sh`, `lab/Dockerfile.rehearsal`, `make rehearsal-nas`):** Builds an `@sha256`-pinned Stage-1 toolchain image (Go 1.27, Node 24, Syft, and hash-locked Python wheels) and runs all 10 release verification stages offline in Stage 2 with `--network none`, `--read-only`, `--cap-drop ALL`, and non-root `65534:65534`. Supports `--local`, `--remote <user@host>`, `PQCMAP_NAS_HOST` / `PQCMAP_REMOTE_HOST`, `PQCMAP_REMOTE_WORK_ROOT`, and `KEEP_IMAGE=1`, failing closed if no host or `--local` is explicitly selected.
 - **Expanded 14-endpoint lab, docs site, security policy & Go fuzz harnesses:** Added the 14-endpoint hardened lab topology (including `quic://`, `h3://`, zero-auth STARTTLS, non-root OpenSSH `:2222`, and MTU/DPI/IPS/QUIC-UDP middleboxes) with live `cbomkit-theia` + mTLS EKU correlation, the Astro Starlight documentation site and `.github/workflows/pages.yml`, `SECURITY.md`, and native Go fuzz harnesses in `internal/quicwire`, `internal/tlswire`, and `internal/redact`.
 - **Shared cross-OS network error classifier (`internal/wireguard/neterr.go`):** Consolidated transport error classification (`ClassifyNetErr`, `IsNetResetErr`, `IsNetRefusedErr`, `HasTimeoutNetErr`) across `tlsprobe`, `quicprobe`, `sshprobe`, and `starttls` covering both Unix errnos and Windows Winsock codes (`10053`, `10054`, `10061`).
@@ -37,5 +41,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Dual SHA-256 HTML dashboard CSP & CycloneDX format checkers:** Locked both `<style>` and `<script>` blocks in `pqcmap-cbom report --format html` with runtime SHA-256 digests (`0` `'unsafe-inline'`), and enforced closed RFC 3986 `uri`, RFC 3339 `date`/`date-time`, RFC 3987 `iri-reference`, and IDNA2008 RFC 6531/5890–5893 `idn-email` format checkers during CBOM export.
 - **Fail-closed release signing & provenance:** Tag-triggered stable releases fail closed if `RELEASE_GPG_PRIVATE_KEY` or `SHA256SUMS.asc` is absent, pass GPG passphrases exclusively via stdin (`--passphrase-fd 0`), verify positive and negative tamper checks on `SHA256SUMS.asc`, and include `SHA256SUMS` in SLSA build provenance subjects.
 
-[Unreleased]: https://github.com/NullEgress/PQCMap/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/NullEgress/PQCMap/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/NullEgress/PQCMap/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/NullEgress/PQCMap/releases/tag/v0.1.0

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pqcmap-cbom"
-version = "0.1.0"
+version = "0.1.1"
 description = "Offline DuckDB CBOM correlation, HNDL risk tiering, CycloneDX 1.6/1.7 export, and AST call-graph analyzer for PQCMap."
 requires-python = ">=3.12"
 license = "Apache-2.0"

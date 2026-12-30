@@ -24,7 +24,7 @@ import (
 	"github.com/NullEgress/PQCMap/internal/x509diag"
 )
 
-var version = "0.1.0"
+var version = "0.1.1"
 
 type stringSlice []string
 
@@ -44,6 +44,10 @@ func printStderrError(stderr io.Writer, format string, args ...any) {
 }
 
 func runCLI(args []string, stdout, stderr io.Writer) int {
+	return runCLIWithInput(args, os.Stdin, stdout, stderr, isTerminalReader(os.Stdin))
+}
+
+func runCLIWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer, isTTY bool) int {
 	if len(args) == 0 {
 		printUsage(stderr)
 		return 1
@@ -53,86 +57,115 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "pqcmap %s (%s %s/%s)\n", version, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 		return 0
 	case "help", "--help", "-h":
-		printUsage(stdout)
-		return 0
+		return runHelp(args[1:], stdout, stderr)
+	case "wizard", "interactive":
+		return runWizard(args[1:], stdin, stdout, stderr, isTTY)
 	case "scan":
 		return runScan(args[1:], stdout, stderr)
 	default:
-		printStderrError(stderr, "unknown subcommand %q", args[0])
-		printUsage(stderr)
+		printStderrError(stderr, "unknown subcommand %q (run 'pqcmap help' for available commands)", args[0])
 		return 1
 	}
 }
 
-func runScan(args []string, stdout, stderr io.Writer) int {
+type scanFlagValues struct {
+	probePQC           bool
+	includePEM         bool
+	quiet              bool
+	rate               float64
+	concurrency        int
+	perHost            int
+	timeout            time.Duration
+	timeoutMin         time.Duration
+	targetTimeout      time.Duration
+	redactFlag         bool
+	redactKey          string
+	redactKeyFile      string
+	reverseOrderProbe  bool
+	verifyCooldown     time.Duration
+	portsSpec          string
+	targetsFile        string
+	maxTargets         int
+	caBundles          stringSlice
+	includeSystemRoots bool
+	scanID             string
+	outputPath         string
+	formatSpec         string
+	failOn             string
+	excludes           stringSlice
+}
+
+func newScanFlagSet(v *scanFlagValues, out io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
+	fs.SetOutput(out)
+
+	fs.BoolVar(&v.probePQC, "probe-pqc", false, "Run Pass-2 hybrid PQC probe and RFC 7685 middlebox disambiguation")
+	fs.BoolVar(&v.includePEM, "include-pem", false, "Include raw PEM certificate chains in NDJSON output (default false)")
+	fs.BoolVar(&v.quiet, "quiet", false, "Suppress summary diagnostics on stderr")
+	fs.Float64Var(&v.rate, "rate", 10.0, "Global probe rate limit in targets/sec (0 disables pacing)")
+	fs.IntVar(&v.concurrency, "concurrency", 16, "Maximum concurrent scan workers")
+	fs.IntVar(&v.perHost, "per-host-concurrency", 1, "Maximum concurrent probes per target host")
+	fs.DurationVar(&v.timeout, "timeout", 6*time.Second, "Maximum adaptive timeout per probe")
+	fs.DurationVar(&v.timeoutMin, "timeout-min", 2*time.Second, "Minimum adaptive timeout per probe")
+	fs.DurationVar(&v.targetTimeout, "target-timeout", 0, "Hard per-target wall-clock timeout across all passes (default 0: auto 3x --timeout with --probe-pqc, 2x without)")
+	fs.BoolVar(&v.redactFlag, "redact", false, "Deterministically pseudonymize identifying fields via keyed HMAC-SHA256 and strip PEM")
+	fs.StringVar(&v.redactKey, "redact-key", "", "Explicit HMAC-SHA256 redaction key (requires --redact)")
+	fs.StringVar(&v.redactKeyFile, "redact-key-file", "", "Regular file containing HMAC-SHA256 redaction key (requires --redact)")
+	fs.BoolVar(&v.reverseOrderProbe, "reverse-order-probe", false, "Run reverse-order RFC 7685 verification on Pass-2 transport drops")
+	fs.DurationVar(&v.verifyCooldown, "verify-cooldown", time.Second, "Cooldown before reverse-order RFC 7685 middlebox verification")
+	fs.StringVar(&v.portsSpec, "ports", "443,22", "Comma-separated default ports for bare hosts/CIDRs")
+	fs.StringVar(&v.targetsFile, "targets-file", "", "File containing targets (one per line, '-' for stdin)")
+	fs.StringVar(&v.targetsFile, "f", "", "Shorthand for --targets-file")
+	fs.Var(&v.excludes, "exclude", "Repeatable IP, CIDR, or host to exclude before expansion")
+	fs.IntVar(&v.maxTargets, "max-targets", target.DefaultMaxTargets, "Maximum expanded target count before failing closed")
+	fs.Var(&v.caBundles, "ca-bundle", "Repeatable custom PEM CA bundle file or directory for certificate chain verification (replaces system roots unless --system-roots is set)")
+	fs.BoolVar(&v.includeSystemRoots, "system-roots", false, "Merge OS system trust roots with --ca-bundle (default false: --ca-bundle strictly replaces system roots)")
+	fs.StringVar(&v.scanID, "scan-id", "", "Explicit scan identifier (default: timestamp + random hex)")
+	fs.StringVar(&v.outputPath, "output", "", "Write scan output atomically to file instead of stdout (default NDJSON)")
+	fs.StringVar(&v.outputPath, "o", "", "Shorthand for --output")
+	fs.StringVar(&v.formatSpec, "format", formatAuto, "Output format: auto|table|json|ndjson (auto: table on TTY, ndjson when piped or -o)")
+	fs.StringVar(&v.failOn, "fail-on", "OFF", "Policy gate exit 2 trigger: OFF|NONE|BLOCKED_MIDDLEBOX|PARTIAL|NON_CNSA2")
+	return fs
+}
+
+func runScan(args []string, stdout, stderr io.Writer) int {
 	var flagBuf bytes.Buffer
-	fs.SetOutput(&flagBuf)
-
-	var (
-		probePQC          bool
-		includePEM        bool
-		quiet             bool
-		rate              float64
-		concurrency       int
-		perHost           int
-		timeout           time.Duration
-		timeoutMin        time.Duration
-		targetTimeout     time.Duration
-		redactFlag        bool
-		redactKey         string
-		redactKeyFile     string
-		reverseOrderProbe bool
-		verifyCooldown    time.Duration
-		portsSpec         string
-		targetsFile        string
-		maxTargets         int
-		caBundles          stringSlice
-		includeSystemRoots bool
-		scanID             string
-		outputPath         string
-		formatSpec         string
-		failOn             string
-		excludes           stringSlice
-	)
-
-	fs.BoolVar(&probePQC, "probe-pqc", false, "Run Pass-2 hybrid PQC probe and RFC 7685 middlebox disambiguation")
-	fs.BoolVar(&includePEM, "include-pem", false, "Include raw PEM certificate chains in NDJSON output (default false)")
-	fs.BoolVar(&quiet, "quiet", false, "Suppress summary diagnostics on stderr")
-	fs.Float64Var(&rate, "rate", 10.0, "Global probe rate limit in targets/sec (0 disables pacing)")
-	fs.IntVar(&concurrency, "concurrency", 16, "Maximum concurrent scan workers")
-	fs.IntVar(&perHost, "per-host-concurrency", 1, "Maximum concurrent probes per target host")
-	fs.DurationVar(&timeout, "timeout", 6*time.Second, "Maximum adaptive timeout per probe")
-	fs.DurationVar(&timeoutMin, "timeout-min", 2*time.Second, "Minimum adaptive timeout per probe")
-	fs.DurationVar(&targetTimeout, "target-timeout", 0, "Hard per-target wall-clock timeout across all passes (default 0: auto 3x --timeout with --probe-pqc, 2x without)")
-	fs.BoolVar(&redactFlag, "redact", false, "Deterministically pseudonymize identifying fields via keyed HMAC-SHA256 and strip PEM")
-	fs.StringVar(&redactKey, "redact-key", "", "Explicit HMAC-SHA256 redaction key (requires --redact)")
-	fs.StringVar(&redactKeyFile, "redact-key-file", "", "Regular file containing HMAC-SHA256 redaction key (requires --redact)")
-	fs.BoolVar(&reverseOrderProbe, "reverse-order-probe", false, "Run reverse-order RFC 7685 verification on Pass-2 transport drops")
-	fs.DurationVar(&verifyCooldown, "verify-cooldown", time.Second, "Cooldown before reverse-order RFC 7685 middlebox verification")
-	fs.StringVar(&portsSpec, "ports", "443,22", "Comma-separated default ports for bare hosts/CIDRs")
-	fs.StringVar(&targetsFile, "targets-file", "", "File containing targets (one per line, '-' for stdin)")
-	fs.StringVar(&targetsFile, "f", "", "Shorthand for --targets-file")
-	fs.Var(&excludes, "exclude", "Repeatable IP, CIDR, or host to exclude before expansion")
-	fs.IntVar(&maxTargets, "max-targets", target.DefaultMaxTargets, "Maximum expanded target count before failing closed")
-	fs.Var(&caBundles, "ca-bundle", "Repeatable custom PEM CA bundle file or directory for certificate chain verification (replaces system roots unless --system-roots is set)")
-	fs.BoolVar(&includeSystemRoots, "system-roots", false, "Merge OS system trust roots with --ca-bundle (default false: --ca-bundle strictly replaces system roots)")
-	fs.StringVar(&scanID, "scan-id", "", "Explicit scan identifier (default: timestamp + random hex)")
-	fs.StringVar(&outputPath, "output", "", "Write scan output atomically to file instead of stdout (default NDJSON)")
-	fs.StringVar(&outputPath, "o", "", "Shorthand for --output")
-	fs.StringVar(&formatSpec, "format", formatAuto, "Output format: auto|table|json|ndjson (auto: table on TTY, ndjson when piped or -o)")
-	fs.StringVar(&failOn, "fail-on", "OFF", "Policy gate exit 2 trigger: OFF|NONE|BLOCKED_MIDDLEBOX|PARTIAL|NON_CNSA2")
+	var v scanFlagValues
+	fs := newScanFlagSet(&v, &flagBuf)
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			for _, line := range strings.Split(strings.TrimRight(flagBuf.String(), "\n"), "\n") {
-				fmt.Fprintln(stderr, sanitizeTerminalCell(line))
-			}
-			return 1
+			printScanUsage(stdout)
+			return 0
 		}
-		printStderrError(stderr, "%s", err.Error())
+		printStderrError(stderr, "%s (run 'pqcmap scan --help' for all flags)", err.Error())
 		return 1
 	}
+
+	probePQC := v.probePQC
+	includePEM := v.includePEM
+	quiet := v.quiet
+	rate := v.rate
+	concurrency := v.concurrency
+	perHost := v.perHost
+	timeout := v.timeout
+	timeoutMin := v.timeoutMin
+	targetTimeout := v.targetTimeout
+	redactFlag := v.redactFlag
+	redactKey := v.redactKey
+	redactKeyFile := v.redactKeyFile
+	reverseOrderProbe := v.reverseOrderProbe
+	verifyCooldown := v.verifyCooldown
+	portsSpec := v.portsSpec
+	targetsFile := v.targetsFile
+	maxTargets := v.maxTargets
+	caBundles := v.caBundles
+	includeSystemRoots := v.includeSystemRoots
+	scanID := v.scanID
+	outputPath := v.outputPath
+	formatSpec := v.formatSpec
+	failOn := v.failOn
+	excludes := v.excludes
 	var redactKeySet, redactKeyFileSet bool
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
@@ -227,7 +260,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		rawTargets = append(rawTargets, lines...)
 	}
 	if len(rawTargets) == 0 {
-		printStderrError(stderr, "no targets supplied (pass positional targets or --targets-file)")
+		printStderrError(stderr, "no targets supplied (pass targets like 'pqcmap scan --probe-pqc example.com' or '-f targets.txt'; run 'pqcmap help examples' for recipes)")
 		return 1
 	}
 
@@ -356,14 +389,4 @@ func shouldFailGate(mode string, s scanner.Summary) bool {
 	default:
 		return false
 	}
-}
-
-func printUsage(w io.Writer) {
-	fmt.Fprintln(w, "pqcmap — CNSA 2.0 Network TLS/SSH Discovery & PQC Readiness Scanner")
-	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Usage:")
-	fmt.Fprintln(w, "  pqcmap scan [flags] [targets...]")
-	fmt.Fprintln(w, "  pqcmap version")
-	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Exit codes: 0=pass  2=policy gate violation (--fail-on)  1=runtime error")
 }
