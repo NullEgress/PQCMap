@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import gc
+import statistics
 import time
 
 from pqcmap_cbom.redact import (
@@ -171,15 +173,24 @@ def test_r8b_p1_01_redactor_linear_time_dos_gate() -> None:
     inputs_60k = _make_inputs(60_000)
 
     red_15k = Redactor("k")
-    t0_15k = time.perf_counter()
-    for s in inputs_15k:
-        red_15k.text(s)
-    elapsed_15k = time.perf_counter() - t0_15k
-
     red_60k = Redactor("k")
-    t0_60k = time.perf_counter()
-    out_balanced, out_at_trail, out_uri_trail = (red_60k.text(s) for s in inputs_60k)
-    elapsed_60k = time.perf_counter() - t0_60k
+    samples_15k: list[float] = []
+    samples_60k: list[float] = []
+    out_balanced = out_at_trail = out_uri_trail = ""
+    for _ in range(5):
+        gc.collect()
+        t0_15k = time.process_time()
+        for s in inputs_15k:
+            red_15k.text(s)
+        samples_15k.append(time.process_time() - t0_15k)
+
+        gc.collect()
+        t0_60k = time.process_time()
+        out_balanced, out_at_trail, out_uri_trail = (red_60k.text(s) for s in inputs_60k)
+        samples_60k.append(time.process_time() - t0_60k)
+
+    elapsed_15k = statistics.median(samples_15k)
+    elapsed_60k = statistics.median(samples_60k)
 
     # Zero cleartext leaks across all 3 adversarial 60 KB payloads.
     for out in (out_balanced, out_at_trail, out_uri_trail):
