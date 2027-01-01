@@ -1630,6 +1630,7 @@ func TestSSHRFC10042AdvertisedOnlyNotPromoted(t *testing.T) {
 					payload.Write([]byte{0, 0, 0, 0})
 					pkt := makeRawSSHPacket(payload.Bytes())
 					_, _ = conn.Write(pkt)
+					closeWriteAndDrainSSH(conn, conn)
 					return
 				}
 				_, _, _, _ = ssh.NewServerConn(conn, srvCfg)

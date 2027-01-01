@@ -6266,10 +6266,10 @@ def _audit_release_workflow(
             )
 
     raw_doc_str = str(doc)
-    for forbidden_secret in ("PYPI_API_TOKEN", "TEST_PYPI_API_TOKEN"):
-        if forbidden_secret in raw_doc_str:
+    for disallowed_env_var in ("PYPI_API_TOKEN", "TEST_PYPI_API_TOKEN"):
+        if disallowed_env_var in raw_doc_str:
             errors.append(
-                f"{rel}: prohibited static PyPI secret {forbidden_secret!r} "
+                f"{rel}: prohibited static PyPI credential {disallowed_env_var!r} "
                 f"(use OIDC Trusted Publishing with id-token: write only)"
             )
 
