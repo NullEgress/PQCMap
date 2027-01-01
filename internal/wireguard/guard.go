@@ -789,7 +789,7 @@ func (b *TargetBudget) Remaining() time.Duration {
 }
 
 func (b *TargetBudget) remainingLocked() time.Duration {
-	if b.canceled || b.ctx.Err() != nil {
+	if b.canceled || b.parent.Err() != nil || b.ctx.Err() != nil {
 		return 0
 	}
 	var rem time.Duration
@@ -813,7 +813,7 @@ func (b *TargetBudget) remainingLocked() time.Duration {
 func (b *TargetBudget) Expired() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.canceled || b.ctx.Err() != nil || b.remainingLocked() <= 0
+	return b.canceled || b.parent.Err() != nil || b.ctx.Err() != nil || b.remainingLocked() <= 0
 }
 
 // Context returns the current target-scoped context.
@@ -850,10 +850,16 @@ func (b *TargetBudget) SubContext(perProbeMax time.Duration, maxFraction float64
 		b.startLocked()
 	}
 	parentCtx := b.ctx
+	parentErr := b.parent.Err()
 	rem := b.remainingLocked()
 	b.mu.Unlock()
 
-	if rem <= 0 || parentCtx.Err() != nil {
+	if rem <= 0 || parentErr != nil || parentCtx.Err() != nil {
+		if errors.Is(parentErr, context.Canceled) || errors.Is(parentCtx.Err(), context.Canceled) {
+			ctx, cancel := context.WithCancel(parentCtx)
+			cancel()
+			return ctx, cancel
+		}
 		return context.WithDeadline(parentCtx, time.Now().Add(-time.Nanosecond))
 	}
 
