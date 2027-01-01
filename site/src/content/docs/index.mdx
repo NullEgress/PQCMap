@@ -72,10 +72,10 @@ import PipelineSvg from '../../components/PipelineSvg.astro';
       </p>
     </div>
     <div class="pqc-stat-card">
-      <div class="pqc-stat-val is-ready">2 → 3 ms</div>
+      <div class="pqc-stat-val is-ready">4 → 3 ms</div>
       <p class="pqc-stat-label">
         Median LAN handshake latency for full <code>CNSA_2_0_READY</code> TLS
-        (<code>4 → 3 ms</code> for QUIC <code>HYBRID_NIST_FULL</code>).
+        (<code>3 → 3 ms</code> for QUIC <code>HYBRID_NIST_FULL</code>).
       </p>
     </div>
     <div class="pqc-stat-card">
@@ -121,11 +121,13 @@ import PipelineSvg from '../../components/PipelineSvg.astro';
 
     <article class="pqc-problem-card">
       <span class="pqc-tag is-ready">DECOUPLED GRADING</span>
-      <h3>Independent KEX, Auth &amp; Chain Verification</h3>
+      <h3>Independent KEX, Auth &amp; NIST 2027 Timelines</h3>
       <p>
         Binary "PQC enabled" badges hide servers running hybrid ML-KEM on top of classical RSA/ECDSA
-        certificates. PQCMap grades key exchange, leaf auth, and weakest-link verified chains
-        independently with 10 closed-enum <code>chain_diagnostics</code> failure codes.
+        certificates. PQCMap grades KEX, leaf auth, verified chains, and offline NIST transition
+        deadlines (<code>CLASSICAL_DEPRECATED</code> for standalone <code>P-256</code>/<code>Ed25519</code>/<code>X25519</code>
+        vs. <code>acceptable_hybrid</code> for SP 800-56C / RFC 10042 hybrids) independently with 10
+        <code>chain_diagnostics</code> failure codes.
       </p>
     </article>
 

@@ -480,7 +480,7 @@ func TestP0TLSReverseOrderIPSVsMTUAndDPI(t *testing.T) {
 		if g.PQCReadiness == grade.ReadinessBlockedMB {
 			t.Fatalf("stateful_ips_rate_limit must be non-blocking, got %+v", g)
 		}
-		if g.KEXGrade != grade.KEXClassicalStr || g.CNSA2Compliant {
+		if g.KEXGrade != grade.KEXClassicalDeprecated || g.CNSA2Compliant {
 			t.Fatalf("expected preserved classical grade & CNSA2Compliant=false, got %+v", g)
 		}
 	})
@@ -1275,10 +1275,10 @@ func TestNormalPass2SecondaryWireLimitClearsNegotiatedFields(t *testing.T) {
 			out.Pass2.DowngradeDetected {
 			t.Fatalf("expected ALL Pass2 negotiated fields zeroed on wire_limit_exceeded, got %+v", out.Pass2)
 		}
-		if g := p0TLSGrade(out); g.KEXGrade != grade.KEXClassicalStr || g.MiddleboxStatus != "none" ||
+		if g := p0TLSGrade(out); g.KEXGrade != grade.KEXClassicalDeprecated || g.MiddleboxStatus != "none" ||
 			g.CNSA2Compliant || g.PQCReadiness == grade.ReadinessCNSA20 ||
 			g.PQCReadiness == grade.ReadinessHybridFull || g.PQCReadiness == grade.ReadinessBlockedMB {
-			t.Fatalf("grade.Evaluate = %+v, want KEXGrade=CLASSICAL_STRONG + MiddleboxStatus=none + CNSA2Compliant=false", g)
+			t.Fatalf("grade.Evaluate = %+v, want KEXGrade=CLASSICAL_DEPRECATED + MiddleboxStatus=none + CNSA2Compliant=false", g)
 		}
 	})
 

@@ -6,6 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-01
+
+### Added
+- **Air-Gap Date-Aware NIST Cryptographic Algorithm Transition Engine (`packaging/nist-transition-policy.json`, `internal/nistpolicy`, `pqcmap_cbom.nist_policy`):** Added a single canonical offline JSON policy fixture (byte-identically mirrored in Go `//go:embed` and Python bundled package data, verified by 296-vector cross-language Go↔Python oracle parity tests) aligned with NIST's Cryptographic Algorithm Transition Timelines (`csrc.nist.gov/projects/cryptographic-algorithm-transition-timelines`), SP 800-56C, SP 800-135, and RFC 10042.
+- **`CLASSICAL_DEPRECATED` Grade Tier & Additive `nist_transition` Metadata:** Standalone `<384`-bit ECC (`P-256`, `Ed25519`, `X25519`, `curve25519-sha256*`, `ecdh-sha2-nistp256`, `ssh-ed25519*`, `ecdsa-sha2-nistp256*`) now grades `CLASSICAL_DEPRECATED` (`deprecated` through `2027-12-31`, `disallowed` after `2027-12-31`; legacy verification only), while approved PQ/T hybrids (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, RFC 10042 `mlkem768x25519-sha256`, `mlkem768nistp256-sha256`, `mlkem1024nistp384-sha384`) remain `acceptable_hybrid` past `2027-12-31` (`hybrid_exception_applied: true`). Keeps `schema_version: "pqcmap.scan.v1"` 100% backward-compatible with `v0.1.x` NDJSON and DuckDB snapshots.
+- **What-If Date Evaluation & NIST Policy Gates (`--as-of`, `--nist-policy`, `--fail-on NIST_DEPRECATED|NIST_DISALLOWED`):** Added `--as-of YYYY-MM-DD`, bounded offline `--nist-policy <path.json>` (`O_NOFOLLOW`, `<= 256 KiB`, closed-enum `policy_source: "custom_override"` with zero path leaks under `--redact`), and `--fail-on NIST_DEPRECATED` / `--fail-on NIST_DISALLOWED` on both `pqcmap scan` and `pqcmap-cbom correlate` / `gate`.
+- **Graduated HNDL Risk, Curve-Aware AST Rules, CycloneDX Properties & Dashboard Timeline:** `PARTIAL_KEX_ONLY` endpoints with `<384`-bit ECC authentication receive elevated `MEDIUM` scores (`48`/`56`) with `NIST_2027_SUB384_ECC_DISALLOW` through `2027-12-31` and auto-escalate to `HIGH` (`>= 74`) from `2028-01-01`. Python and Tree-sitter AST scanners elevate standalone `<384`-bit ECC (`SECP256R1`/`P-256`/`Ed25519`/`X25519`) to `HIGH` without false-flagging hybrid ML-KEM constants (`tls.X25519MLKEM768`, `tls.SecP256r1MLKEM768`, `ssh.KeyExchangeMLKEM768X25519`). CycloneDX 1.6/1.7 export attaches `pqcmap:nist_*` properties and OIDs for all 3 RFC 10042 SSH hybrids, and the dual-CSP HTML dashboard surfaces NIST transition badges, cutoffs, tailored recommendations, and an offline NIST 2027 glossary table.
+- **RFC 10042 SSH KEX Probing (`internal/sshprobe`):** Advertises all three RFC 10042 hybrid KEX methods in Pass-1 `KEXINIT`, actively probes `mlkem768x25519-sha256`, and truthfully reports `status: "advertised_only"` without false grade promotion when a server advertises `mlkem1024nistp384-sha384` or `mlkem768nistp256-sha256` alone.
+- **PyPI / TestPyPI OIDC Trusted Publishing, `go install` & Homebrew Tap Distribution:**
+  - Added PyPI-ready `analyzer/README.md`, PEP 639 `analyzer/LICENSE` (`license-files = ["LICENSE"]`), full `analyzer/pyproject.toml` PyPI metadata, and zero-extra-dep offline wheel/sdist verifier (`scripts/verify_python_dist.py`).
+  - Added `runtime/debug.ReadBuildInfo()` version fallback (`effectiveVersion()`) in `cmd/pqcmap/main.go` so `go install github.com/NullEgress/PQCMap/cmd/pqcmap@v0.2.0` reports the exact tagged version.
+  - Added deterministic Homebrew formula generator (`scripts/render_homebrew_formula.py`, validated via `ruby -c` in CI, `release-rehearsal.yml`, `release.yml`, and air-gapped NAS rehearsal), attaching `pqcmap.rb` to every GitHub Release and publishing `Formula/pqcmap.rb` to `NullEgress/homebrew-tap-pqcmap` (`brew install NullEgress/tap-pqcmap/pqcmap`) on stable tags via a dedicated `homebrew-tap` environment.
+  - Wired least-privilege OIDC Trusted Publishing (`pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3`, `id-token: write` only, zero static PyPI tokens): `-rcN` pre-release tags publish PEP 440 `X.Y.ZrcN` to TestPyPI (`testpypi` environment) with live hash-verified clean-`/tmp` `[ast]` smoke testing, and stable `vX.Y.Z` tags publish to Production PyPI (`Prod` environment) with PEP 740 digital attestations.
+
+### Changed
+- **Single-Transaction DuckDB Schema Initialization (`analyzer/src/pqcmap_cbom/db.py`):** Wrapped table creation, conditional missing-column `ALTER TABLE` migrations, and view rebinding inside a single DuckDB transaction—preserving idempotent upgrades from `v0.1.x` databases while eliminating redundant per-DDL `fsync` stalls on disk.
+- **Expanded Zero-Drift Release Gate (`scripts/check_release_drift.py`):** Enforces 3-way byte-identical parity on `nist-transition-policy.json`, `LICENSE`↔`analyzer/LICENSE` parity, PyPI `pyproject.toml` metadata invariants, and `release.yml` OIDC Trusted Publishing & Homebrew Tap invariants.
+
+### Fixed
+- **Windows `TargetBudget` Parent-Cancellation Race (`internal/wireguard/guard.go`):** Eliminated a sub-context propagation race against Go stdlib `cancelCtx.cancel()` where `parent.Done()` could close briefly before child context cancellation propagated on Windows CI runners.
+
 ## [0.1.1] - 2026-12-29
 
 ### Added
@@ -41,6 +62,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Dual SHA-256 HTML dashboard CSP & CycloneDX format checkers:** Locked both `<style>` and `<script>` blocks in `pqcmap-cbom report --format html` with runtime SHA-256 digests (`0` `'unsafe-inline'`), and enforced closed RFC 3986 `uri`, RFC 3339 `date`/`date-time`, RFC 3987 `iri-reference`, and IDNA2008 RFC 6531/5890–5893 `idn-email` format checkers during CBOM export.
 - **Fail-closed release signing & provenance:** Tag-triggered stable releases fail closed if `RELEASE_GPG_PRIVATE_KEY` or `SHA256SUMS.asc` is absent, pass GPG passphrases exclusively via stdin (`--passphrase-fd 0`), verify positive and negative tamper checks on `SHA256SUMS.asc`, and include `SHA256SUMS` in SLSA build provenance subjects.
 
-[Unreleased]: https://github.com/NullEgress/PQCMap/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/NullEgress/PQCMap/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/NullEgress/PQCMap/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/NullEgress/PQCMap/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/NullEgress/PQCMap/releases/tag/v0.1.0

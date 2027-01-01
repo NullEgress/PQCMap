@@ -19,6 +19,78 @@ TLS_BEARING_PROTOCOLS: frozenset[str] = frozenset(
 
 STARTTLS_PROTOCOLS: frozenset[str] = frozenset({"smtp", "imap", "ldap", "postgres"})
 
+ALLOWED_KEX_GRADES: frozenset[str] = frozenset(
+    {
+        "CNSA_2_0",
+        "HYBRID_NIST",
+        "HYBRID_NON_NIST",
+        "CLASSICAL_STRONG",
+        "CLASSICAL_DEPRECATED",
+        "CLASSICAL_WEAK",
+        "UNKNOWN",
+    }
+)
+
+ALLOWED_AUTH_GRADES: frozenset[str] = frozenset(
+    {
+        "CNSA_2_0",
+        "PQC_NIST",
+        "CLASSICAL_STRONG",
+        "CLASSICAL_DEPRECATED",
+        "CLASSICAL_WEAK",
+        "UNKNOWN",
+    }
+)
+
+ALLOWED_READINESS: frozenset[str] = frozenset(
+    {
+        "CNSA_2_0_READY",
+        "HYBRID_NIST_FULL",
+        "PARTIAL_KEX_ONLY",
+        "PARTIAL_AUTH_ONLY",
+        "NONE",
+        "BLOCKED_MIDDLEBOX",
+        "ERROR",
+    }
+)
+
+ALLOWED_NIST_STATUSES: frozenset[str] = frozenset(
+    {
+        "acceptable",
+        "acceptable_hybrid",
+        "deprecated",
+        "disallowed",
+        "non_nist_hybrid",
+        "unknown",
+    }
+)
+
+ALLOWED_NIST_POLICY_SOURCES: frozenset[str] = frozenset(
+    {
+        "embedded_nist_csrc_2026_12",
+        "custom_override",
+    }
+)
+
+KEX_GRADE_RANK: dict[str, int] = {
+    "CNSA_2_0": 5,
+    "HYBRID_NIST": 4,
+    "HYBRID_NON_NIST": 3,
+    "CLASSICAL_STRONG": 2,
+    "CLASSICAL_DEPRECATED": 1,
+    "CLASSICAL_WEAK": 0,
+    "UNKNOWN": -1,
+}
+
+AUTH_GRADE_RANK: dict[str, int] = {
+    "CNSA_2_0": 5,
+    "PQC_NIST": 4,
+    "CLASSICAL_STRONG": 2,
+    "CLASSICAL_DEPRECATED": 1,
+    "CLASSICAL_WEAK": 0,
+    "UNKNOWN": -1,
+}
+
 BLOCKING_MIDDLEBOX_VERDICTS: frozenset[str] = frozenset(
     {
         "middlebox_mtu_intolerance",
@@ -691,6 +763,51 @@ def redact_ssh_algo(value: str, redactor: Any) -> str:
     if value in KNOWN_SSH_ALGOS:
         return value
     return str(redactor.token(value))
+
+
+def _is_valid_iso_date(value: str) -> bool:
+    if not _RFC3339_DATE_RE.match(value):
+        return False
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def sanitize_nist_status(value: str | None, redactor: Any) -> str:
+    """Preserve only closed-allowlist NIST status enums when redacting."""
+    s = str(value or "").strip()
+    if not s:
+        return ""
+    if not redactor or s in ALLOWED_NIST_STATUSES:
+        return s
+    return str(redactor.token(s))
+
+
+def sanitize_nist_policy_source(value: str | None, redactor: Any) -> str:
+    """Preserve only closed-allowlist NIST policy source enums when redacting."""
+    s = str(value or "").strip()
+    if not s:
+        return ""
+    if not redactor or s in ALLOWED_NIST_POLICY_SOURCES:
+        return s
+    return str(redactor.token(s))
+
+
+def sanitize_nist_date(
+    value: str | None,
+    redactor: Any,
+    *,
+    allow_immediate: bool = False,
+) -> str:
+    """Preserve only canonical YYYY-MM-DD (and optionally 'immediate') when redacting."""
+    s = str(value or "").strip()
+    if not s:
+        return ""
+    if not redactor or (allow_immediate and s == "immediate") or _is_valid_iso_date(s):
+        return s
+    return str(redactor.token(s))
 
 
 def canonical_serial(value: str | None) -> str | None:

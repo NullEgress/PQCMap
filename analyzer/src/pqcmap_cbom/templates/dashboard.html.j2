@@ -440,17 +440,17 @@ th {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.b-CRITICAL, .b-BLOCKED_MIDDLEBOX { background: rgba(239, 68, 68, 0.18); color: #FCA5A5; }
-.b-HIGH, .b-NONE, .b-shadow_wire_crypto { background: rgba(245, 158, 11, 0.18); color: #FCD34D; }
+.b-CRITICAL, .b-BLOCKED_MIDDLEBOX, .b-disallowed { background: rgba(239, 68, 68, 0.18); color: #FCA5A5; }
+.b-HIGH, .b-NONE, .b-shadow_wire_crypto, .b-CLASSICAL_DEPRECATED, .b-deprecated { background: rgba(245, 158, 11, 0.18); color: #FCD34D; }
 .b-MEDIUM, .b-PARTIAL_KEX_ONLY, .b-PARTIAL_AUTH_ONLY, .b-dormant_disk_crypto { background: rgba(245, 158, 11, 0.15); color: #FDE68A; }
-.b-LOW, .b-CNSA_2_0_READY, .b-HYBRID_NIST_FULL, .b-matched { background: rgba(16, 185, 129, 0.18); color: #6EE7B7; }
+.b-LOW, .b-CNSA_2_0_READY, .b-HYBRID_NIST_FULL, .b-matched, .b-acceptable, .b-acceptable_hybrid { background: rgba(16, 185, 129, 0.18); color: #6EE7B7; }
 .b-unverified_single_scan { background: rgba(129, 140, 248, 0.18); color: #A5B4FC; }
 .b-ERROR, .b-excluded_non_server { background: rgba(156, 163, 175, 0.2); color: #D1D5DB; }
 
-[data-theme="light"] .b-CRITICAL, [data-theme="light"] .b-BLOCKED_MIDDLEBOX { color: #B91C1C; }
-[data-theme="light"] .b-HIGH, [data-theme="light"] .b-NONE, [data-theme="light"] .b-shadow_wire_crypto { color: #B45309; }
+[data-theme="light"] .b-CRITICAL, [data-theme="light"] .b-BLOCKED_MIDDLEBOX, [data-theme="light"] .b-disallowed { color: #B91C1C; }
+[data-theme="light"] .b-HIGH, [data-theme="light"] .b-NONE, [data-theme="light"] .b-shadow_wire_crypto, [data-theme="light"] .b-CLASSICAL_DEPRECATED, [data-theme="light"] .b-deprecated { color: #B45309; }
 [data-theme="light"] .b-MEDIUM, [data-theme="light"] .b-PARTIAL_KEX_ONLY, [data-theme="light"] .b-PARTIAL_AUTH_ONLY, [data-theme="light"] .b-dormant_disk_crypto { color: #92400E; }
-[data-theme="light"] .b-LOW, [data-theme="light"] .b-CNSA_2_0_READY, [data-theme="light"] .b-HYBRID_NIST_FULL, [data-theme="light"] .b-matched { color: #047857; }
+[data-theme="light"] .b-LOW, [data-theme="light"] .b-CNSA_2_0_READY, [data-theme="light"] .b-HYBRID_NIST_FULL, [data-theme="light"] .b-matched, [data-theme="light"] .b-acceptable, [data-theme="light"] .b-acceptable_hybrid { color: #047857; }
 [data-theme="light"] .b-unverified_single_scan { color: #4338CA; }
 [data-theme="light"] .b-ERROR, [data-theme="light"] .b-excluded_non_server { color: #334155; }
 
@@ -991,6 +991,43 @@ kbd {
       </div>
 
       <div>
+        <h3 class="glossary-subhead">NIST Cryptographic Algorithm Transition Timelines (2027 &amp; Hybrid Exception)</h3>
+        <div class="scroll-x">
+          <table>
+            <thead>
+              <tr>
+                <th>Status Badge</th>
+                <th>Algorithm Class</th>
+                <th>Cutoff &amp; Standards Basis</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="badge b-deprecated">NIST Deprecated</span></td>
+                <td>Standalone <code>&lt;384</code>-bit ECC (<code>P-256</code>, <code>Ed25519</code>, <code>X25519</code>, <code>curve25519-sha256</code>)</td>
+                <td>Grade <code>CLASSICAL_DEPRECATED</code>: deprecated now; <strong>disallowed after 2027-12-31</strong> (legacy verification only).</td>
+              </tr>
+              <tr>
+                <td><span class="badge b-acceptable_hybrid">NIST Acceptable Hybrid</span></td>
+                <td>PQ/T Hybrids (<code>X25519MLKEM768</code>, <code>SecP256r1MLKEM768</code>, <code>SecP384r1MLKEM1024</code>, RFC 10042 <code>mlkem768x25519-sha256</code>)</td>
+                <td>Remain <strong>acceptable past 2027-12-31</strong> under NIST <strong>SP 800-56C</strong> and <strong>SP 800-135</strong> hybrid key-establishment rules.</td>
+              </tr>
+              <tr>
+                <td><span class="badge b-acceptable">NIST Acceptable</span></td>
+                <td>Standalone <code>RSA &gt;= 2048</code>, <code>ECC &gt;= 384</code> (<code>P-384</code>, <code>P-521</code>, <code>Ed448</code>, <code>X448</code>), safe-prime DH <code>&gt;= 2048</code></td>
+                <td>Acceptable through <code>2028-12-31</code>; deprecated <code>2029–2032</code>; disallowed <code>2033+</code>.</td>
+              </tr>
+              <tr>
+                <td><span class="badge b-disallowed">NIST Disallowed</span></td>
+                <td><code>RSA &lt; 2048</code>, <code>ECDSA &lt; 256</code> (<code>P-224</code>), <code>DSA</code>, <code>SHA-1</code>, <code>MD5</code>, <code>TLS &lt; 1.2</code>, or past-cutoff algorithms under <code>--as-of</code></td>
+                <td>Immediately disallowed (<code>CLASSICAL_WEAK</code>) or past deadline; triggers <code>--fail-on NIST_DISALLOWED</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div>
         <h3 class="glossary-subhead">Mosca HNDL Risk Tiers (X + Y &gt; Z) &amp; Chain Diagnostics</h3>
         <div class="scroll-x">
           <table>
@@ -1082,6 +1119,7 @@ kbd {
           <div class="help-cli-row"><code>pqcmap-cbom --db pqcmap.duckdb correlate</code><span>Correlate wire vs. CBOM &amp; score HNDL</span></div>
           <div class="help-cli-row"><code>pqcmap-cbom --db pqcmap.duckdb report --format html -o dashboard.html</code><span>Rebuild this offline report</span></div>
           <div class="help-cli-row"><code>pqcmap-cbom --db pqcmap.duckdb gate --fail-on REGRESSION</code><span>CI/CD policy gate (exit 2 on fail)</span></div>
+          <div class="help-cli-row"><code>pqcmap-cbom --db pqcmap.duckdb gate --as-of 2028-01-01 --fail-on NIST_DISALLOWED</code><span>What-if NIST 2027 cutoff gate</span></div>
         </div>
       </section>
     </div>
@@ -1134,7 +1172,13 @@ kbd {
     vulnerable_asset_not_observed_on_wire: "Unused on live network",
     no_matching_cbom_asset: "Not tracked in disk CBOM",
     excluded_ca_cert: "Excluded CA certificate",
-    excluded_non_server_eku: "Excluded non-server EKU"
+    excluded_non_server_eku: "Excluded non-server EKU",
+    CLASSICAL_DEPRECATED: "NIST Deprecated (<384-bit ECC)",
+    acceptable: "NIST Acceptable",
+    acceptable_hybrid: "NIST Acceptable Hybrid",
+    deprecated: "NIST Deprecated",
+    disallowed: "NIST Disallowed",
+    non_nist_hybrid: "Non-NIST Hybrid"
   };
 
   const DIAG_LABELS = {
@@ -1153,9 +1197,10 @@ kbd {
   const ALLOWED_BADGES = new Set([
     "CRITICAL", "HIGH", "MEDIUM", "LOW",
     "CNSA_2_0_READY", "HYBRID_NIST_FULL", "PARTIAL_KEX_ONLY", "PARTIAL_AUTH_ONLY",
-    "BLOCKED_MIDDLEBOX", "NONE", "ERROR",
+    "BLOCKED_MIDDLEBOX", "NONE", "ERROR", "CLASSICAL_DEPRECATED",
     "matched", "shadow_wire_crypto", "dormant_disk_crypto",
-    "unverified_single_scan", "excluded_non_server"
+    "unverified_single_scan", "excluded_non_server",
+    "acceptable", "acceptable_hybrid", "deprecated", "disallowed"
   ]);
 
   function el(tag, attrs, text) {
@@ -1239,16 +1284,23 @@ kbd {
     if (ep.pqc_readiness === "PARTIAL_KEX_ONLY") {
       const leaf = ep.leaf_auth_detail || ep.chain_auth_grade;
       if (state.rawEnums) return `${ep.chain_auth_grade} (${leaf})`;
-      return ep.protocol === "ssh" ? `Classical host key (${leaf})` : `Legacy ${leaf} cert`;
+      const base = ep.protocol === "ssh" ? `Classical host key (${leaf})` : `Legacy ${leaf} cert`;
+      if ((ep.nist_status === "deprecated" || ep.nist_status === "disallowed") && ep.nist_disallow_after) {
+        return `${base} · NIST cutoff ${ep.nist_disallow_after}`;
+      }
+      return base;
     }
     if (ep.pqc_readiness === "PARTIAL_AUTH_ONLY") {
       return state.rawEnums ? `${ep.kex_grade} (${ep.kex_detail})` : `Classical KEX (${ep.kex_detail})`;
     }
     if (ep.pqc_readiness === "NONE") {
       const leaf = ep.leaf_auth_detail ? ` + ${ep.leaf_auth_detail}` : "";
-      return state.rawEnums
-        ? `${ep.kex_detail}${leaf}`
-        : `Classical KEX (${ep.kex_detail})${leaf}`;
+      if (state.rawEnums) return `${ep.kex_detail}${leaf}`;
+      const base = `Classical KEX (${ep.kex_detail})${leaf}`;
+      if ((ep.nist_status === "deprecated" || ep.nist_status === "disallowed") && ep.nist_disallow_after) {
+        return `${base} · NIST cutoff ${ep.nist_disallow_after}`;
+      }
+      return base;
     }
     return state.rawEnums ? "ERROR" : "Handshake failed";
   }
@@ -1483,6 +1535,25 @@ kbd {
     rawBox.appendChild(el("div", { class: "drawer-val mono" },
       `readiness=${ep.pqc_readiness} · middlebox=${ep.middlebox_verdict} · correlation=${ep.correlation_status}${diags}`));
     grid.appendChild(rawBox);
+
+    if (ep.nist_status) {
+      const nistBox = el("div");
+      nistBox.appendChild(el("div", { class: "drawer-lbl" }, "NIST Transition Timeline"));
+      const nistRow = el("div", { class: "fp-row" });
+      nistRow.appendChild(el("span", { class: badgeClass(ep.nist_status) }, fmt(ep.nist_status)));
+      const parts = [];
+      if (ep.nist_disallow_after) {
+        parts.push(`Disallow after: ${ep.nist_disallow_after}`);
+      }
+      if (ep.nist_hybrid_exception) {
+        parts.push("SP 800-56C/135 hybrid exception active");
+      }
+      if (parts.length > 0) {
+        nistRow.appendChild(el("span", { class: "drawer-val mono" }, parts.join(" · ")));
+      }
+      nistBox.appendChild(nistRow);
+      grid.appendChild(nistBox);
+    }
 
     const fpBox = el("div");
     fpBox.appendChild(el("div", { class: "drawer-lbl" }, ep.protocol === "ssh" ? "SSH Host Key SHA-256" : "SPKI SHA-256 Fingerprint"));

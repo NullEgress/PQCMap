@@ -68,7 +68,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          .venv/bin/ruff check analyzer scripts/check_release_drift.py
+          .venv/bin/ruff check analyzer scripts/check_release_drift.py scripts/verify_python_dist.py scripts/render_homebrew_formula.py
           shellcheck --norc -s bash scripts/*.sh lab/configs/mldsa-ca/init-mldsa-ca.sh lab/configs/reverse-proxy/pmtu-check.sh docs/demo/*.sh
 
   go-test-matrix:

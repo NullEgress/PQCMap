@@ -43,7 +43,7 @@ func runHelp(args []string, stdout, stderr io.Writer) int {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintf(w, "pqcmap %s — CNSA 2.0 Network Post-Quantum Readiness Scanner\n", version)
+	fmt.Fprintf(w, "pqcmap %s — CNSA 2.0 Network Post-Quantum Readiness Scanner\n", effectiveVersion())
 	fmt.Fprintln(w, "Discover TLS, QUIC/HTTP3, SSH, and STARTTLS cryptography and middlebox drops.")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Usage:")
@@ -107,16 +107,19 @@ func printScanUsage(w io.Writer) {
 	fmt.Fprintln(w, "  --redact-key string          Explicit HMAC-SHA256 redaction key (requires --redact)")
 	fmt.Fprintln(w, "  --redact-key-file path       Regular file containing HMAC-SHA256 redaction key (requires --redact)")
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Output & CI Policy Gate:")
+	fmt.Fprintln(w, "Output, NIST Policy & CI Gate:")
 	fmt.Fprintln(w, "  -o, --output path            Write output atomically (0600) to file instead of stdout")
 	fmt.Fprintln(w, "  --format mode                Output format: auto|table|json|ndjson (default \"auto\")")
 	fmt.Fprintln(w, "  --scan-id string             Explicit scan identifier (default: timestamp + random hex)")
 	fmt.Fprintln(w, "  --quiet                      Suppress summary diagnostics on stderr")
-	fmt.Fprintln(w, "  --fail-on level              Exit 2 on violation: OFF|NONE|BLOCKED_MIDDLEBOX|PARTIAL|NON_CNSA2 (requires --probe-pqc)")
+	fmt.Fprintln(w, "  --as-of YYYY-MM-DD           Evaluation UTC date for NIST transition cutoffs (default: today UTC)")
+	fmt.Fprintln(w, "  --nist-policy path           Optional offline JSON file overriding embedded NIST cutoffs (<=256 KiB)")
+	fmt.Fprintln(w, "  --fail-on level              Exit 2 on violation: OFF|NONE|BLOCKED_MIDDLEBOX|PARTIAL|NON_CNSA2|NIST_DEPRECATED|NIST_DISALLOWED")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Examples:")
 	fmt.Fprintln(w, "  pqcmap scan --probe-pqc example.com")
 	fmt.Fprintln(w, "  pqcmap scan --probe-pqc --reverse-order-probe tls://api.example.com quic://edge.example.com")
+	fmt.Fprintln(w, "  pqcmap scan --probe-pqc --as-of 2028-01-01 --fail-on NIST_DISALLOWED -f prod.txt")
 	fmt.Fprintln(w, "  pqcmap scan --probe-pqc --ca-bundle internal-ca.pem -f targets.txt -o scan.ndjson")
 	fmt.Fprintln(w, "  pqcmap scan --probe-pqc --redact --redact-key-file key.txt -f targets.txt -o redacted.ndjson")
 	fmt.Fprintln(w, "  pqcmap scan --probe-pqc --fail-on BLOCKED_MIDDLEBOX -f prod.txt")
@@ -188,6 +191,14 @@ func printGradesHelp(w io.Writer) {
 	fmt.Fprintln(w, "  quic_udp_fragmentation_drop    Blocking: Multi-datagram PQC QUIC Initial dropped on UDP path")
 	fmt.Fprintln(w, "  quic_anti_amplification_stall  Blocking: Server stalled under RFC 9000 3x anti-amplification limit")
 	fmt.Fprintln(w, "  stateful_ips_rate_limit        Non-blocking: Reverse-order probe proved IPS throttling, not PQC drop")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "NIST Algorithm Transition Grades & Hybrid Exceptions (kex_grade / auth_grade):")
+	fmt.Fprintln(w, "  CLASSICAL_DEPRECATED           Standalone <384-bit ECC (P-256, Ed25519, X25519) deprecated now and")
+	fmt.Fprintln(w, "                                 disallowed after 2027-12-31 (legacy verify only); RSA>=2048 & ECC>=384")
+	fmt.Fprintln(w, "                                 deprecate after 2028-12-31 and disallow after 2032-12-31.")
+	fmt.Fprintln(w, "  HYBRID_NIST / CNSA_2_0         Approved PQ/T hybrids (X25519MLKEM768, SecP256r1MLKEM768,")
+	fmt.Fprintln(w, "                                 SecP384r1MLKEM1024, RFC 10042 mlkem768x25519-sha256) remain")
+	fmt.Fprintln(w, "                                 acceptable_hybrid past 2027-12-31 under SP 800-56C / SP 800-135.")
 }
 
 func printExamplesHelp(w io.Writer) {

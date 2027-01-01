@@ -75,6 +75,14 @@ CREATE TABLE IF NOT EXISTS wire_observations (
     chain_verified BOOLEAN,
     chain_diagnostics_json VARCHAR,
     quic_info_json VARCHAR,
+    nist_kex_status TEXT,
+    nist_auth_status TEXT,
+    nist_chain_auth_status TEXT,
+    nist_overall_status TEXT,
+    nist_disallow_after TEXT,
+    nist_hybrid_exception BOOLEAN,
+    nist_as_of TEXT,
+    nist_policy_source TEXT,
     PRIMARY KEY (scan_id, endpoint_key)
 );
 
@@ -200,6 +208,8 @@ CREATE TABLE IF NOT EXISTS risk_assessments (
     regulatory_gates_json TEXT NOT NULL,
     rationale_json TEXT NOT NULL,
     assessed_at TEXT NOT NULL,
+    nist_status TEXT,
+    nist_disallow_after TEXT,
     PRIMARY KEY (run_id, scan_id, endpoint_key)
 );
 """
@@ -223,7 +233,9 @@ CREATE OR REPLACE VIEW v_dormant_disk_crypto AS
 SELECT * FROM correlations WHERE status = 'dormant_disk_crypto';
 
 CREATE OR REPLACE VIEW v_hndl_priority_queue AS
-SELECT r.*, w.protocol, w.pqc_readiness, w.kex_grade, w.chain_auth_grade, w.middlebox_verdict
+SELECT r.*, w.protocol, w.pqc_readiness, w.kex_grade, w.chain_auth_grade, w.middlebox_verdict,
+       w.nist_overall_status, w.nist_disallow_after AS wire_nist_disallow_after,
+       w.nist_hybrid_exception
 FROM risk_assessments r
 JOIN wire_observations w
   ON r.scan_id = w.scan_id AND r.endpoint_key = w.endpoint_key
@@ -330,51 +342,50 @@ def connect(db_path: str | Path = ":memory:") -> duckdb.DuckDBPyConnection:
         target = os.path.abspath(expanded)
     con = duckdb.connect(target, config=_DUCKDB_CONNECT_CONFIG)
     try:
-        con.execute(TABLES_SQL)
-        con.execute(
-            "ALTER TABLE service_inventory "
-            "ADD COLUMN IF NOT EXISTS priority_order INTEGER DEFAULT 0"
-        )
-        con.execute(
-            "ALTER TABLE wire_observations "
-            "ADD COLUMN IF NOT EXISTS chain_verified BOOLEAN"
-        )
-        con.execute(
-            "ALTER TABLE cbom_imports "
-            "ADD COLUMN IF NOT EXISTS dependencies_json TEXT"
-        )
-        con.execute(
-            "ALTER TABLE scans ADD COLUMN IF NOT EXISTS redacted BOOLEAN DEFAULT FALSE"
-        )
-        con.execute(
-            "ALTER TABLE wire_observations "
-            "ADD COLUMN IF NOT EXISTS chain_diagnostics_json VARCHAR"
-        )
-        con.execute(
-            "ALTER TABLE wire_observations "
-            "ADD COLUMN IF NOT EXISTS quic_info_json VARCHAR"
-        )
-        con.execute(
-            "ALTER TABLE cert_chain_entries "
-            "ADD COLUMN IF NOT EXISTS key_usage_json VARCHAR"
-        )
-        con.execute(
-            "ALTER TABLE cert_chain_entries "
-            "ADD COLUMN IF NOT EXISTS eku_json VARCHAR"
-        )
-        con.execute(
-            "ALTER TABLE cbom_assets "
-            "ADD COLUMN IF NOT EXISTS is_ca BOOLEAN DEFAULT FALSE"
-        )
-        con.execute(
-            "ALTER TABLE cbom_assets "
-            "ADD COLUMN IF NOT EXISTS key_usage_json VARCHAR"
-        )
-        con.execute(
-            "ALTER TABLE cbom_assets "
-            "ADD COLUMN IF NOT EXISTS eku_json VARCHAR"
-        )
-        con.execute(VIEWS_SQL)
+        migrations: dict[str, tuple[tuple[str, str], ...]] = {
+            "service_inventory": (("priority_order", "INTEGER DEFAULT 0"),),
+            "scans": (("redacted", "BOOLEAN DEFAULT FALSE"),),
+            "cbom_imports": (("dependencies_json", "TEXT"),),
+            "wire_observations": (
+                ("chain_verified", "BOOLEAN"),
+                ("chain_diagnostics_json", "VARCHAR"),
+                ("quic_info_json", "VARCHAR"),
+                ("nist_kex_status", "TEXT"),
+                ("nist_auth_status", "TEXT"),
+                ("nist_chain_auth_status", "TEXT"),
+                ("nist_overall_status", "TEXT"),
+                ("nist_disallow_after", "TEXT"),
+                ("nist_hybrid_exception", "BOOLEAN"),
+                ("nist_as_of", "TEXT"),
+                ("nist_policy_source", "TEXT"),
+            ),
+            "cert_chain_entries": (
+                ("key_usage_json", "VARCHAR"),
+                ("eku_json", "VARCHAR"),
+            ),
+            "cbom_assets": (
+                ("is_ca", "BOOLEAN DEFAULT FALSE"),
+                ("key_usage_json", "VARCHAR"),
+                ("eku_json", "VARCHAR"),
+            ),
+            "risk_assessments": (
+                ("nist_status", "TEXT"),
+                ("nist_disallow_after", "TEXT"),
+            ),
+        }
+        with transaction(con):
+            con.execute(TABLES_SQL)
+            for table_name, cols in migrations.items():
+                existing = {
+                    row[1] for row in con.execute(f"PRAGMA table_info('{table_name}')").fetchall()
+                }
+                for col_name, col_type in cols:
+                    if col_name not in existing:
+                        con.execute(
+                            f"ALTER TABLE {table_name} ADD COLUMN IF NOT EXISTS "
+                            f"{col_name} {col_type}"
+                        )
+            con.execute(VIEWS_SQL)
     except BaseException:
         con.close()
         raise

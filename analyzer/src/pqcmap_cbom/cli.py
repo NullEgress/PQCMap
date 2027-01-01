@@ -17,9 +17,15 @@ from pqcmap_cbom.fs import write_atomic_text
 from pqcmap_cbom.ingest_cbom import ingest_cbom_file
 from pqcmap_cbom.ingest_wire import ingest_wire_file
 from pqcmap_cbom.inventory import load_inventory_file
+from pqcmap_cbom.nist_policy import (
+    STATUS_DEPRECATED,
+    STATUS_DISALLOWED,
+    load_policy_file,
+    parse_as_of,
+)
 from pqcmap_cbom.redact import Redactor, resolve_redact_key
 from pqcmap_cbom.report import build_report_payload, render_html, render_markdown
-from pqcmap_cbom.risk import assess_risks
+from pqcmap_cbom.risk import assess_risks, evaluate_scan_nist_statuses
 
 
 def _write_output(path: str | None, content: str) -> None:
@@ -150,6 +156,16 @@ def build_parser_with_subparsers() -> tuple[
         default=2,
         help="Consecutive scans without wire observation before dormant_disk_crypto (default: 2)",
     )
+    p_cor.add_argument(
+        "--as-of",
+        default=None,
+        help="Evaluation UTC date YYYY-MM-DD for NIST transition cutoffs (default: today UTC)",
+    )
+    p_cor.add_argument(
+        "--nist-policy",
+        default=None,
+        help="Optional local JSON file overriding embedded NIST transition cutoffs (<=256 KiB)",
+    )
     sub_parsers["correlate"] = p_cor
 
     p_ast = sub.add_parser(
@@ -252,8 +268,27 @@ def build_parser_with_subparsers() -> tuple[
     p_gate.add_argument(
         "--fail-on",
         required=True,
-        choices=["CRITICAL", "HIGH", "NON_CNSA2", "REGRESSION", "MIDDLEBOX", "SHADOW_CRYPTO"],
+        choices=[
+            "CRITICAL",
+            "HIGH",
+            "NON_CNSA2",
+            "REGRESSION",
+            "MIDDLEBOX",
+            "SHADOW_CRYPTO",
+            "NIST_DEPRECATED",
+            "NIST_DISALLOWED",
+        ],
         help="Policy threshold triggering exit code 2",
+    )
+    p_gate.add_argument(
+        "--as-of",
+        default=None,
+        help="Evaluation UTC date YYYY-MM-DD for NIST transition what-if gating",
+    )
+    p_gate.add_argument(
+        "--nist-policy",
+        default=None,
+        help="Optional local JSON file overriding embedded NIST transition cutoffs (<=256 KiB)",
     )
     sub_parsers["gate"] = p_gate
 
@@ -316,8 +351,18 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             if args.command == "correlate":
                 sid = resolve_scan_id(con, args.scan_id)
+                as_of_dt = parse_as_of(args.as_of) if args.as_of is not None else None
+                custom_pol = (
+                    load_policy_file(args.nist_policy) if args.nist_policy is not None else None
+                )
                 corr = correlate_scan(con, sid, min_dormant_scans=args.min_dormant_scans)
-                risk = assess_risks(con, sid, crqc_horizon_year=args.crqc_horizon_year)
+                risk = assess_risks(
+                    con,
+                    sid,
+                    crqc_horizon_year=args.crqc_horizon_year,
+                    as_of=as_of_dt,
+                    nist_policy=custom_pol,
+                )
                 print(json.dumps({"scan_id": sid, "correlation": corr, "risk": risk}))
                 return 0
             if args.command == "ast-scan":
@@ -453,6 +498,52 @@ def main(argv: list[str] | None = None) -> int:
                         + sc["readiness_regressions"]
                         + sc["cnsa2_regressions"]
                     )
+                    violated = cnt > 0
+                elif args.fail_on in {"NIST_DEPRECATED", "NIST_DISALLOWED"}:
+                    as_of_dt = parse_as_of(args.as_of) if args.as_of is not None else None
+                    custom_pol = (
+                        load_policy_file(args.nist_policy)
+                        if args.nist_policy is not None
+                        else None
+                    )
+                    missing_risk = con.execute(
+                        """
+                        SELECT COUNT(*)
+                        FROM wire_observations w
+                        WHERE w.scan_id = ?
+                          AND NOT EXISTS (
+                              SELECT 1 FROM risk_assessments r
+                              WHERE r.scan_id = w.scan_id AND r.endpoint_key = w.endpoint_key
+                          )
+                        """,
+                        [sid],
+                    ).fetchone()[0]
+                    if missing_risk > 0:
+                        raise ValueError(
+                            f"risk_assessments incomplete for {sid!r} "
+                            f"({missing_risk} endpoint(s) unscored); "
+                            "run 'pqcmap-cbom correlate' before gate"
+                        )
+                    target_statuses = (
+                        {STATUS_DEPRECATED, STATUS_DISALLOWED}
+                        if args.fail_on == "NIST_DEPRECATED"
+                        else {STATUS_DISALLOWED}
+                    )
+                    if as_of_dt is not None or custom_pol is not None:
+                        ev_map = evaluate_scan_nist_statuses(
+                            con, sid, as_of=as_of_dt, nist_policy=custom_pol
+                        )
+                        cnt = sum(1 for st, _ in ev_map.values() if st in target_statuses)
+                    else:
+                        cnt = con.execute(
+                            """
+                            SELECT COUNT(*)
+                            FROM risk_assessments
+                            WHERE scan_id = ?
+                              AND nist_status IN (SELECT UNNEST(?))
+                            """,
+                            [sid, sorted(target_statuses)],
+                        ).fetchone()[0]
                     violated = cnt > 0
                 else:
                     raise ValueError(f"unsupported --fail-on value: {args.fail_on}")

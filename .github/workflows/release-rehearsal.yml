@@ -82,7 +82,7 @@ jobs:
           GOOS=darwin GOARCH=arm64 go vet ./...
           GOOS=darwin GOARCH=amd64 go vet ./...
           go mod tidy -diff
-          .venv-lint/bin/ruff check analyzer scripts/check_release_drift.py
+          .venv-lint/bin/ruff check analyzer scripts/check_release_drift.py scripts/verify_python_dist.py scripts/render_homebrew_formula.py
           shellcheck --norc -s bash scripts/*.sh lab/configs/mldsa-ca/init-mldsa-ca.sh lab/configs/reverse-proxy/pmtu-check.sh docs/demo/*.sh
           VERSION="$(awk -F'[?= ]+' '/^VERSION/{print $2; exit}' Makefile)"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
@@ -251,6 +251,7 @@ jobs:
             -r packaging/requirements-build.txt
           .venv-build/bin/pip check
           .venv-build/bin/python -m build --no-isolation --outdir release-bundle analyzer
+          .venv-build/bin/python scripts/verify_python_dist.py --dist-dir release-bundle --expected-version "$VERSION"
 
       - name: Generate CycloneDX SBOM
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
@@ -286,11 +287,20 @@ jobs:
           print(f"SBOM_OK: cdx_components={len(cdx['components'])}, spdx_packages={len(spdx['packages'])}")
           PY
 
-      - name: Generate SHA256SUMS & ephemeral GPG signature verification dry-run
+      - name: Generate SHA256SUMS, Homebrew formula & ephemeral GPG verification
         shell: bash
+        env:
+          VERSION: ${{ needs.validation-gate.outputs.version }}
         run: |
           set -euo pipefail
           (cd release-bundle && LC_ALL=C sha256sum pqcmap-* pqcmap_cbom-* > SHA256SUMS)
+          .venv-build/bin/python scripts/render_homebrew_formula.py \
+            --version "$VERSION" \
+            --checksums release-bundle/SHA256SUMS \
+            --output release-bundle/pqcmap.rb
+          chmod 0644 release-bundle/pqcmap.rb
+          ruby -c release-bundle/pqcmap.rb
+          (cd release-bundle && LC_ALL=C sha256sum pqcmap-* pqcmap.rb pqcmap_cbom-* > SHA256SUMS)
           (cd release-bundle && sha256sum -c SHA256SUMS)
 
           GPG_WORK="$(mktemp -d)"
@@ -429,15 +439,27 @@ jobs:
           "$PY_BIN" -m venv .venv-smoke
           if [ -x .venv-smoke/bin/pip ]; then
             VENV_PIP=".venv-smoke/bin/pip"
+            VENV_PY=".venv-smoke/bin/python"
             VENV_CBOM=".venv-smoke/bin/pqcmap-cbom"
           else
             VENV_PIP=".venv-smoke/Scripts/pip"
+            VENV_PY=".venv-smoke/Scripts/python"
             VENV_CBOM=".venv-smoke/Scripts/pqcmap-cbom"
           fi
           "$VENV_PIP" install --no-cache-dir --require-hashes --only-binary=:all: \
-            -r packaging/requirements-runtime.txt
+            -r packaging/requirements-runtime.txt \
+            -r packaging/requirements-ast.txt
           "$VENV_PIP" install --no-cache-dir --no-index --find-links bundle --no-deps --require-hashes \
             -r wheel.req
           "$VENV_PIP" check
-          "$VENV_CBOM" --help >/dev/null
-          rm -f wheel.req
+          SMOKE_CWD="$(mktemp -d)"
+          VENV_CBOM_ABS="$(cd "$(dirname "$VENV_CBOM")" && pwd)/$(basename "$VENV_CBOM")"
+          VENV_PY_ABS="$(cd "$(dirname "$VENV_PY")" && pwd)/$(basename "$VENV_PY")"
+          (
+            cd "$SMOKE_CWD"
+            "$VENV_CBOM_ABS" --version | grep -Fq "pqcmap-cbom "
+            "$VENV_CBOM_ABS" --help >/dev/null
+            "$VENV_CBOM_ABS" ast-scan --help >/dev/null
+            "$VENV_PY_ABS" -c "from pqcmap_cbom.nist_policy import default_policy; from pqcmap_cbom.ast_plugin.treesitter_ast import treesitter_available; assert treesitter_available(); assert default_policy().ecc_sub384.disallow_after == '2027-12-31'"
+          )
+          rm -rf "$SMOKE_CWD" wheel.req

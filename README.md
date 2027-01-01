@@ -105,12 +105,16 @@ pqcmap-cbom --db pqcmap.duckdb export --spec-version 1.7 -o unified.cdx-1.7.cbom
 pqcmap-cbom --db pqcmap.duckdb report --format html --redact -o dashboard.html
 ```
 
-### 5. Gate Regressions in CI/CD
+### 5. Gate Regressions & NIST 2027 Cutoffs in CI/CD
 
 ```bash
+pqcmap scan --probe-pqc --as-of 2028-01-01 --fail-on NIST_DISALLOWED -f prod.txt
 pqcmap-cbom --db pqcmap.duckdb gate --base-scan-id baseline --fail-on REGRESSION
 pqcmap-cbom --db pqcmap.duckdb gate --fail-on CRITICAL
+pqcmap-cbom --db pqcmap.duckdb gate --as-of 2028-01-01 --fail-on NIST_DISALLOWED
 ```
+
+- **NIST Dec 31, 2027 Alignment (`CLASSICAL_DEPRECATED`):** Standalone `<384`-bit ECC (`P-256`, `Ed25519`, `X25519`, `curve25519-sha256`, `ssh-ed25519`) grades `CLASSICAL_DEPRECATED` (deprecated now, disallowed after `2027-12-31`), while approved PQ/T hybrids (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, RFC 10042 `mlkem768x25519-sha256`) stay `acceptable_hybrid` past 2027 under **SP 800-56C** and **SP 800-135**. Use `--as-of YYYY-MM-DD` for what-if cutoff testing and optional offline `--nist-policy <path.json>` for custom org timelines.
 
 Exit codes: `0` = passed, `2` = policy violation, `1` = operational/input error.
 
@@ -118,29 +122,41 @@ Exit codes: `0` = passed, `2` = policy violation, `1` = operational/input error.
 
 ## Installation
 
-### Prebuilt Binaries (Recommended)
+### Quick Install Matrix (`v0.2.0`)
 
-Download the prebuilt static `pqcmap` release archives (with `SHA256SUMS`, CycloneDX/SPDX SBOMs, and GitHub SLSA build provenance & SBOM attestations) from the **GitHub Releases** page (single self-contained executable, zero runtime dependencies):
+| Component | Recommended Package Manager | Air-Gap / Direct Alternative |
+| :--- | :--- | :--- |
+| **`pqcmap`** (Go 1.27 static binary) | `brew install NullEgress/tap-pqcmap/pqcmap` | `go install github.com/NullEgress/PQCMap/cmd/pqcmap@v0.2.0` or static archive from [GitHub Releases](https://github.com/NullEgress/PQCMap/releases) |
+| **`pqcmap-cbom`** (Python 3.12 + DuckDB + AST) | `pipx install "pqcmap-cbom[ast]"` *(or `pipx install pqcmap-cbom`)* | Offline wheelhouse (`pip download` + `--no-index --find-links`) |
+
+### Prebuilt Static Binaries & Verification
+
+Download the prebuilt static `pqcmap` release archives (with `SHA256SUMS`, `SHA256SUMS.asc`, `pqcmap.rb`, CycloneDX/SPDX SBOMs, GitHub SLSA Build Provenance, and PyPI PEP 740 attestations) from the [GitHub Releases](https://github.com/NullEgress/PQCMap/releases) page:
 
 | Platform | Release Archive |
 | :--- | :--- |
-| Linux (`x86_64` / `arm64`) | `pqcmap-<version>-linux-amd64.tar.gz` / `pqcmap-<version>-linux-arm64.tar.gz` |
-| macOS (`Intel` / `Apple Silicon`) | `pqcmap-<version>-darwin-amd64.tar.gz` / `pqcmap-<version>-darwin-arm64.tar.gz` |
-| Windows (`x86_64`) | `pqcmap-<version>-windows-amd64.zip` |
+| Linux (`x86_64` / `arm64`) | `pqcmap-0.2.0-linux-amd64.tar.gz` / `pqcmap-0.2.0-linux-arm64.tar.gz` |
+| macOS (`Intel` / `Apple Silicon`) | `pqcmap-0.2.0-darwin-amd64.tar.gz` / `pqcmap-0.2.0-darwin-arm64.tar.gz` |
+| Windows (`x86_64`) | `pqcmap-0.2.0-windows-amd64.zip` |
 
 ```bash
-# Example (Linux amd64)
-tar -xzf pqcmap-0.1.1-linux-amd64.tar.gz
-sudo install -m 0755 pqcmap /usr/local/bin/pqcmap
+# Homebrew (macOS / Linux)
+brew install NullEgress/tap-pqcmap/pqcmap
 pqcmap version
-pqcmap help
+
+# Or direct archive install (Linux amd64) with checksum + SLSA verification
+sha256sum --ignore-missing -c SHA256SUMS
+gh attestation verify pqcmap-0.2.0-linux-amd64.tar.gz --repo NullEgress/PQCMap
+tar -xzf pqcmap-0.2.0-linux-amd64.tar.gz
+sudo install -m 0755 pqcmap /usr/local/bin/pqcmap
+pqcmap version && pqcmap help
 ```
 
 For the optional offline DuckDB CBOM analyzer & dashboard generator (Python 3.12+):
 
 ```bash
-pip install ./analyzer          # Core CBOM engine (DuckDB, CycloneDX 1.6/1.7, HTML/MD reports)
-pip install './analyzer[ast]'   # Optional AST source scanner (Python, Go, JS/TS, Java, C — no Rust needed)
+pipx install "pqcmap-cbom[ast]"  # Core CBOM engine + optional multi-language Tree-sitter AST (no Rust needed)
+pipx install pqcmap-cbom         # Core CBOM engine only (DuckDB, CycloneDX 1.6/1.7, HTML/MD reports)
 ```
 
 <details>
@@ -202,22 +218,22 @@ PQCMAP_REMOTE_HOST=user@lab-host.example ./scripts/run-pqcmap-lab.sh telemetry #
 
 | Endpoint | Readiness | Negotiated KEX / Auth (or Middlebox Verdict) | p50 Pass 1 → Pass 2 | ClientHello / Cert DER | HNDL | Correlation |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `tls://pqc-cnsa2-proxy:8443` | `CNSA_2_0_READY` | `SecP384r1MLKEM1024` + `ML-DSA-87` + `AES-256` | `2 ms → 3 ms` | `1,539 B` / `15,185 B` wire (`22,697 B`, 3 graded) | `LOW (13)` | `matched` |
-| `quic://quic-pqc-proxy:8443` | `HYBRID_NIST_FULL` | `SecP384r1MLKEM1024` + `ML-DSA-87` (ALPN `h3`) | `4 ms → 3 ms` | `1,923 B` (`2,400 B` / 2 UDP) / `15,185 B` wire (`22,697 B`, 3 graded) | `LOW (25)` | `matched` |
+| `tls://pqc-cnsa2-proxy:8443` | `CNSA_2_0_READY` | `SecP384r1MLKEM1024` + `ML-DSA-87` + `AES-256` | `4 ms → 3 ms` | `1,539 B` / `15,185 B` wire (`22,697 B`, 3 graded) | `LOW (13)` | `matched` |
+| `quic://quic-pqc-proxy:8443` | `HYBRID_NIST_FULL` | `SecP384r1MLKEM1024` + `ML-DSA-87` (ALPN `h3`) | `3 ms → 3 ms` | `1,923 B` (`2,400 B` / 2 UDP) / `15,185 B` wire (`22,697 B`, 3 graded) | `LOW (25)` | `matched` |
 | `tls://hybrid-partial-proxy:8443` | `PARTIAL_KEX_ONLY` | `X25519MLKEM768` + `RSA-2048` (`aes256_gcm_supported: true`) | `2 ms → 2 ms` | `1,544 B` / `1,817 B` (2 certs) | `MEDIUM (58)` | `matched` |
-| `smtp://starttls-smtp:587` | `PARTIAL_KEX_ONLY` | `X25519MLKEM768` + `RSA-2048` (zero-auth STARTTLS) | `3 ms → 2 ms` | `1,519 B` / `1,817 B` (2 certs) | `MEDIUM (45)` | `matched` |
+| `smtp://starttls-smtp:587` | `PARTIAL_KEX_ONLY` | `X25519MLKEM768` + `RSA-2048` (zero-auth STARTTLS) | `3 ms → 3 ms` | `1,519 B` / `1,817 B` (2 certs) | `MEDIUM (45)` | `matched` |
 | `imap://starttls-imap:143` | `PARTIAL_KEX_ONLY` | `X25519MLKEM768` + `RSA-2048` (zero-auth STARTTLS) | `5 ms → 5 ms` | `1,519 B` / `1,817 B` (2 certs) | `MEDIUM (42)` | `matched` |
 | `postgres://starttls-postgres:5432` | `PARTIAL_KEX_ONLY` | `X25519MLKEM768` + `RSA-2048` (zero-auth `SSLRequest`) | `5 ms → 5 ms` | `1,523 B` / `1,817 B` (2 certs) | `MEDIUM (42)` | `matched` |
 | `ldap://starttls-ldap:389` | `NONE` | `X25519` + `RSA-2048` (zero-auth `StartTLS`) | `5 ms → 5 ms` | `1,519 B` / `1,817 B` (2 certs) | `CRITICAL (90)` | `matched` |
-| `tls://legacy-tls-server:8443` | `NONE` | `X25519` + `RSA-2048` (TLS 1.2) | `3 ms → 2 ms` | `1,541 B` / `1,817 B` (2 certs) | `CRITICAL (93)` | `matched` |
+| `tls://legacy-tls-server:8443` | `NONE` | `X25519` + `RSA-2048` (TLS 1.2) | `2 ms → 2 ms` | `1,541 B` / `1,817 B` (2 certs) | `CRITICAL (93)` | `matched` |
 | `tls://middlebox-ips-sim:8443` | `NONE` | `stateful_ips_rate_limit` (rev-order ctrl: `server_hello`) | `3 ms → 0 ms` | `1,541 B` (ctrl `1,600 B`) / `1,817 B` (2 certs) | `CRITICAL (93)` | `matched` |
-| `tls://middlebox-mtu-sim:8443` | `BLOCKED_MIDDLEBOX` | `middlebox_mtu_intolerance` (rev-order ctrl: `timeout`) | `3 ms → 1,000 ms` | `1,541 B` (ctrl `1,600 B`) / `22,697 B` (3 certs) | `CRITICAL (93)` | `matched` |
+| `tls://middlebox-mtu-sim:8443` | `BLOCKED_MIDDLEBOX` | `middlebox_mtu_intolerance` (rev-order ctrl: `timeout`) | `4 ms → 1,000 ms` | `1,541 B` (ctrl `1,600 B`) / `22,697 B` (3 certs) | `CRITICAL (93)` | `matched` |
 | `tls://middlebox-dpi-sim:8443` | `BLOCKED_MIDDLEBOX` | `pqc_codepoint_intolerance` (ctrl: `tls_alert`) | `3 ms → 0 ms` | `1,541 B` (ctrl `1,600 B`) / `22,697 B` (3 certs) | `CRITICAL (93)` | `matched` |
 | `h3://h3-udp-mb-sim:8443` | `BLOCKED_MIDDLEBOX` | `quic_udp_fragmentation_drop` (ctrl: `timeout`) | `5 ms → 2,000 ms` | `1,517 B` (`2,400 B` / 2 UDP) / `22,697 B` (3 certs) | `CRITICAL (93)` | `matched` |
-| `ssh://openssh-pqc:2222` | `PARTIAL_KEX_ONLY` | `mlkem768x25519-sha256` + `ssh-ed25519` | `23 ms → 12 ms` | zero auth sent | `MEDIUM (55)` | `shadow_wire_crypto` |
-| `ssh://openssh-legacy:2222` | `NONE` | `curve25519-sha256` + `ssh-ed25519` | `21 ms → 0 ms` | zero auth sent | `HIGH (70)` | `shadow_wire_crypto` |
+| `ssh://openssh-pqc:2222` | `PARTIAL_KEX_ONLY` | `mlkem768x25519-sha256` + `ssh-ed25519` | `19 ms → 13 ms` | zero auth sent | `MEDIUM (56)` | `shadow_wire_crypto` |
+| `ssh://openssh-legacy:2222` | `NONE` | `curve25519-sha256` + `ssh-ed25519` | `20 ms → 0 ms` | zero auth sent | `HIGH (70)` | `shadow_wire_crypto` |
 
-<sub><strong>Summary:</strong> 0 Pass-1 errors and 20/20 deterministic verdicts across all 14 endpoints; <code>ML-DSA-87</code> 2-cert wire chain (<code>15,185 B</code>) is <strong>8.4×</strong> larger than <code>RSA-2048</code> (<code>1,817 B</code>) and <strong>12.5×</strong> when including the verified root (<code>22,697 B</code>). Pre-to-post migration diff (<code>lab-baseline-v1</code> → <code>lab-migrated-v1</code> via <code>lab/docker-compose.baseline.yml</code>): <strong>+3 KEX upgrades</strong>, <strong>0 regressions</strong> (<code>pqcmap-cbom gate --fail-on REGRESSION</code> exits <code>0</code>). Correlation: <code>matched_tier1=63</code>, <code>shadow_wire_crypto=2</code>, <code>dormant_disk_crypto=2</code> (2-scan confirmed), <code>excluded_non_server=4</code> (2 CA + 2 mTLS <code>clientAuth</code> EKU); <code>13</code> AST findings; unified CycloneDX 1.6/1.7 CBOMs (<code>117</code> components, <code>81</code> dependency edges). Committed JSONL bridge IPs are deterministically sanitized to RFC 5737 <code>192.0.2.x</code>.</sub>
+<sub><strong>Summary:</strong> 0 Pass-1 errors and 20/20 deterministic verdicts across all 14 endpoints (`nist_deprecated=8`, `nist_disallowed=0` at `2027-01-01`); <code>ML-DSA-87</code> 2-cert wire chain (<code>15,185 B</code>) is <strong>8.4×</strong> larger than <code>RSA-2048</code> (<code>1,817 B</code>) and <strong>12.5×</strong> when including the verified root (<code>22,697 B</code>). Pre-to-post migration diff (<code>lab-baseline-v1</code> → <code>lab-migrated-v1</code> via <code>lab/docker-compose.baseline.yml</code>): <strong>+3 KEX upgrades</strong>, <strong>0 regressions</strong> (<code>pqcmap-cbom gate --fail-on REGRESSION</code> exits <code>0</code>). Correlation: <code>matched_tier1=63</code>, <code>shadow_wire_crypto=2</code>, <code>dormant_disk_crypto=2</code> (2-scan confirmed), <code>excluded_non_server=4</code> (2 CA + 2 mTLS <code>clientAuth</code> EKU); <code>14</code> AST findings; unified CycloneDX 1.6/1.7 CBOMs (<code>117</code> components, <code>81</code> dependency edges). Committed JSONL bridge IPs are deterministically sanitized to RFC 5737 <code>192.0.2.x</code>.</sub>
 
 ---
 

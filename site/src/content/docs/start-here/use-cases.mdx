@@ -29,7 +29,7 @@ pqcmap scan --probe-pqc --format json tls://edge.internal.example:443
 
 **What to check in the output:**
 - `grading.pqc_readiness` — tells you immediately if you reached `PARTIAL_KEX_ONLY`, `HYBRID_NIST_FULL`, or `CNSA_2_0_READY`.
-- `pass2_pqc.tls.key_exchange` — confirms the exact negotiated group (e.g., `X25519MLKEM768` or `SecP384r1MLKEM1024`).
+- `pass2_pqc.negotiated_curve_id` — confirms the exact negotiated group (e.g., `X25519MLKEM768` or `SecP384r1MLKEM1024`).
 - `pass2_pqc.aes256_gcm_supported` — confirms whether the server also accepts `TLS_AES_256_GCM_SHA384` for CNSA 2.0.
 - `grading.cnsa2_gaps` — gives a concrete checklist of anything still missing for CNSA 2.0 compliance.
 
@@ -173,9 +173,13 @@ Using the same key (or `PQCMAP_REDACT_KEY` environment variable) guarantees **by
 # Gate directly from the Go scanner (exit 2 on failure)
 pqcmap scan --probe-pqc --fail-on BLOCKED_MIDDLEBOX -f staging-targets.txt -o staging.ndjson
 
-# Or gate in DuckDB against a known baseline snapshot (exit 2 on regression or CRITICAL HNDL)
+# Simulate post-2027 NIST disallowance of standalone P-256 / Ed25519 / X25519 offline
+pqcmap scan --probe-pqc --as-of 2028-01-01 --fail-on NIST_DISALLOWED -f staging-targets.txt -o staging.ndjson
+
+# Or gate in DuckDB against a known baseline snapshot (exit 2 on regression, CRITICAL HNDL, or NIST deadline)
 pqcmap-cbom --db pqcmap.duckdb gate --base-scan-id prod-baseline --fail-on REGRESSION
 pqcmap-cbom --db pqcmap.duckdb gate --fail-on CRITICAL
+pqcmap-cbom --db pqcmap.duckdb gate --as-of 2028-01-01 --fail-on NIST_DISALLOWED
 ```
 
 Exit codes are deterministic across both tools: **`0`** = pass, **`2`** = policy gate violation, **`1`** = operational or input error.

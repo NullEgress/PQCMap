@@ -12,9 +12,15 @@ from typing import BinaryIO, TextIO
 import duckdb
 
 from pqcmap_cbom.crypto_norm import (
+    ALLOWED_AUTH_GRADES,
     ALLOWED_CHAIN_DIAGNOSTICS,
+    ALLOWED_KEX_GRADES,
     ALLOWED_MIDDLEBOX_VERDICTS,
+    ALLOWED_NIST_POLICY_SOURCES,
+    ALLOWED_NIST_STATUSES,
     ALLOWED_PROTOCOLS,
+    ALLOWED_READINESS,
+    AUTH_GRADE_RANK,
     BLOCKING_MIDDLEBOX_VERDICTS,
     TLS_BEARING_PROTOCOLS,
     canonical_serial,
@@ -23,6 +29,7 @@ from pqcmap_cbom.crypto_norm import (
 )
 from pqcmap_cbom.db import transaction
 from pqcmap_cbom.fs import open_regular_file_nofollow
+from pqcmap_cbom.nist_policy import DISALLOW_IMMEDIATE, parse_as_of
 
 EXPECTED_SCHEMA_VERSION = "pqcmap.scan.v1"
 MAX_LINE_BYTES = 4 * 1024 * 1024
@@ -62,22 +69,7 @@ ALLOWED_PASS_STATUSES: frozenset[str] = frozenset(
         "starttls_protocol_error",
     }
 )
-ALLOWED_KEX_GRADES = {
-    "CNSA_2_0",
-    "HYBRID_NIST",
-    "HYBRID_NON_NIST",
-    "CLASSICAL_STRONG",
-    "CLASSICAL_WEAK",
-    "UNKNOWN",
-}
-ALLOWED_AUTH_GRADES = {"CNSA_2_0", "PQC_NIST", "CLASSICAL_STRONG", "CLASSICAL_WEAK", "UNKNOWN"}
-_AUTH_GRADE_RANK: dict[str, int] = {
-    "UNKNOWN": 0,
-    "CLASSICAL_WEAK": 1,
-    "CLASSICAL_STRONG": 2,
-    "PQC_NIST": 3,
-    "CNSA_2_0": 4,
-}
+_AUTH_GRADE_RANK: dict[str, int] = AUTH_GRADE_RANK
 _CNSA2_TLS_CURVES: frozenset[str] = frozenset({"SecP384r1MLKEM1024", "MLKEM1024"})
 _CNSA2_CERT_PK_PLACEHOLDERS: frozenset[str] = frozenset(
     {"", "UNKNOWN", "UNKNOWNPUBLICKEYALGORITHM", "ML-DSA"}
@@ -111,15 +103,86 @@ def _is_mldsa87_cert(pk_algo: str, pk_param: str | None, sig_algo: str) -> bool:
     else:
         pk_ok = False
     return pk_ok and sig_up in _CNSA2_CERT_MLDSA87
-ALLOWED_READINESS = {
-    "CNSA_2_0_READY",
-    "HYBRID_NIST_FULL",
-    "PARTIAL_KEX_ONLY",
-    "PARTIAL_AUTH_ONLY",
-    "NONE",
-    "BLOCKED_MIDDLEBOX",
-    "ERROR",
-}
+
+
+def _validate_nist_transition(
+    raw: object, line_no: int
+) -> tuple[
+    str | None,
+    str | None,
+    str | None,
+    str | None,
+    str | None,
+    bool | None,
+    str | None,
+    str | None,
+]:
+    """Validate optional additive grading.nist_transition metadata (v0.1.x omits it cleanly)."""
+    if raw is None:
+        return (None, None, None, None, None, None, None, None)
+    if not isinstance(raw, dict):
+        raise ValueError(
+            f"line {line_no}: field 'grading.nist_transition' must be an object, "
+            f"got {type(raw).__name__}"
+        )
+    kex_st = _strict_str(raw.get("kex_status"), "grading.nist_transition.kex_status")
+    auth_st = _strict_str(raw.get("auth_status"), "grading.nist_transition.auth_status")
+    chain_st = _strict_str(
+        raw.get("chain_auth_status"), "grading.nist_transition.chain_auth_status"
+    )
+    overall_st = _strict_str(
+        raw.get("overall_status"), "grading.nist_transition.overall_status"
+    )
+    for fname, fval in (
+        ("kex_status", kex_st),
+        ("auth_status", auth_st),
+        ("chain_auth_status", chain_st),
+        ("overall_status", overall_st),
+    ):
+        if fval is not None and fval != "" and fval not in ALLOWED_NIST_STATUSES:
+            raise ValueError(
+                f"line {line_no}: invalid grading.nist_transition.{fname} {fval!r}"
+            )
+    disallow_after = _strict_str(
+        raw.get("earliest_disallow_after"),
+        "grading.nist_transition.earliest_disallow_after",
+    )
+    if disallow_after and disallow_after != DISALLOW_IMMEDIATE:
+        try:
+            parse_as_of(disallow_after)
+        except ValueError as exc:
+            raise ValueError(
+                f"line {line_no}: invalid grading.nist_transition.earliest_disallow_after "
+                f"{disallow_after!r}"
+            ) from exc
+    as_of = _strict_str(raw.get("effective_as_of"), "grading.nist_transition.effective_as_of")
+    if as_of is not None and as_of != "":
+        try:
+            parse_as_of(as_of)
+        except ValueError as exc:
+            raise ValueError(
+                f"line {line_no}: invalid grading.nist_transition.effective_as_of {as_of!r}"
+            ) from exc
+    pol_src = _strict_str(raw.get("policy_source"), "grading.nist_transition.policy_source")
+    if pol_src is not None and pol_src != "" and pol_src not in ALLOWED_NIST_POLICY_SOURCES:
+        raise ValueError(
+            f"line {line_no}: invalid grading.nist_transition.policy_source {pol_src!r}"
+        )
+    hyb_exc = _strict_bool(
+        raw.get("hybrid_exception_applied"),
+        "grading.nist_transition.hybrid_exception_applied",
+        default=False,
+    )
+    return (
+        kex_st or None,
+        auth_st or None,
+        chain_st or None,
+        overall_st or None,
+        disallow_after or None,
+        hyb_exc,
+        as_of or None,
+        pol_src or None,
+    )
 
 
 def _strict_int(val: object, field: str, *, allow_none: bool = False) -> int | None:
@@ -310,6 +373,16 @@ def ingest_wire_stream(
             bool,
             list[str],
             str,
+            tuple[
+                str | None,
+                str | None,
+                str | None,
+                str | None,
+                str | None,
+                bool | None,
+                str | None,
+                str | None,
+            ],
         ]
     ] = []
     scan_ids: set[str] = set()
@@ -905,6 +978,8 @@ def ingest_wire_stream(
                         f"got pk={c_pk!r} param={c_param!r} sig={c_sig!r}"
                     )
 
+        nist_meta = _validate_nist_transition(grading.get("nist_transition"), line_no)
+
         scanned_dt = _parse_iso_utc(_strict_str(obj.get("scanned_at"), "scanned_at"), now_dt)
         scan_ids.add(sid)
         records.append(
@@ -921,6 +996,7 @@ def ingest_wire_stream(
                 rec_redacted,
                 chain_diags,
                 quic_info_json,
+                nist_meta,
             )
         )
 
@@ -985,6 +1061,7 @@ def ingest_wire_stream(
             _rec_redacted,
             chain_diags,
             quic_info_json,
+            nist_meta,
         ) in records:
             target = rec["target"]
             pass1 = rec["pass1_classical"]
@@ -1061,7 +1138,10 @@ def ingest_wire_stream(
                     ssh_banner, ssh_host_key_algo, ssh_host_key_sha256,
                     kex_grade, auth_grade, chain_auth_grade, pqc_readiness,
                     cnsa2_compliant, cnsa2_gaps_json, raw_record_json, chain_verified,
-                    chain_diagnostics_json, quic_info_json
+                    chain_diagnostics_json, quic_info_json,
+                    nist_kex_status, nist_auth_status, nist_chain_auth_status,
+                    nist_overall_status, nist_disallow_after, nist_hybrid_exception,
+                    nist_as_of, nist_policy_source
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?, ?,
                     ?, ?, ?, ?, ?,
@@ -1071,6 +1151,9 @@ def ingest_wire_stream(
                     ?, ?, ?,
                     ?, ?, ?, ?,
                     ?, ?, ?, ?,
+                    ?, ?,
+                    ?, ?, ?,
+                    ?, ?, ?,
                     ?, ?
                 )
                 """,
@@ -1119,6 +1202,7 @@ def ingest_wire_stream(
                     chain_verified,
                     json.dumps(chain_diags),
                     quic_info_json,
+                    *nist_meta,
                 ],
             )
 

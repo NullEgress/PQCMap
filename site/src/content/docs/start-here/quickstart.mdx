@@ -18,9 +18,16 @@ Only scan endpoints you own or have explicit written authorization to test. PQCM
    Grab the prebuilt static binary from [GitHub Releases](https://github.com/NullEgress/PQCMap/releases) (or see [Installation & Air-Gap Setup](/PQCMap/start-here/installation/) to verify checksums/signatures or build from source):
 
    <Tabs>
+     <TabItem label="Homebrew (macOS / Linux)">
+     ```bash
+     brew install NullEgress/tap-pqcmap/pqcmap
+     pqcmap version
+     pqcmap help
+     ```
+     </TabItem>
      <TabItem label="Linux (amd64)">
      ```bash
-     tar -xzf pqcmap-0.1.1-linux-amd64.tar.gz
+     tar -xzf pqcmap-0.2.0-linux-amd64.tar.gz
      sudo install -m 0755 pqcmap /usr/local/bin/pqcmap
      pqcmap version
      pqcmap help
@@ -28,7 +35,7 @@ Only scan endpoints you own or have explicit written authorization to test. PQCM
      </TabItem>
      <TabItem label="macOS (Apple Silicon)">
      ```bash
-     tar -xzf pqcmap-0.1.1-darwin-arm64.tar.gz
+     tar -xzf pqcmap-0.2.0-darwin-arm64.tar.gz
      sudo install -m 0755 pqcmap /usr/local/bin/pqcmap
      pqcmap version
      pqcmap help
@@ -36,7 +43,7 @@ Only scan endpoints you own or have explicit written authorization to test. PQCM
      </TabItem>
      <TabItem label="Windows (PowerShell)">
      ```powershell
-     Expand-Archive pqcmap-0.1.1-windows-amd64.zip -DestinationPath .\pqcmap-bin
+     Expand-Archive pqcmap-0.2.0-windows-amd64.zip -DestinationPath .\pqcmap-bin
      .\pqcmap-bin\pqcmap.exe version
      .\pqcmap-bin\pqcmap.exe help
      ```
@@ -89,12 +96,13 @@ Only scan endpoints you own or have explicit written authorization to test. PQCM
 
 4. **Generate an offline HTML dashboard (optional)**
 
-   Install the offline Python + DuckDB analyzer (`pip install ./analyzer`), ingest your scan, run correlation & HNDL risk scoring, and render a standalone HTML dashboard:
+   Install the offline Python + DuckDB analyzer (`pipx install "pqcmap-cbom[ast]"` or `pip install ./analyzer`), ingest your scan, run correlation & HNDL + NIST 2027 transition risk scoring, and render a standalone HTML dashboard:
 
    ```bash
    pqcmap-cbom --db pqcmap.duckdb ingest-wire scan.ndjson
    pqcmap-cbom --db pqcmap.duckdb correlate --crqc-horizon-year 2030
    pqcmap-cbom --db pqcmap.duckdb report --format html --redact -o dashboard.html
+   pqcmap-cbom --db pqcmap.duckdb gate --as-of 2028-01-01 --fail-on NIST_DISALLOWED
    ```
 
    Open `dashboard.html` in any browser—even on an air-gapped workstation. It makes **zero external network requests** and includes a built-in **`? Help`** modal (press `?` for keyboard shortcuts, `/` to search, `1`–`3` to switch tabs, `r` to toggle raw machine enums, and `Esc` to close or clear filters).

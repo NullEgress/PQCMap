@@ -65,6 +65,6 @@ QUIC Initial packets run over UDP and enforce a strict `1,200`-byte minimum pack
 
 ### Zero-Auth SSH (`ssh://`)
 
-`internal/sshprobe` exchanges banners (`SSH-2.0-pqcmap-<version>`) and `SSH_MSG_KEXINIT` to capture every advertised KEX, host-key, cipher, and MAC algorithm, then runs Pass 1 (classical KEX) and Pass 2 (`mlkem768x25519-sha256`), immediately aborting via sentinel `errHostKeyCaptured` inside `HostKeyCallback` so **zero user authentication requests are ever transmitted**.
+`internal/sshprobe` exchanges banners (`SSH-2.0-pqcmap-<version>`) and `SSH_MSG_KEXINIT` to capture every advertised KEX, host-key, cipher, and MAC algorithm, then runs Pass 1 (classical KEX) and Pass 2 (`mlkem768x25519-sha256` per RFC 10042), immediately aborting via sentinel `errHostKeyCaptured` inside `HostKeyCallback` so **zero user authentication requests are ever transmitted**. When a server advertises NIST-curve RFC 10042 hybrids (`mlkem768nistp256-sha256`, `mlkem1024nistp384-sha384`) that Go's `x/crypto/ssh` does not actively negotiate yet, PQCMap records them in `pass1_classical.ssh.server_kex_advertised` with `pass2_pqc.status: "advertised_only"` without falsely promoting `kex_grade` above the actually negotiated algorithm.
 
 For complete byte limits and wire schema fields, see [Architecture & Threat Model](/PQCMap/operations/architecture-threat-model/).

@@ -1,6 +1,6 @@
 {
   "scan_id": "lab-migrated-v1",
-  "generated_at": "2026-12-28T17:17:29.833887Z",
+  "generated_at": "2027-01-01T20:47:01.413053Z",
   "redacted": false,
   "summary": {
     "total_endpoints": 14,
@@ -11,6 +11,8 @@
     "dormant_disk_crypto": 2,
     "unverified_single_scan": 0,
     "excluded_non_server": 4,
+    "nist_deprecated": 8,
+    "nist_disallowed": 0,
     "readiness_counts": {
       "BLOCKED_MIDDLEBOX": 3,
       "PARTIAL_KEX_ONLY": 5,
@@ -28,7 +30,7 @@
   "nsa_actions": [
     {
       "title": "1. Inventory Cryptography",
-      "status": "14 live endpoints + 13 AST findings tracked"
+      "status": "14 live endpoints + 14 AST findings tracked"
     },
     {
       "title": "2. Upgrade TLS 1.3 Hybrid",
@@ -56,7 +58,7 @@
       "endpoint_key": "h3://h3-udp-mb-sim:8443",
       "protocol": "quic",
       "tls_version": "TLS 1.3",
-      "kex_grade": "CLASSICAL_STRONG",
+      "kex_grade": "CLASSICAL_DEPRECATED",
       "kex_detail": "X25519",
       "leaf_auth_detail": "ML-DSA-87",
       "chain_auth_grade": "CNSA_2_0",
@@ -71,7 +73,12 @@
         "quic_initial_bytes": 2400,
         "quic_initial_datagrams": 2
       },
-      "spki_sha256": "sha256:f45be6c38de1b86e03326c37976f6e0786e67d18eaf945f6729e8367651f34f5",
+      "spki_sha256": "sha256:ac75069c64a2ebf751dfa5abd4fb2207d05515bcff41dd9174d53fafac355b77",
+      "nist_status": "deprecated",
+      "nist_kex_status": "deprecated",
+      "nist_chain_auth_status": "acceptable",
+      "nist_disallow_after": "2027-12-31",
+      "nist_hybrid_exception": false,
       "recommended_action": "Inspect UDP path MTU and firewall fragmentation policies so multi-datagram QUIC hybrid Initial flights reach the server."
     },
     {
@@ -90,14 +97,19 @@
       "correlation_status": "matched",
       "chain_diagnostics": [],
       "quic_info": {},
-      "spki_sha256": "sha256:afd573ab2bd73207ab6008db945efc645f1f708a7d43adcd0a504e2a0f014890",
+      "spki_sha256": "sha256:9c2814b4bd8e8505e0eb2f214509e1e9abe4fd75be52d1ad39f19a872750adf9",
+      "nist_status": "acceptable_hybrid",
+      "nist_kex_status": "acceptable_hybrid",
+      "nist_chain_auth_status": "acceptable",
+      "nist_disallow_after": "2032-12-31",
+      "nist_hybrid_exception": true,
       "recommended_action": "Hybrid KEX mitigates passive HNDL today; schedule certificate authority and leaf migration to ML-DSA-87 to close classical auth risk."
     },
     {
       "endpoint_key": "ldap://starttls-ldap:389",
       "protocol": "ldap",
       "tls_version": "TLS 1.2",
-      "kex_grade": "CLASSICAL_STRONG",
+      "kex_grade": "CLASSICAL_DEPRECATED",
       "kex_detail": "X25519",
       "leaf_auth_detail": "RSA-2048",
       "chain_auth_grade": "CLASSICAL_STRONG",
@@ -109,8 +121,13 @@
       "correlation_status": "matched",
       "chain_diagnostics": [],
       "quic_info": {},
-      "spki_sha256": "sha256:afd573ab2bd73207ab6008db945efc645f1f708a7d43adcd0a504e2a0f014890",
-      "recommended_action": "Enable TLS 1.3 with hybrid ML-KEM key exchange first to stop HNDL recording, then migrate classical certificates to ML-DSA-87."
+      "spki_sha256": "sha256:9c2814b4bd8e8505e0eb2f214509e1e9abe4fd75be52d1ad39f19a872750adf9",
+      "nist_status": "deprecated",
+      "nist_kex_status": "deprecated",
+      "nist_chain_auth_status": "acceptable",
+      "nist_disallow_after": "2027-12-31",
+      "nist_hybrid_exception": false,
+      "recommended_action": "Replace NIST-deprecated standalone <384-bit ECC (X25519/P-256/Ed25519, disallowed after Dec 31, 2027) with TLS 1.3 X25519MLKEM768/SecP384r1MLKEM1024 and migrate certificates to ML-DSA-87 or interim P-384/RSA-3072."
     },
     {
       "endpoint_key": "postgres://starttls-postgres:5432",
@@ -128,7 +145,12 @@
       "correlation_status": "matched",
       "chain_diagnostics": [],
       "quic_info": {},
-      "spki_sha256": "sha256:afd573ab2bd73207ab6008db945efc645f1f708a7d43adcd0a504e2a0f014890",
+      "spki_sha256": "sha256:9c2814b4bd8e8505e0eb2f214509e1e9abe4fd75be52d1ad39f19a872750adf9",
+      "nist_status": "acceptable_hybrid",
+      "nist_kex_status": "acceptable_hybrid",
+      "nist_chain_auth_status": "acceptable",
+      "nist_disallow_after": "2032-12-31",
+      "nist_hybrid_exception": true,
       "recommended_action": "Hybrid KEX mitigates passive HNDL today; schedule certificate authority and leaf migration to ML-DSA-87 to close classical auth risk."
     },
     {
@@ -150,7 +172,12 @@
         "quic_initial_bytes": 2400,
         "quic_initial_datagrams": 2
       },
-      "spki_sha256": "sha256:f45be6c38de1b86e03326c37976f6e0786e67d18eaf945f6729e8367651f34f5",
+      "spki_sha256": "sha256:ac75069c64a2ebf751dfa5abd4fb2207d05515bcff41dd9174d53fafac355b77",
+      "nist_status": "acceptable_hybrid",
+      "nist_kex_status": "acceptable_hybrid",
+      "nist_chain_auth_status": "acceptable",
+      "nist_disallow_after": "",
+      "nist_hybrid_exception": false,
       "recommended_action": "Upgrade hybrid key exchange to SecP384r1MLKEM1024 + AES-256-GCM-SHA384 and ML-DSA-87 chain if targeting strict CNSA 2.0."
     },
     {
@@ -169,17 +196,22 @@
       "correlation_status": "matched",
       "chain_diagnostics": [],
       "quic_info": {},
-      "spki_sha256": "sha256:afd573ab2bd73207ab6008db945efc645f1f708a7d43adcd0a504e2a0f014890",
+      "spki_sha256": "sha256:9c2814b4bd8e8505e0eb2f214509e1e9abe4fd75be52d1ad39f19a872750adf9",
+      "nist_status": "acceptable_hybrid",
+      "nist_kex_status": "acceptable_hybrid",
+      "nist_chain_auth_status": "acceptable",
+      "nist_disallow_after": "2032-12-31",
+      "nist_hybrid_exception": true,
       "recommended_action": "Hybrid KEX mitigates passive HNDL today; schedule certificate authority and leaf migration to ML-DSA-87 to close classical auth risk."
     },
     {
       "endpoint_key": "ssh://openssh-legacy:2222",
       "protocol": "ssh",
       "tls_version": "",
-      "kex_grade": "CLASSICAL_STRONG",
+      "kex_grade": "CLASSICAL_DEPRECATED",
       "kex_detail": "curve25519-sha256",
       "leaf_auth_detail": "ssh-ed25519",
-      "chain_auth_grade": "CLASSICAL_STRONG",
+      "chain_auth_grade": "CLASSICAL_DEPRECATED",
       "pqc_readiness": "NONE",
       "cnsa2_compliant": false,
       "middlebox_verdict": "none",
@@ -188,8 +220,13 @@
       "correlation_status": "shadow_wire_crypto",
       "chain_diagnostics": [],
       "quic_info": {},
-      "spki_sha256": "SHA256:wK26MJIwZ011EyZ15i+3grrGlq0pUsual6xK+Yoj1VU",
-      "recommended_action": "Upgrade OpenSSH to 9.9+/10.x and enable mlkem768x25519-sha256 in sshd_config KexAlgorithms."
+      "spki_sha256": "SHA256:F47Q0aNQKGX3+pkK8bF73hJ+iyUmxDgTgKYeSXPI5Z4",
+      "nist_status": "deprecated",
+      "nist_kex_status": "deprecated",
+      "nist_chain_auth_status": "deprecated",
+      "nist_disallow_after": "2027-12-31",
+      "nist_hybrid_exception": false,
+      "recommended_action": "Upgrade OpenSSH to 9.9+/10.x and enable mlkem768x25519-sha256 (RFC 10042, NIST-acceptable under SP 800-56C/135) and rotate <384-bit ECC host keys."
     },
     {
       "endpoint_key": "ssh://openssh-pqc:2222",
@@ -198,17 +235,22 @@
       "kex_grade": "HYBRID_NIST",
       "kex_detail": "mlkem768x25519-sha256",
       "leaf_auth_detail": "ssh-ed25519",
-      "chain_auth_grade": "CLASSICAL_STRONG",
+      "chain_auth_grade": "CLASSICAL_DEPRECATED",
       "pqc_readiness": "PARTIAL_KEX_ONLY",
       "cnsa2_compliant": false,
       "middlebox_verdict": "none",
       "hndl_tier": "MEDIUM",
-      "hndl_score": 55,
+      "hndl_score": 56,
       "correlation_status": "shadow_wire_crypto",
       "chain_diagnostics": [],
       "quic_info": {},
-      "spki_sha256": "SHA256:Ufk+49lOqcXnX/tTd8xOvdWpkOauJxvW6FIpPssMqO8",
-      "recommended_action": "Hybrid SSH KEX mitigates HNDL today; track OpenSSH post-quantum host-key standardization and register this host in inventory."
+      "spki_sha256": "SHA256:CiYg7p7vjtqFvX9tXtcFYYUQ7RBe2GPFyPkMP22996s",
+      "nist_status": "deprecated",
+      "nist_kex_status": "acceptable_hybrid",
+      "nist_chain_auth_status": "deprecated",
+      "nist_disallow_after": "2027-12-31",
+      "nist_hybrid_exception": true,
+      "recommended_action": "RFC 10042 hybrid SSH KEX stays NIST-acceptable past 2027 (SP 800-56C/135); migrate standalone Ed25519/P-256 host keys to ECDSA P-384 or RSA-3072+ before Dec 31, 2027 while tracking ML-DSA SSH host-key standardization."
     },
     {
       "endpoint_key": "tls://hybrid-partial-proxy:8443",
@@ -226,14 +268,19 @@
       "correlation_status": "matched",
       "chain_diagnostics": [],
       "quic_info": {},
-      "spki_sha256": "sha256:afd573ab2bd73207ab6008db945efc645f1f708a7d43adcd0a504e2a0f014890",
+      "spki_sha256": "sha256:9c2814b4bd8e8505e0eb2f214509e1e9abe4fd75be52d1ad39f19a872750adf9",
+      "nist_status": "acceptable_hybrid",
+      "nist_kex_status": "acceptable_hybrid",
+      "nist_chain_auth_status": "acceptable",
+      "nist_disallow_after": "2032-12-31",
+      "nist_hybrid_exception": true,
       "recommended_action": "Hybrid KEX mitigates passive HNDL today; schedule certificate authority and leaf migration to ML-DSA-87 to close classical auth risk."
     },
     {
       "endpoint_key": "tls://legacy-tls-server:8443",
       "protocol": "tls",
       "tls_version": "TLS 1.2",
-      "kex_grade": "CLASSICAL_STRONG",
+      "kex_grade": "CLASSICAL_DEPRECATED",
       "kex_detail": "X25519",
       "leaf_auth_detail": "RSA-2048",
       "chain_auth_grade": "CLASSICAL_STRONG",
@@ -245,14 +292,19 @@
       "correlation_status": "matched",
       "chain_diagnostics": [],
       "quic_info": {},
-      "spki_sha256": "sha256:afd573ab2bd73207ab6008db945efc645f1f708a7d43adcd0a504e2a0f014890",
-      "recommended_action": "Enable TLS 1.3 with hybrid ML-KEM key exchange first to stop HNDL recording, then migrate classical certificates to ML-DSA-87."
+      "spki_sha256": "sha256:9c2814b4bd8e8505e0eb2f214509e1e9abe4fd75be52d1ad39f19a872750adf9",
+      "nist_status": "deprecated",
+      "nist_kex_status": "deprecated",
+      "nist_chain_auth_status": "acceptable",
+      "nist_disallow_after": "2027-12-31",
+      "nist_hybrid_exception": false,
+      "recommended_action": "Replace NIST-deprecated standalone <384-bit ECC (X25519/P-256/Ed25519, disallowed after Dec 31, 2027) with TLS 1.3 X25519MLKEM768/SecP384r1MLKEM1024 and migrate certificates to ML-DSA-87 or interim P-384/RSA-3072."
     },
     {
       "endpoint_key": "tls://middlebox-dpi-sim:8443",
       "protocol": "tls",
       "tls_version": "TLS 1.3",
-      "kex_grade": "CLASSICAL_STRONG",
+      "kex_grade": "CLASSICAL_DEPRECATED",
       "kex_detail": "X25519",
       "leaf_auth_detail": "ML-DSA-87",
       "chain_auth_grade": "CNSA_2_0",
@@ -264,14 +316,19 @@
       "correlation_status": "matched",
       "chain_diagnostics": [],
       "quic_info": {},
-      "spki_sha256": "sha256:f45be6c38de1b86e03326c37976f6e0786e67d18eaf945f6729e8367651f34f5",
+      "spki_sha256": "sha256:ac75069c64a2ebf751dfa5abd4fb2207d05515bcff41dd9174d53fafac355b77",
+      "nist_status": "deprecated",
+      "nist_kex_status": "deprecated",
+      "nist_chain_auth_status": "acceptable",
+      "nist_disallow_after": "2027-12-31",
+      "nist_hybrid_exception": false,
       "recommended_action": "Update inline DPI/IPS signatures or bypass TLS inspection for hybrid ML-KEM key-share group IDs (0x11EC / 0x11EB)."
     },
     {
       "endpoint_key": "tls://middlebox-ips-sim:8443",
       "protocol": "tls",
       "tls_version": "TLS 1.2",
-      "kex_grade": "CLASSICAL_STRONG",
+      "kex_grade": "CLASSICAL_DEPRECATED",
       "kex_detail": "X25519",
       "leaf_auth_detail": "RSA-2048",
       "chain_auth_grade": "CLASSICAL_STRONG",
@@ -286,14 +343,19 @@
         "control_probe_first": true,
         "reverse_order_verified": true
       },
-      "spki_sha256": "sha256:afd573ab2bd73207ab6008db945efc645f1f708a7d43adcd0a504e2a0f014890",
+      "spki_sha256": "sha256:9c2814b4bd8e8505e0eb2f214509e1e9abe4fd75be52d1ad39f19a872750adf9",
+      "nist_status": "deprecated",
+      "nist_kex_status": "deprecated",
+      "nist_chain_auth_status": "acceptable",
+      "nist_disallow_after": "2027-12-31",
+      "nist_hybrid_exception": false,
       "recommended_action": "Allowlist the scanner IP or lower --rate / --per-host-concurrency; the IPS throttled rapid probes rather than blocking PQC."
     },
     {
       "endpoint_key": "tls://middlebox-mtu-sim:8443",
       "protocol": "tls",
       "tls_version": "TLS 1.3",
-      "kex_grade": "CLASSICAL_STRONG",
+      "kex_grade": "CLASSICAL_DEPRECATED",
       "kex_detail": "X25519",
       "leaf_auth_detail": "ML-DSA-87",
       "chain_auth_grade": "CNSA_2_0",
@@ -308,7 +370,12 @@
         "control_probe_first": true,
         "reverse_order_verified": true
       },
-      "spki_sha256": "sha256:f45be6c38de1b86e03326c37976f6e0786e67d18eaf945f6729e8367651f34f5",
+      "spki_sha256": "sha256:ac75069c64a2ebf751dfa5abd4fb2207d05515bcff41dd9174d53fafac355b77",
+      "nist_status": "deprecated",
+      "nist_kex_status": "deprecated",
+      "nist_chain_auth_status": "acceptable",
+      "nist_disallow_after": "2027-12-31",
+      "nist_hybrid_exception": false,
       "recommended_action": "Allow ICMP/ICMPv6 PMTUD or clamp TCP MSS along the firewall/VPN path so >1,500 B hybrid ClientHello packets are not dropped."
     },
     {
@@ -327,21 +394,26 @@
       "correlation_status": "matched",
       "chain_diagnostics": [],
       "quic_info": {},
-      "spki_sha256": "sha256:f45be6c38de1b86e03326c37976f6e0786e67d18eaf945f6729e8367651f34f5",
+      "spki_sha256": "sha256:ac75069c64a2ebf751dfa5abd4fb2207d05515bcff41dd9174d53fafac355b77",
+      "nist_status": "acceptable_hybrid",
+      "nist_kex_status": "acceptable_hybrid",
+      "nist_chain_auth_status": "acceptable",
+      "nist_disallow_after": "",
+      "nist_hybrid_exception": false,
       "recommended_action": "Maintain CNSA 2.0 posture and enforce pqcmap-cbom gate --fail-on REGRESSION in CI."
     }
   ],
   "drift_assets": [
     {
       "status": "dormant_disk_crypto",
-      "target": "lab-theia:3c989509-1075-40cf-8b0f-3c6aef0fc711",
+      "target": "lab-theia:86696133-bd5e-4f02-87fd-e1a12d333dbc",
       "asset_name": "legacy-rsa-1024.pem",
       "asset_location": "dormant/legacy-rsa-1024.pem",
       "reason": "vulnerable_asset_not_observed_on_wire"
     },
     {
       "status": "dormant_disk_crypto",
-      "target": "lab-theia:8eb25f9b-a2ec-471f-9fba-46c97b7da083",
+      "target": "lab-theia:cf3cc7a3-700e-4ae0-a452-979ff74697d2",
       "asset_name": "legacy-rsa-1024.pem",
       "asset_location": "dormant/legacy-rsa-1024.pem",
       "reason": "vulnerable_asset_not_observed_on_wire"
@@ -364,7 +436,7 @@
   "excluded_assets": [
     {
       "status": "excluded_non_server",
-      "target": "lab-theia:54038e01-6445-4831-85fd-34077fe1b758",
+      "target": "lab-theia:87b2f739-5c7f-453c-a62f-631c4a7353df",
       "asset_name": "legacy-root-ca.pem",
       "asset_location": "dormant/legacy-root-ca.pem",
       "reason": "excluded_ca_cert"
@@ -378,7 +450,7 @@
     },
     {
       "status": "excluded_non_server",
-      "target": "lab-theia:d4db2314-ab18-4157-b77e-06923e6c3d66",
+      "target": "lab-theia:f4a6b7db-b20b-4812-b4ec-d03c4679a0f5",
       "asset_name": "legacy-root-ca.pem",
       "asset_location": "dormant/legacy-root-ca.pem",
       "reason": "excluded_ca_cert"
@@ -392,6 +464,30 @@
     }
   ],
   "ast_findings": [
+    {
+      "rule_id": "GO-ECC-SUB384-DEPRECATED",
+      "severity": "HIGH",
+      "file_path": "cmd/labpki/main.go",
+      "line_number": 602,
+      "crypto_primitive": "Ed25519",
+      "call_chain": [
+        "run",
+        "generateAndWriteOpenSSHEd25519Key",
+        "ed25519.GenerateKey"
+      ]
+    },
+    {
+      "rule_id": "GO-ECC-SUB384-DEPRECATED",
+      "severity": "HIGH",
+      "file_path": "cmd/labserver/main_test.go",
+      "line_number": 41,
+      "crypto_primitive": "ECDSA-P256",
+      "call_chain": [
+        "TestLoadX509KeyPairSafeHardening",
+        "generateTestCertKeyPEM",
+        "ecdsa.GenerateKey"
+      ]
+    },
     {
       "rule_id": "GO-TLS-SKIP-VERIFY",
       "severity": "HIGH",
@@ -423,6 +519,17 @@
       "call_chain": [
         "TestLENS_A04_QUICUDPMBOversizedCoalescedAndHRR",
         "InsecureSkipVerify: true"
+      ]
+    },
+    {
+      "rule_id": "GO-ECC-SUB384-DEPRECATED",
+      "severity": "HIGH",
+      "file_path": "cmd/labserver/main_test.go",
+      "line_number": 2177,
+      "crypto_primitive": "ECDSA-P256",
+      "call_chain": [
+        "TestLENS_A04_QUICUDPMBOversizedCoalescedAndHRR",
+        "ecdsa.GenerateKey"
       ]
     },
     {
@@ -510,18 +617,6 @@
       ]
     },
     {
-      "rule_id": "GO-KEYGEN-ECDSA",
-      "severity": "MEDIUM",
-      "file_path": "cmd/labserver/main_test.go",
-      "line_number": 41,
-      "crypto_primitive": "ECDSA",
-      "call_chain": [
-        "TestLoadX509KeyPairSafeHardening",
-        "generateTestCertKeyPEM",
-        "ecdsa.GenerateKey"
-      ]
-    },
-    {
       "rule_id": "GO-KEYGEN-RSA",
       "severity": "MEDIUM",
       "file_path": "cmd/labserver/main_test.go",
@@ -531,17 +626,6 @@
         "TestLAB12IPSRateLimitAndMTUMiddlebox",
         "generateTestRSACertKeyPEM",
         "rsa.GenerateKey"
-      ]
-    },
-    {
-      "rule_id": "GO-KEYGEN-ECDSA",
-      "severity": "MEDIUM",
-      "file_path": "cmd/labserver/main_test.go",
-      "line_number": 2177,
-      "crypto_primitive": "ECDSA",
-      "call_chain": [
-        "TestLENS_A04_QUICUDPMBOversizedCoalescedAndHRR",
-        "ecdsa.GenerateKey"
       ]
     }
   ],
@@ -554,17 +638,17 @@
     "kex_upgrades": [
       {
         "endpoint_key": "quic://quic-pqc-proxy:8443",
-        "from": "CLASSICAL_STRONG",
+        "from": "CLASSICAL_DEPRECATED",
         "to": "CNSA_2_0"
       },
       {
         "endpoint_key": "smtp://starttls-smtp:587",
-        "from": "CLASSICAL_STRONG",
+        "from": "CLASSICAL_DEPRECATED",
         "to": "HYBRID_NIST"
       },
       {
         "endpoint_key": "tls://hybrid-partial-proxy:8443",
-        "from": "CLASSICAL_STRONG",
+        "from": "CLASSICAL_DEPRECATED",
         "to": "HYBRID_NIST"
       }
     ],

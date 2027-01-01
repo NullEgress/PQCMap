@@ -1,30 +1,34 @@
 package grade
 
 import (
+	"fmt"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/NullEgress/PQCMap/internal/nistpolicy"
 	"github.com/NullEgress/PQCMap/internal/schema"
-	"github.com/NullEgress/PQCMap/internal/x509diag"
 )
 
 // KEX grade constants.
 const (
-	KEXCNSA20        = "CNSA_2_0"
-	KEXHybridNIST    = "HYBRID_NIST"
-	KEXHybridNonNIST = "HYBRID_NON_NIST"
-	KEXClassicalStr  = "CLASSICAL_STRONG"
-	KEXClassicalWeak = "CLASSICAL_WEAK"
-	KEXUnknown       = "UNKNOWN"
+	KEXCNSA20              = nistpolicy.GradeCNSA20
+	KEXHybridNIST          = nistpolicy.GradeHybridNIST
+	KEXHybridNonNIST       = nistpolicy.GradeHybridNonNIST
+	KEXClassicalStr        = nistpolicy.GradeClassicalStrong
+	KEXClassicalDeprecated = nistpolicy.GradeClassicalDeprecated
+	KEXClassicalWeak       = nistpolicy.GradeClassicalWeak
+	KEXUnknown             = nistpolicy.GradeUnknown
 )
 
 // Authentication grade constants (leaf and chain weakest link).
 const (
-	AuthCNSA20        = "CNSA_2_0"
-	AuthPQCNIST       = "PQC_NIST"
-	AuthClassicalStr  = "CLASSICAL_STRONG"
-	AuthClassicalWeak = "CLASSICAL_WEAK"
-	AuthUnknown       = "UNKNOWN"
+	AuthCNSA20              = nistpolicy.GradeCNSA20
+	AuthPQCNIST             = nistpolicy.GradePQCNIST
+	AuthClassicalStr        = nistpolicy.GradeClassicalStrong
+	AuthClassicalDeprecated = nistpolicy.GradeClassicalDeprecated
+	AuthClassicalWeak       = nistpolicy.GradeClassicalWeak
+	AuthUnknown             = nistpolicy.GradeUnknown
 )
 
 // Overall PQC readiness classifications.
@@ -38,15 +42,68 @@ const (
 	ReadinessError       = "ERROR"
 )
 
-// Evaluate computes independent KEX, leaf-auth, chain-auth, overall readiness, and CNSA 2.0 gaps.
+// EvalOptions controls offline NIST transition policy and evaluation date overrides.
+type EvalOptions struct {
+	Policy *nistpolicy.Policy
+	AsOf   time.Time
+}
+
+func resolvePolicy(opts EvalOptions) *nistpolicy.Policy {
+	if opts.Policy != nil {
+		return opts.Policy
+	}
+	return nistpolicy.Default()
+}
+
+func resolveAsOf(rec *schema.ScanRecord, opts EvalOptions) time.Time {
+	if !opts.AsOf.IsZero() {
+		u := opts.AsOf.UTC()
+		return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
+	}
+	if rec != nil && strings.TrimSpace(rec.ScannedAt) != "" {
+		if parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(rec.ScannedAt)); err == nil {
+			u := parsed.UTC()
+			return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
+		}
+		if parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(rec.ScannedAt)); err == nil {
+			u := parsed.UTC()
+			return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
+		}
+	}
+	u := time.Now().UTC()
+	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+func buildNISTTransition(pol *nistpolicy.Policy, asOf time.Time, kexDec, authDec, chainDec nistpolicy.Decision) *schema.NISTTransitionResult {
+	return &schema.NISTTransitionResult{
+		EffectiveAsOf:          asOf.UTC().Format("2006-01-02"),
+		PolicySource:           pol.Source,
+		KEXStatus:              kexDec.NISTStatus,
+		AuthStatus:             authDec.NISTStatus,
+		ChainAuthStatus:        chainDec.NISTStatus,
+		OverallStatus:          nistpolicy.WorstStatus(kexDec.NISTStatus, chainDec.NISTStatus),
+		EarliestDisallowAfter:  nistpolicy.EarliestDisallow(kexDec.DisallowAfter, chainDec.DisallowAfter),
+		HybridExceptionApplied: kexDec.HybridException || chainDec.HybridException,
+	}
+}
+
+// Evaluate computes independent KEX, leaf-auth, chain-auth, overall readiness, CNSA 2.0 gaps,
+// and NIST Cryptographic Algorithm Transition metadata using the embedded offline policy.
 // Invariant: g.CNSA2Compliant == (g.PQCReadiness == ReadinessCNSA20).
 func Evaluate(rec *schema.ScanRecord) schema.GradingResult {
+	return EvaluateWithOptions(rec, EvalOptions{})
+}
+
+// EvaluateWithOptions evaluates a scan record under an explicit offline policy and as-of date.
+func EvaluateWithOptions(rec *schema.ScanRecord, opts EvalOptions) schema.GradingResult {
 	proto := strings.ToLower(strings.TrimSpace(rec.Target.Protocol))
+	pol := resolvePolicy(opts)
+	asOf := resolveAsOf(rec, opts)
 	if schema.IsTLSBearingProtocol(proto) {
-		return evaluateTLS(rec)
+		return evaluateTLS(rec, pol, asOf)
 	}
 	if proto == schema.ProtocolSSH {
-		return evaluateSSH(rec)
+		return evaluateSSH(rec, pol, asOf)
 	}
 	return schema.GradingResult{
 		KEXGrade:        KEXUnknown,
@@ -58,7 +115,7 @@ func Evaluate(rec *schema.ScanRecord) schema.GradingResult {
 	}
 }
 
-func evaluateTLS(rec *schema.ScanRecord) schema.GradingResult {
+func evaluateTLS(rec *schema.ScanRecord, pol *nistpolicy.Policy, asOf time.Time) schema.GradingResult {
 	g := schema.GradingResult{
 		KEXGrade:        KEXUnknown,
 		AuthGrade:       AuthUnknown,
@@ -114,19 +171,27 @@ func evaluateTLS(rec *schema.ScanRecord) schema.GradingResult {
 		}
 	}
 
-	g.KEXGrade = gradeTLSKEX(activeVersion, activeCurve, activeCipher)
+	kexDec := pol.EvalTLSKEX(activeVersion, activeCurve, activeCipher, asOf)
 	if pass2OK && rec.Pass2PQC.CNSA2KEXSupported && activeVersion == "TLS 1.3" {
-		g.KEXGrade = KEXCNSA20
-	}
-
-	if len(rec.Certificates) > 0 {
-		g.AuthGrade = gradeCert(rec.Certificates[0])
-		g.ChainAuthGrade = g.AuthGrade
-		for _, cert := range rec.Certificates[1:] {
-			cg := gradeCert(cert)
-			g.ChainAuthGrade = weakerAuth(g.ChainAuthGrade, cg)
+		if kexDec.Grade != KEXCNSA20 {
+			kexDec = pol.EvalTLSKEX("TLS 1.3", "SecP384r1MLKEM1024", activeCipher, asOf)
 		}
 	}
+	g.KEXGrade = kexDec.Grade
+
+	authDec := nistpolicy.Decision{Grade: AuthUnknown, NISTStatus: nistpolicy.StatusUnknown}
+	chainDec := authDec
+	if len(rec.Certificates) > 0 {
+		authDec = pol.EvalCert(rec.Certificates[0], asOf)
+		chainDec = authDec
+		for _, cert := range rec.Certificates[1:] {
+			cdec := pol.EvalCert(cert, asOf)
+			chainDec = nistpolicy.CombineWeakestAuthDecision(chainDec, cdec)
+		}
+	}
+	g.AuthGrade = authDec.Grade
+	g.ChainAuthGrade = chainDec.Grade
+	g.NISTTransition = buildNISTTransition(pol, asOf, kexDec, authDec, chainDec)
 
 	mbBlocked := false
 	if rec.Pass2PQC == nil || rec.Pass2PQC.Status != "wire_limit_exceeded" {
@@ -188,7 +253,7 @@ func evaluateTLS(rec *schema.ScanRecord) schema.GradingResult {
 	return g
 }
 
-func evaluateSSH(rec *schema.ScanRecord) schema.GradingResult {
+func evaluateSSH(rec *schema.ScanRecord, pol *nistpolicy.Policy, asOf time.Time) schema.GradingResult {
 	g := schema.GradingResult{
 		KEXGrade:        KEXUnknown,
 		AuthGrade:       AuthUnknown,
@@ -226,15 +291,20 @@ func evaluateSSH(rec *schema.ScanRecord) schema.GradingResult {
 		}
 	}
 
-	g.KEXGrade = gradeSSHKEX(activeKEX)
-	g.AuthGrade = gradeSSHHostKey(info.NegotiatedHostKeyAlgo, info.HostKeyBits)
-	g.ChainAuthGrade = g.AuthGrade
+	kexDec := pol.EvalSSHKEX(activeKEX, asOf)
+	g.KEXGrade = kexDec.Grade
+
+	authDec := pol.EvalSSHHostKey(info.NegotiatedHostKeyAlgo, info.HostKeyBits, asOf)
+	chainDec := authDec
 	if info.HostKeyCAAlgo != "" {
-		caAuth := gradeSSHCA(info.HostKeyCAAlgo, info.HostKeyCABits)
-		g.ChainAuthGrade = weakerAuth(g.AuthGrade, caAuth)
+		caDec := pol.EvalSSHCA(info.HostKeyCAAlgo, info.HostKeyCABits, asOf)
+		chainDec = nistpolicy.CombineWeakestAuthDecision(authDec, caDec)
 	} else if isSSHCertAlgo(info.NegotiatedHostKeyAlgo) {
-		g.ChainAuthGrade = weakerAuth(g.AuthGrade, AuthUnknown)
+		chainDec = nistpolicy.CombineWeakestAuthDecision(authDec, nistpolicy.Decision{Grade: AuthUnknown, NISTStatus: nistpolicy.StatusUnknown})
 	}
+	g.AuthGrade = authDec.Grade
+	g.ChainAuthGrade = chainDec.Grade
+	g.NISTTransition = buildNISTTransition(pol, asOf, kexDec, authDec, chainDec)
 
 	mbBlocked := false
 	if rec.Pass2PQC == nil || rec.Pass2PQC.Status != "wire_limit_exceeded" {
@@ -280,9 +350,11 @@ func evaluateSSH(rec *schema.ScanRecord) schema.GradingResult {
 
 	if rec.Pass2PQC == nil {
 		g.Notes = append(g.Notes, "pass 2 PQC probe not executed (--probe-pqc disabled)")
+	} else if rec.Pass2PQC.Status == "advertised_only" {
+		g.Notes = append(g.Notes, "server advertises RFC 10042 hybrid SSH KEX not yet negotiated by Go x/crypto/ssh client; KEX grade reflects active Pass-1 KEX")
 	}
 	if g.KEXGrade == KEXHybridNIST {
-		g.Notes = append(g.Notes, "SSH negotiates mlkem768x25519-sha256 (NIST hybrid); ML-DSA-87 SSH host-key auth not yet standardized")
+		g.Notes = append(g.Notes, fmt.Sprintf("SSH negotiates %s (RFC 10042 NIST hybrid, acceptable under SP 800-56C/SP 800-135); ML-DSA-87 SSH host-key auth not yet standardized", activeKEX))
 	}
 	return g
 }
@@ -326,148 +398,19 @@ func isMiddleboxBlocked(mbStatus string, p2 *schema.Pass2Result) bool {
 }
 
 func gradeTLSKEX(version, curve, cipher string) string {
-	// Closed positive allowlist: all PQC/hybrid groups require TLS 1.3; classical strong requires >= TLS 1.2.
-	if version != "TLS 1.3" && version != "TLS 1.2" {
-		return KEXClassicalWeak
-	}
-	switch curve {
-	case "SecP384r1MLKEM1024", "MLKEM1024":
-		if version == "TLS 1.3" {
-			return KEXCNSA20
-		}
-		return KEXClassicalWeak
-	case "X25519MLKEM768", "SecP256r1MLKEM768", "MLKEM768":
-		if version == "TLS 1.3" {
-			return KEXHybridNIST
-		}
-		return KEXClassicalWeak
-	case "X25519Kyber768Draft00", "SecP256r1Kyber768Draft00", "X25519Kyber512Draft00",
-		"Kyber768", "Kyber1024", "Kyber512", "MLKEM512":
-		if version == "TLS 1.3" {
-			return KEXHybridNonNIST
-		}
-		return KEXClassicalWeak
-	case "NONE", "":
-		return KEXClassicalWeak
-	case "X25519", "CurveP256", "CurveP384", "CurveP521",
-		"secp256r1", "secp384r1", "secp521r1", "x25519", "x448":
-		c := strings.TrimSpace(cipher)
-		if c == "" {
-			return KEXUnknown
-		}
-		if !isStrongTLSAEADCipher(c) {
-			return KEXClassicalWeak
-		}
-		return KEXClassicalStr
-	default:
-		return KEXUnknown
-	}
-}
-
-// isStrongTLSAEADCipher enforces a closed positive allowlist over modern forward-secret AEAD
-// TLS 1.2 and TLS 1.3 cipher suites matching Go crypto/tls CipherSuiteName values.
-func isStrongTLSAEADCipher(cipher string) bool {
-	switch cipher {
-	case "TLS_AES_256_GCM_SHA384",
-		"TLS_AES_128_GCM_SHA256",
-		"TLS_CHACHA20_POLY1305_SHA256",
-		"TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
-		"TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
-		"TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
-		"TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305",
-		"TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
-		"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
-		"TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
-		"TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305",
-		"TLS_DHE_RSA_WITH_AES_256_GCM_SHA384",
-		"TLS_DHE_RSA_WITH_AES_128_GCM_SHA256",
-		"TLS_DHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
-		"TLS_DHE_RSA_WITH_CHACHA20_POLY1305":
-		return true
-	default:
-		return false
-	}
+	return nistpolicy.Default().EvalTLSKEX(version, curve, cipher, time.Now().UTC()).Grade
 }
 
 func gradeCert(c schema.CertRecord) string {
-	switch x509diag.CertRecordStrengthRank(c) {
-	case x509diag.StrengthCNSA20:
-		return AuthCNSA20
-	case x509diag.StrengthPQCNIST:
-		return AuthPQCNIST
-	case x509diag.StrengthClassicalStrong:
-		return AuthClassicalStr
-	case x509diag.StrengthClassicalWeak:
-		return AuthClassicalWeak
-	default:
-		return AuthUnknown
-	}
+	return nistpolicy.Default().EvalCert(c, time.Now().UTC()).Grade
 }
 
-// gradeSSHKEX grades strictly negotiated SSH key exchange methods against a closed
-// positive IANA/RFC allowlist (RFC 10042, RFC 9941, RFC 8731, RFC 8268, RFC 5656).
-// Unnegotiated advertised KEX lists are never used to promote KEXGrade.
 func gradeSSHKEX(activeKEX string) string {
-	switch activeKEX {
-	case "mlkem1024nistp384-sha384":
-		return KEXCNSA20
-	case "mlkem768x25519-sha256", "mlkem768nistp256-sha256":
-		return KEXHybridNIST
-	case "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com":
-		return KEXHybridNonNIST
-	case "curve25519-sha256", "curve25519-sha256@libssh.org",
-		"curve448-sha512",
-		"ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521",
-		"diffie-hellman-group14-sha256", "diffie-hellman-group15-sha512",
-		"diffie-hellman-group16-sha512", "diffie-hellman-group17-sha512",
-		"diffie-hellman-group18-sha512", "diffie-hellman-group-exchange-sha256":
-		return KEXClassicalStr
-	case "diffie-hellman-group1-sha1", "diffie-hellman-group14-sha1",
-		"diffie-hellman-group-exchange-sha1":
-		return KEXClassicalWeak
-	default:
-		return KEXUnknown
-	}
+	return nistpolicy.Default().EvalSSHKEX(activeKEX, time.Now().UTC()).Grade
 }
 
-// gradeSSHHostKey grades strictly negotiated SSH host-key algorithms against a closed
-// positive IANA/FIPS/OpenSSH allowlist. Unnegotiated advertised host-key lists are never
-// promoted, and RSA host keys without captured modulus bit length (bits <= 0) grade UNKNOWN.
 func gradeSSHHostKey(algo string, bits int) string {
-	switch algo {
-	case "ssh-mldsa-87", "ssh-mldsa-87-cert-v01@golang.org":
-		return AuthCNSA20
-	case "ssh-mldsa-65", "ssh-mldsa-65-cert-v01@golang.org",
-		"ssh-mldsa-44", "ssh-mldsa-44-cert-v01@golang.org",
-		"ssh-mldsa44-ed25519", "ssh-mldsa44-ed25519-cert",
-		"ssh-mldsa87-p384":
-		return AuthPQCNIST
-	case "ssh-ed25519", "ssh-ed25519-cert-v01@openssh.com",
-		"sk-ssh-ed25519@openssh.com", "sk-ssh-ed25519-cert-v01@openssh.com",
-		"ecdsa-sha2-nistp256", "ecdsa-sha2-nistp256-cert-v01@openssh.com",
-		"sk-ecdsa-sha2-nistp256@openssh.com", "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com",
-		"ecdsa-sha2-nistp384", "ecdsa-sha2-nistp384-cert-v01@openssh.com",
-		"ecdsa-sha2-nistp521", "ecdsa-sha2-nistp521-cert-v01@openssh.com":
-		return AuthClassicalStr
-	case "rsa-sha2-256", "rsa-sha2-256-cert-v01@openssh.com",
-		"rsa-sha2-512", "rsa-sha2-512-cert-v01@openssh.com":
-		if bits <= 0 {
-			return AuthUnknown
-		}
-		if bits < 2048 {
-			return AuthClassicalWeak
-		}
-		return AuthClassicalStr
-	case "ssh-rsa", "ssh-rsa-cert-v01@openssh.com":
-		if bits <= 0 {
-			return AuthUnknown
-		}
-		return AuthClassicalWeak
-	case "ssh-dss", "ssh-dss-cert-v01@openssh.com":
-		return AuthClassicalWeak
-	default:
-		return AuthUnknown
-	}
+	return nistpolicy.Default().EvalSSHHostKey(algo, bits, time.Now().UTC()).Grade
 }
 
 func isSSHCertAlgo(algo string) bool {
@@ -477,18 +420,7 @@ func isSSHCertAlgo(algo string) bool {
 }
 
 func gradeSSHCA(caAlgo string, caBits int) string {
-	if keyPart, sigPart, hasPair := strings.Cut(caAlgo, "+"); hasPair {
-		// Only RFC 8332 RSA key+signature pairs are valid composite CA descriptors;
-		// mismatched non-RSA keyType+sigFmt pairs fail closed to AuthUnknown.
-		if keyPart == "ssh-rsa" && (sigPart == "rsa-sha2-256" || sigPart == "rsa-sha2-512" || sigPart == "ssh-rsa") {
-			return gradeSSHHostKey(sigPart, caBits)
-		}
-		return AuthUnknown
-	}
-	if isSSHCertAlgo(caAlgo) {
-		return AuthUnknown
-	}
-	return gradeSSHHostKey(caAlgo, caBits)
+	return nistpolicy.Default().EvalSSHCA(caAlgo, caBits, time.Now().UTC()).Grade
 }
 
 func isCNSA2SSHCipher(c string) bool {
@@ -589,10 +521,12 @@ func weakerAuth(a, b string) string {
 func authRank(g string) int {
 	switch g {
 	case AuthCNSA20:
-		return 4
+		return 5
 	case AuthPQCNIST:
-		return 3
+		return 4
 	case AuthClassicalStr:
+		return 3
+	case AuthClassicalDeprecated:
 		return 2
 	case AuthClassicalWeak:
 		return 1

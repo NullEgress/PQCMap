@@ -65,7 +65,12 @@ Do not wait until 2030 to test internal PKI issuance, verification, and wire siz
 
 ## Action 4 — Reissue Certificates & Re-Sign Software and Firmware
 
+- **Prioritize NIST Dec 31, 2027 `< 384`-bit ECC Deprecation:** Standalone `P-256` (`ECDSA-256`) and `Ed25519` certificates and SSH host keys now grade `CLASSICAL_DEPRECATED` (disallowed after `2027-12-31` except for legacy verification). Approved PQ/T hybrid KEX (`X25519MLKEM768`, `SecP256r1MLKEM768`, RFC 10042 `mlkem768x25519-sha256`) stays NIST-acceptable past 2027 under **SP 800-56C / SP 800-135**—focus auth remediation on rotating standalone `P-256` / `Ed25519` certs and host keys to `ML-DSA-87` (or interim `P-384` / `RSA-3072+`) before `2027-12-31`.
 - Prioritize migrating `PARTIAL_KEX_ONLY` endpoints with weakest-link classical intermediates or leaves (`chain_auth_grade` highlights any classical link in the chain, even if the leaf is `ML-DSA-87`).
+- Simulate the post-2027 cutoff today in CI or analyst runs:
+  ```bash
+  pqcmap-cbom --db pqcmap.duckdb gate --as-of 2028-01-01 --fail-on NIST_DISALLOWED
+  ```
 - Track certificate rotations and upgrades across releases:
   ```bash
   pqcmap-cbom --db pqcmap.duckdb diff --base baseline-20261222 --new post-pki-20270301 -o diff.json
@@ -78,7 +83,7 @@ Do not wait until 2030 to test internal PKI issuance, verification, and wire siz
 
 ### OpenSSH Management Plane
 
-Upgrade to OpenSSH 9.9+ (10.x recommended; `OpenSSH_10.6p2` verified in the lab) and deploy [10-pqc-hybrid.conf](../lab/configs/openssh/10-pqc-hybrid.conf) and [ssh_config.pqc](../lab/configs/openssh/ssh_config.pqc). Note that `mlkem768x25519-sha256` resolves passive HNDL KEX risk while grading `PARTIAL_KEX_ONLY` until standardized CNSA 2.0 `ML-DSA-87` SSH host-key authentication is broadly supported (`OpenSSH 10.6p2` already exposes transitional `ssh-mldsa44-ed25519`).
+Upgrade to OpenSSH 9.9+ (10.x recommended; `OpenSSH_10.6p2` verified in the lab) and deploy [10-pqc-hybrid.conf](../lab/configs/openssh/10-pqc-hybrid.conf) and [ssh_config.pqc](../lab/configs/openssh/ssh_config.pqc). Under NIST's **SP 800-56C / SP 800-135** clarification and **RFC 10042**, `mlkem768x25519-sha256` (as well as `mlkem768nistp256-sha256` and `mlkem1024nistp384-sha384`) remains NIST-acceptable (`acceptable_hybrid`) past `2027-12-31`. Meanwhile, standalone `ssh-ed25519` and `ecdsa-sha2-nistp256` host keys grade `CLASSICAL_DEPRECATED` (disallowed after `2027-12-31`)—rotate standalone SSH host keys to `ecdsa-sha2-nistp384` or `rsa-sha2-512` (`>= 3072`-bit) while tracking standardized `ML-DSA-87` SSH host-key auth (`OpenSSH 10.6p2` already exposes transitional `ssh-mldsa44-ed25519`).
 
 > **Operational Note (`PerSourcePenalties` / `MaxStartups`):** OpenSSH 10.x enforces `PerSourcePenalties` by default against repeated unauthenticated disconnects from the same source IP (which `pqcmap`'s zero-auth `KEXINIT` probe triggers during rapid back-to-back sweeps). Keep `--rate` and `--per-host-concurrency 1` conservative against production bastions; only the air-gapped lab benchmark configs (`sshd-lab-*.conf`) set `PerSourcePenalties no` and `MaxStartups 100:30:200` for 20-iteration latency sampling.
 

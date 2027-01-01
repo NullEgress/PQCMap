@@ -171,16 +171,30 @@ type CertRecord struct {
 	PEM                string   `json:"pem,omitempty"`
 }
 
+// NISTTransitionResult captures offline date-aware NIST Cryptographic Algorithm Transition
+// Timelines posture (csrc.nist.gov, SP 800-56C / SP 800-135, RFC 10042) with closed enums.
+type NISTTransitionResult struct {
+	EffectiveAsOf          string `json:"effective_as_of"`
+	PolicySource           string `json:"policy_source"`
+	KEXStatus              string `json:"kex_status"`
+	AuthStatus             string `json:"auth_status"`
+	ChainAuthStatus        string `json:"chain_auth_status"`
+	OverallStatus          string `json:"overall_status"`
+	EarliestDisallowAfter  string `json:"earliest_disallow_after,omitempty"`
+	HybridExceptionApplied bool   `json:"hybrid_exception_applied,omitempty"`
+}
+
 // GradingResult holds independent KEX vs. authentication readiness grades and CNSA 2.0 gaps.
 type GradingResult struct {
-	KEXGrade        string   `json:"kex_grade"`
-	AuthGrade       string   `json:"auth_grade"`
-	ChainAuthGrade  string   `json:"chain_auth_grade"`
-	PQCReadiness    string   `json:"pqc_readiness"`
-	CNSA2Compliant  bool     `json:"cnsa2_compliant"`
-	CNSA2Gaps       []string `json:"cnsa2_gaps,omitempty"`
-	MiddleboxStatus string   `json:"middlebox_status"`
-	Notes           []string `json:"notes,omitempty"`
+	KEXGrade        string                `json:"kex_grade"`
+	AuthGrade       string                `json:"auth_grade"`
+	ChainAuthGrade  string                `json:"chain_auth_grade"`
+	PQCReadiness    string                `json:"pqc_readiness"`
+	CNSA2Compliant  bool                  `json:"cnsa2_compliant"`
+	CNSA2Gaps       []string              `json:"cnsa2_gaps,omitempty"`
+	MiddleboxStatus string                `json:"middlebox_status"`
+	Notes           []string              `json:"notes,omitempty"`
+	NISTTransition  *NISTTransitionResult `json:"nist_transition,omitempty"`
 }
 
 // Normalize sorts and deduplicates list fields for deterministic NDJSON output.

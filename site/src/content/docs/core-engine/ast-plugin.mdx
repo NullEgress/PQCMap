@@ -30,7 +30,10 @@ PQCMap's optional **`[ast]`** plugin inspects source repositories completely off
 1. **Install the `[ast]` extra**
 
    ```bash
-   # Standard editable install
+   # From PyPI (recommended)
+   pip install "pqcmap-cbom[ast]"
+
+   # Or editable source install
    pip install -e "./analyzer[ast]"
 
    # Or hash-locked offline-ready install
@@ -63,7 +66,7 @@ PQCMap's optional **`[ast]`** plugin inspects source repositories completely off
 ## What Patterns It Detects
 
 - **Pinned weak TLS versions & cipher lists:** Hardcoded TLS 1.0/1.1/1.2 maximum versions (`MaxVersion: tls.VersionTLS12`, `ssl.PROTOCOL_TLSv1_2`, `TLSv1.2`), static `CipherSuites` lists that exclude TLS 1.3 or AES-256-GCM, and disabled verification (`InsecureSkipVerify: true`).
-- **Hardcoded classical asymmetric key generation & signing:** `rsa.GenerateKey(rand.Reader, 2048)`, `ecdsa.GenerateKey`, `KeyPairGenerator.getInstance("RSA")`, `crypto.generateKeyPair("rsa", ...)`, `EVP_PKEY_RSA`, and legacy SHA-1/MD5 digests.
+- **Hardcoded classical asymmetric key generation & curve-aware NIST 2027 rules:** Flags `rsa.GenerateKey(rand.Reader, 2048)`, `ecdsa.GenerateKey`, `KeyPairGenerator.getInstance("RSA")`, `crypto.generateKeyPair("rsa", ...)`, `RSA_generate_key` / `EC_KEY_new_by_curve_name` / `EVP_RSA_gen` / `EVP_EC_gen`, and legacy SHA-1/MD5 digests. Standalone `<384`-bit ECC (`P-256`, `secp256r1`, `prime256v1`, `Ed25519`, `X25519`) is elevated to **`HIGH`** severity ahead of the NIST Dec 31, 2027 disallowance deadline, `P-384`/`P-521` stay **`MEDIUM`**, and approved PQ/T hybrid constants (`tls.X25519MLKEM768`, `tls.SecP256r1MLKEM768`, `tls.SecP384r1MLKEM1024`, `ssh.KeyExchangeMLKEM768X25519`) are explicitly recognized with zero false positives.
 - **Intraprocedural & cross-function call chains:** Traces callers inside the repository (`main -> startServer -> buildTLSConfig`) so developers see both the exact `file:line` sink and its entry point.
 
 <Aside type="note" title="Built-In Defensive Resource Bounds">
