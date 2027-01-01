@@ -971,6 +971,66 @@ func TestTargetBudgetSubContextParentExpired(t *testing.T) {
 	}
 }
 
+// delayedChildCancelContext deterministically simulates Go stdlib cancelCtx's window
+// where parent.Err() is set and parent.Done() is closed before child contexts observe
+// propagation (a race that triggers under coarse Windows timer ticks).
+type delayedChildCancelContext struct {
+	context.Context
+	done chan struct{}
+	err  atomic.Value
+}
+
+func (c *delayedChildCancelContext) Done() <-chan struct{} {
+	return c.done
+}
+
+func (c *delayedChildCancelContext) Err() error {
+	if v := c.err.Load(); v != nil {
+		return v.(error)
+	}
+	return c.Context.Err()
+}
+
+func TestTargetBudgetParentCancelNoPropagationRace(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "deadline_exceeded", err: context.DeadlineExceeded},
+		{name: "canceled", err: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := &delayedChildCancelContext{
+				Context: context.Background(),
+				done:    make(chan struct{}),
+			}
+			budget := NewTargetBudget(parent, 5*time.Second)
+			defer budget.Cancel()
+			budget.Start()
+
+			// Simulate parent.Err() set before child context cancellation propagates.
+			parent.err.Store(tc.err)
+
+			if rem := budget.Remaining(); rem != 0 {
+				t.Fatalf("Remaining()=%v; want 0 when parent.Err()=%v", rem, tc.err)
+			}
+			if !budget.Expired() {
+				t.Fatalf("Expired()=false; want true when parent.Err()=%v", tc.err)
+			}
+			subCtx, cancel := budget.SubContext(1*time.Second, 1.0)
+			defer cancel()
+			if !errors.Is(subCtx.Err(), tc.err) {
+				t.Fatalf("SubContext().Err()=%v; want %v", subCtx.Err(), tc.err)
+			}
+			select {
+			case <-subCtx.Done():
+			default:
+				t.Fatal("expected SubContext().Done() to be closed immediately")
+			}
+		})
+	}
+}
+
 func TestTargetBudgetSubContextAutoStartsBudget(t *testing.T) {
 	budget := NewTargetBudget(context.Background(), 1*time.Second)
 	defer budget.Cancel()
