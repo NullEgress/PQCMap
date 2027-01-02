@@ -663,7 +663,7 @@ func TestSelectVerifiedChainExtractAndInspect(t *testing.T) {
 	if got := SelectVerifiedChain([][]*x509.Certificate{strongChain, weakChain}); !bytes.Equal(got[1].Raw, weakRoot.cert.Raw) {
 		t.Fatal("SelectVerifiedChain must select weaker verified chain")
 	}
-	if CertStrengthRank(mlLeaf.cert) != 4 || CertStrengthRank(weakRoot.cert) != 1 {
+	if CertStrengthRank(mlLeaf.cert) != StrengthCNSA20 || CertStrengthRank(weakRoot.cert) != StrengthClassicalWeak {
 		t.Fatalf("unexpected CertStrengthRank: ml=%d weak=%d", CertStrengthRank(mlLeaf.cert), CertStrengthRank(weakRoot.cert))
 	}
 
@@ -747,8 +747,9 @@ func TestSigAndCertRecordStrengthRank(t *testing.T) {
 		{"ML-DSA-65", StrengthPQCNIST},
 		{"ML-DSA-44", StrengthPQCNIST},
 		{"SHA256-RSA", StrengthClassicalStrong},
+		{"ECDSA-SHA256", StrengthClassicalStrong},
 		{"ECDSA-SHA384", StrengthClassicalStrong},
-		{"PureEd25519", StrengthClassicalStrong},
+		{"PureEd25519", StrengthClassicalDeprecated},
 		{"SHA1-RSA", StrengthClassicalWeak},
 		{"MD5WithRSA", StrengthClassicalWeak},
 		{"DSAWithSHA256", StrengthClassicalWeak},
@@ -773,9 +774,10 @@ func TestSigAndCertRecordStrengthRank(t *testing.T) {
 		{"rsa_2048_sha256", schema.CertRecord{PublicKeyAlgorithm: "RSA", PublicKeyBits: 2048, SignatureAlgorithm: "SHA256WithRSA"}, StrengthClassicalStrong},
 		{"rsa_1024_sha256", schema.CertRecord{PublicKeyAlgorithm: "RSA", PublicKeyBits: 1024, SignatureAlgorithm: "SHA256WithRSA"}, StrengthClassicalWeak},
 		{"rsa_0bits_unknown", schema.CertRecord{PublicKeyAlgorithm: "RSA", PublicKeyBits: 0, SignatureAlgorithm: "SHA256WithRSA"}, StrengthUnknown},
-		{"ecdsa_256_sha256", schema.CertRecord{PublicKeyAlgorithm: "ECDSA", PublicKeyBits: 256, SignatureAlgorithm: "ECDSA-SHA256"}, StrengthClassicalStrong},
+		{"ecdsa_256_sha256", schema.CertRecord{PublicKeyAlgorithm: "ECDSA", PublicKeyBits: 256, SignatureAlgorithm: "ECDSA-SHA256"}, StrengthClassicalDeprecated},
+		{"ecdsa_384_sha384", schema.CertRecord{PublicKeyAlgorithm: "ECDSA", PublicKeyBits: 384, SignatureAlgorithm: "ECDSA-SHA384"}, StrengthClassicalStrong},
 		{"ecdsa_224_weak", schema.CertRecord{PublicKeyAlgorithm: "ECDSA", PublicKeyBits: 224, SignatureAlgorithm: "ECDSA-SHA256"}, StrengthClassicalWeak},
-		{"ed25519_strong", schema.CertRecord{PublicKeyAlgorithm: "Ed25519", SignatureAlgorithm: "PureEd25519"}, StrengthClassicalStrong},
+		{"ed25519_deprecated", schema.CertRecord{PublicKeyAlgorithm: "Ed25519", SignatureAlgorithm: "PureEd25519"}, StrengthClassicalDeprecated},
 		{"dsa_weak", schema.CertRecord{PublicKeyAlgorithm: "DSA", SignatureAlgorithm: "SHA256-RSA"}, StrengthClassicalWeak},
 		{"unknown_pk", schema.CertRecord{PublicKeyAlgorithm: "MYSTERY", SignatureAlgorithm: "ML-DSA-87"}, StrengthUnknown},
 	}

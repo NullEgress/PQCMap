@@ -67,7 +67,7 @@ func TestEvaluateTLSMatrix(t *testing.T) {
 				{Position: 0, PublicKeyAlgorithm: "ML-DSA-87", SignatureAlgorithm: "ML-DSA-87"},
 				{Position: 1, PublicKeyAlgorithm: "ECDSA", PublicKeyBits: 256, SignatureAlgorithm: "ECDSAWithSHA256"},
 			},
-			wantKEX: KEXCNSA20, wantAuth: AuthCNSA20, wantChain: AuthClassicalStr,
+			wantKEX: KEXCNSA20, wantAuth: AuthCNSA20, wantChain: AuthClassicalDeprecated,
 			wantReady: ReadinessPartialKEX, wantCNSA2: false,
 		},
 		{
@@ -79,7 +79,7 @@ func TestEvaluateTLSMatrix(t *testing.T) {
 			certs: []schema.CertRecord{
 				{Position: 0, PublicKeyAlgorithm: "ML-DSA-87", SignatureAlgorithm: "ML-DSA-87"},
 			},
-			wantKEX: KEXClassicalStr, wantAuth: AuthCNSA20, wantChain: AuthCNSA20,
+			wantKEX: KEXClassicalDeprecated, wantAuth: AuthCNSA20, wantChain: AuthCNSA20,
 			wantReady: ReadinessBlockedMB, wantCNSA2: false,
 		},
 		{
@@ -88,7 +88,7 @@ func TestEvaluateTLSMatrix(t *testing.T) {
 			certs: []schema.CertRecord{
 				{Position: 0, PublicKeyAlgorithm: "RSA", PublicKeyBits: 1024, SignatureAlgorithm: "SHA1WithRSA"},
 			},
-			wantKEX: KEXClassicalStr, wantAuth: AuthClassicalWeak, wantChain: AuthClassicalWeak,
+			wantKEX: KEXClassicalDeprecated, wantAuth: AuthClassicalWeak, wantChain: AuthClassicalWeak,
 			wantReady: ReadinessNone, wantCNSA2: false,
 		},
 		{
@@ -163,8 +163,11 @@ func TestEvaluateSSHGrades(t *testing.T) {
 		},
 	}
 	g := Evaluate(rec)
-	if g.KEXGrade != KEXHybridNIST || g.AuthGrade != AuthClassicalStr || g.PQCReadiness != ReadinessPartialKEX || g.CNSA2Compliant {
+	if g.KEXGrade != KEXHybridNIST || g.AuthGrade != AuthClassicalDeprecated || g.PQCReadiness != ReadinessPartialKEX || g.CNSA2Compliant {
 		t.Fatalf("unexpected SSH grading: %+v", g)
+	}
+	if g.NISTTransition == nil || g.NISTTransition.KEXStatus != "acceptable_hybrid" || !g.NISTTransition.HybridExceptionApplied || g.NISTTransition.AuthStatus != "deprecated" {
+		t.Fatalf("unexpected SSH NIST transition metadata: %+v", g.NISTTransition)
 	}
 
 	// rsa-sha2-512 with 4096-bit key must grade CLASSICAL_STRONG (not weak), draft kyber non-NIST,
@@ -284,9 +287,10 @@ func TestStrictTLSAndSSHAllowlistsAndReadinessGates(t *testing.T) {
 		{"ssh-rsa", 2048, AuthClassicalWeak},
 		{"rsa-sha2-256", 1024, AuthClassicalWeak},
 		{"rsa-sha2-512", 2048, AuthClassicalStr},
-		{"ssh-ed25519-cert-v01@openssh.com", 255, AuthClassicalStr},
-		{"sk-ssh-ed25519@openssh.com", 255, AuthClassicalStr},
-		{"sk-ecdsa-sha2-nistp256@openssh.com", 256, AuthClassicalStr},
+		{"ecdsa-sha2-nistp384", 384, AuthClassicalStr},
+		{"ssh-ed25519-cert-v01@openssh.com", 255, AuthClassicalDeprecated},
+		{"sk-ssh-ed25519@openssh.com", 255, AuthClassicalDeprecated},
+		{"sk-ecdsa-sha2-nistp256@openssh.com", 256, AuthClassicalDeprecated},
 	} {
 		if got := gradeSSHHostKey(tc.algo, tc.bits); got != tc.want {
 			t.Errorf("gradeSSHHostKey(%q, %d) = %s, want %s", tc.algo, tc.bits, got, tc.want)
@@ -489,11 +493,11 @@ func TestEvaluateSSHCNSA2CipherAndCertCAWeakestLink(t *testing.T) {
 			},
 		},
 	})
-	if weakCA.AuthGrade != AuthClassicalStr || weakCA.ChainAuthGrade != AuthClassicalWeak {
-		t.Fatalf("expected AuthGrade=CLASSICAL_STRONG and ChainAuthGrade=CLASSICAL_WEAK for RSA-1024 CA, got %+v", weakCA)
+	if weakCA.AuthGrade != AuthClassicalDeprecated || weakCA.ChainAuthGrade != AuthClassicalWeak {
+		t.Fatalf("expected AuthGrade=CLASSICAL_DEPRECATED and ChainAuthGrade=CLASSICAL_WEAK for RSA-1024 CA, got %+v", weakCA)
 	}
 
-	// ML-DSA-87 host cert signed by classical Ed25519 CA must downgrade ChainAuthGrade to CLASSICAL_STRONG.
+	// ML-DSA-87 host cert signed by classical Ed25519 CA must downgrade ChainAuthGrade to CLASSICAL_DEPRECATED.
 	classicalCAOnPQCLeaf := Evaluate(&schema.ScanRecord{
 		Target: schema.TargetInfo{Protocol: detect.ProtocolSSH},
 		Pass1Classical: schema.Pass1Result{
@@ -511,7 +515,7 @@ func TestEvaluateSSHCNSA2CipherAndCertCAWeakestLink(t *testing.T) {
 			Status: "ok", NegotiatedSSHKEX: "mlkem1024nistp384-sha384", MiddleboxVerdict: "none",
 		},
 	})
-	if classicalCAOnPQCLeaf.AuthGrade != AuthCNSA20 || classicalCAOnPQCLeaf.ChainAuthGrade != AuthClassicalStr || classicalCAOnPQCLeaf.CNSA2Compliant {
+	if classicalCAOnPQCLeaf.AuthGrade != AuthCNSA20 || classicalCAOnPQCLeaf.ChainAuthGrade != AuthClassicalDeprecated || classicalCAOnPQCLeaf.CNSA2Compliant {
 		t.Fatalf("classical CA must downgrade ML-DSA-87 host cert ChainAuthGrade and fail CNSA2: %+v", classicalCAOnPQCLeaf)
 	}
 }
@@ -733,15 +737,15 @@ func TestGradeTLSKEXClosedAEADAllowlistAndCertPKPriority(t *testing.T) {
 		cipher  string
 		want    string
 	}{
-		{"TLS 1.3", "X25519", "TLS_AES_256_GCM_SHA384", KEXClassicalStr},
-		{"TLS 1.3", "X25519", "TLS_AES_128_GCM_SHA256", KEXClassicalStr},
-		{"TLS 1.3", "X25519", "TLS_CHACHA20_POLY1305_SHA256", KEXClassicalStr},
-		{"TLS 1.2", "CurveP256", "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", KEXClassicalStr},
-		{"TLS 1.2", "CurveP256", "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", KEXClassicalStr},
-		{"TLS 1.2", "CurveP256", "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256", KEXClassicalStr},
-		{"TLS 1.2", "CurveP256", "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", KEXClassicalStr},
-		{"TLS 1.2", "CurveP256", "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", KEXClassicalStr},
-		{"TLS 1.2", "CurveP256", "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256", KEXClassicalStr},
+		{"TLS 1.3", "X25519", "TLS_AES_256_GCM_SHA384", KEXClassicalDeprecated},
+		{"TLS 1.3", "X25519", "TLS_AES_128_GCM_SHA256", KEXClassicalDeprecated},
+		{"TLS 1.3", "X25519", "TLS_CHACHA20_POLY1305_SHA256", KEXClassicalDeprecated},
+		{"TLS 1.2", "CurveP256", "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", KEXClassicalDeprecated},
+		{"TLS 1.2", "CurveP256", "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", KEXClassicalDeprecated},
+		{"TLS 1.2", "CurveP256", "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256", KEXClassicalDeprecated},
+		{"TLS 1.2", "CurveP256", "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", KEXClassicalDeprecated},
+		{"TLS 1.2", "CurveP256", "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", KEXClassicalDeprecated},
+		{"TLS 1.2", "CurveP256", "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256", KEXClassicalDeprecated},
 		{"TLS 1.2", "CurveP384", "TLS_DHE_RSA_WITH_AES_256_GCM_SHA384", KEXClassicalStr},
 		{"TLS 1.2", "CurveP384", "TLS_DHE_RSA_WITH_AES_128_GCM_SHA256", KEXClassicalStr},
 		{"TLS 1.2", "CurveP384", "TLS_DHE_RSA_WITH_CHACHA20_POLY1305_SHA256", KEXClassicalStr},
@@ -804,7 +808,7 @@ func TestGradeTLSKEXClosedAEADAllowlistAndCertPKPriority(t *testing.T) {
 				PublicKeyParam:     "ML-DSA-87",
 				SignatureAlgorithm: "ML-DSA-87",
 			},
-			want: AuthClassicalStr,
+			want: AuthClassicalDeprecated,
 		},
 		{
 			name: "empty_pk_with_mldsa87_param",
@@ -855,7 +859,7 @@ func TestPartialAuthOnlyRequiresVerifiedChain(t *testing.T) {
 					{Position: 0, PublicKeyAlgorithm: tc.certAlg, SignatureAlgorithm: tc.certAlg},
 				},
 			})
-			if g.KEXGrade != KEXClassicalStr || g.AuthGrade != tc.wantAuth || g.ChainAuthGrade != tc.wantAuth {
+			if g.KEXGrade != KEXClassicalDeprecated || g.AuthGrade != tc.wantAuth || g.ChainAuthGrade != tc.wantAuth {
 				t.Fatalf("unexpected component grades: %+v", g)
 			}
 			if g.PQCReadiness != tc.wantReady || g.CNSA2Compliant {
@@ -1220,21 +1224,30 @@ func TestP0GradeCertDelegatesToX509Diag(t *testing.T) {
 			want: AuthClassicalStr,
 		},
 		{
-			name: "ecdsa256_classical_strong",
+			name: "ecdsa256_classical_deprecated",
 			cert: schema.CertRecord{
 				PublicKeyAlgorithm: "ECDSA",
 				PublicKeyBits:      256,
 				SignatureAlgorithm: "ECDSAWithSHA256",
 			},
+			want: AuthClassicalDeprecated,
+		},
+		{
+			name: "ecdsa384_classical_strong",
+			cert: schema.CertRecord{
+				PublicKeyAlgorithm: "ECDSA",
+				PublicKeyBits:      384,
+				SignatureAlgorithm: "ECDSAWithSHA384",
+			},
 			want: AuthClassicalStr,
 		},
 		{
-			name: "ed25519_classical_strong",
+			name: "ed25519_classical_deprecated",
 			cert: schema.CertRecord{
 				PublicKeyAlgorithm: "Ed25519",
 				SignatureAlgorithm: "PUREED25519",
 			},
-			want: AuthClassicalStr,
+			want: AuthClassicalDeprecated,
 		},
 		{
 			name: "rsa1024_classical_weak",

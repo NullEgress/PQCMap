@@ -202,6 +202,13 @@ func buildTableRow(rec *schema.ScanRecord) tableRow {
 				noteParts = append(noteParts, "quic_initial="+q)
 			}
 		}
+		if nt := rec.Grading.NISTTransition; nt != nil && (nt.OverallStatus == "deprecated" || nt.OverallStatus == "disallowed") {
+			if nt.EarliestDisallowAfter != "" {
+				noteParts = append(noteParts, fmt.Sprintf("nist=%s (disallow_after=%s)", nt.OverallStatus, nt.EarliestDisallowAfter))
+			} else {
+				noteParts = append(noteParts, "nist="+nt.OverallStatus)
+			}
+		}
 		if len(rec.Grading.CNSA2Gaps) > 0 {
 			noteParts = append(noteParts, strings.Join(rec.Grading.CNSA2Gaps, "; "))
 		}

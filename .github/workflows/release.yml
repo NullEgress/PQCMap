@@ -22,6 +22,7 @@ jobs:
     outputs:
       tag: ${{ steps.gate.outputs.tag }}
       version: ${{ steps.gate.outputs.version }}
+      pep440_version: ${{ steps.gate.outputs.pep440_version }}
       is_prerelease: ${{ steps.gate.outputs.is_prerelease }}
     steps:
       - name: Validate tag ref before checkout
@@ -100,16 +101,18 @@ jobs:
           GOOS=darwin GOARCH=arm64 go vet ./...
           GOOS=darwin GOARCH=amd64 go vet ./...
           go mod tidy -diff
-          .venv-lint/bin/ruff check analyzer scripts/check_release_drift.py
+          .venv-lint/bin/ruff check analyzer scripts/check_release_drift.py scripts/verify_python_dist.py scripts/render_homebrew_formula.py
           shellcheck --norc -s bash scripts/*.sh lab/configs/mldsa-ca/init-mldsa-ca.sh lab/configs/reverse-proxy/pmtu-check.sh docs/demo/*.sh
 
           VERSION="${TAG#v}"
+          PEP440_VERSION="${VERSION/-rc/rc}"
           IS_PRERELEASE="false"
           if [[ "$TAG" == *-rc* ]]; then
             IS_PRERELEASE="true"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "pep440_version=${PEP440_VERSION}" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
 
   test-go:
@@ -228,6 +231,8 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.validation-gate.outputs.version }}
+          PEP440_VERSION: ${{ needs.validation-gate.outputs.pep440_version }}
+          IS_PRERELEASE: ${{ needs.validation-gate.outputs.is_prerelease }}
         run: |
           set -euo pipefail
           make VERSION="$VERSION" build-all
@@ -254,7 +259,25 @@ jobs:
           .venv-build/bin/pip install --no-cache-dir --require-hashes --only-binary=:all: \
             -r packaging/requirements-build.txt
           .venv-build/bin/pip check
-          .venv-build/bin/python -m build --no-isolation --outdir release-assets analyzer
+          PY_STAGE="$(mktemp -d)"
+          cp -R analyzer/. "$PY_STAGE/"
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            .venv-build/bin/python - "$PY_STAGE/pyproject.toml" "$PEP440_VERSION" <<'PY'
+          import pathlib, re, sys
+          p = pathlib.Path(sys.argv[1])
+          new_ver = sys.argv[2]
+          txt = p.read_text(encoding="utf-8")
+          updated, n = re.subn(r'^version\s*=\s*"[^"]+"$', f'version = "{new_ver}"', txt, count=1, flags=re.MULTILINE)
+          if n != 1:
+              raise SystemExit("failed to rewrite staged pyproject.toml version for pre-release")
+          p.write_text(updated, encoding="utf-8")
+          PY
+          fi
+          (umask 022 && .venv-build/bin/python -m build --no-isolation --outdir release-assets "$PY_STAGE")
+          rm -rf "$PY_STAGE"
+          .venv-build/bin/python scripts/verify_python_dist.py \
+            --dist-dir release-assets \
+            --expected-version "$PEP440_VERSION"
 
       - name: Generate CycloneDX SBOM
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
@@ -290,15 +313,25 @@ jobs:
           print(f"SBOM_OK: cdx_components={len(cdx['components'])}, spdx_packages={len(spdx['packages'])}")
           PY
 
-      - name: Generate SHA256SUMS & GPG signature verification
+      - name: Generate SHA256SUMS, Homebrew formula & GPG signature verification
         shell: bash
         env:
+          TAG: ${{ needs.validation-gate.outputs.tag }}
+          VERSION: ${{ needs.validation-gate.outputs.version }}
           IS_PRERELEASE: ${{ needs.validation-gate.outputs.is_prerelease }}
           GPG_KEY: ${{ secrets.RELEASE_GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
         run: |
           set -euo pipefail
           (cd release-assets && LC_ALL=C sha256sum pqcmap-* pqcmap_cbom-* > SHA256SUMS)
+          .venv-build/bin/python scripts/render_homebrew_formula.py \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --checksums release-assets/SHA256SUMS \
+            --output release-assets/pqcmap.rb
+          chmod 0644 release-assets/pqcmap.rb
+          ruby -c release-assets/pqcmap.rb
+          (cd release-assets && LC_ALL=C sha256sum pqcmap-* pqcmap.rb pqcmap_cbom-* > SHA256SUMS)
           (cd release-assets && sha256sum -c SHA256SUMS)
 
           GPG_WORK="$(mktemp -d)"
@@ -403,6 +436,7 @@ jobs:
         env:
           PY_BIN: ${{ steps.setup-python.outputs.python-path }}
           VERSION: ${{ needs.validation-gate.outputs.version }}
+          PEP440_VERSION: ${{ needs.validation-gate.outputs.pep440_version }}
           ARCHIVE_SUFFIX: ${{ matrix.archive_suffix }}
           BIN_NAME: ${{ matrix.bin_name }}
         run: |
@@ -413,9 +447,9 @@ jobs:
 
           bundle = pathlib.Path("bundle")
           version = os.environ["VERSION"]
-          base_version = version.split("-", 1)[0]
+          pep440_version = os.environ["PEP440_VERSION"]
           target = f"pqcmap-{version}-{os.environ['ARCHIVE_SUFFIX']}"
-          whl_name = f"pqcmap_cbom-{base_version}-py3-none-any.whl"
+          whl_name = f"pqcmap_cbom-{pep440_version}-py3-none-any.whl"
           expected = {}
           for line in (bundle / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
               if not line.strip():
@@ -434,7 +468,7 @@ jobs:
 
           whl_sha = expected[whl_name]
           pathlib.Path("wheel.req").write_text(
-              f"pqcmap-cbom=={base_version} --hash=sha256:{whl_sha}\n",
+              f"pqcmap-cbom=={pep440_version} --hash=sha256:{whl_sha}\n",
               encoding="utf-8",
           )
           PY
@@ -450,18 +484,30 @@ jobs:
           "$PY_BIN" -m venv .venv-smoke
           if [ -x .venv-smoke/bin/pip ]; then
             VENV_PIP=".venv-smoke/bin/pip"
+            VENV_PY=".venv-smoke/bin/python"
             VENV_CBOM=".venv-smoke/bin/pqcmap-cbom"
           else
             VENV_PIP=".venv-smoke/Scripts/pip"
+            VENV_PY=".venv-smoke/Scripts/python"
             VENV_CBOM=".venv-smoke/Scripts/pqcmap-cbom"
           fi
           "$VENV_PIP" install --no-cache-dir --require-hashes --only-binary=:all: \
-            -r packaging/requirements-runtime.txt
+            -r packaging/requirements-runtime.txt \
+            -r packaging/requirements-ast.txt
           "$VENV_PIP" install --no-cache-dir --no-index --find-links bundle --no-deps --require-hashes \
             -r wheel.req
           "$VENV_PIP" check
-          "$VENV_CBOM" --help >/dev/null
-          rm -f wheel.req
+          SMOKE_CWD="$(mktemp -d)"
+          VENV_CBOM_ABS="$(cd "$(dirname "$VENV_CBOM")" && pwd)/$(basename "$VENV_CBOM")"
+          VENV_PY_ABS="$(cd "$(dirname "$VENV_PY")" && pwd)/$(basename "$VENV_PY")"
+          (
+            cd "$SMOKE_CWD"
+            "$VENV_CBOM_ABS" --version | grep -Fq "pqcmap-cbom "
+            "$VENV_CBOM_ABS" --help >/dev/null
+            "$VENV_CBOM_ABS" ast-scan --help >/dev/null
+            "$VENV_PY_ABS" -c "from pqcmap_cbom.nist_policy import default_policy; from pqcmap_cbom.ast_plugin.treesitter_ast import treesitter_available; assert treesitter_available(); assert default_policy().ecc_sub384.disallow_after == '2027-12-31'"
+          )
+          rm -rf "$SMOKE_CWD" wheel.req
 
   attest-and-publish:
     name: Attest Provenance/SBOM & Publish GitHub Release
@@ -538,3 +584,200 @@ jobs:
             --generate-notes \
             "${EXTRA_FLAGS[@]}" \
             release-assets/*
+
+  publish-testpypi:
+    name: Publish Pre-Release to TestPyPI (OIDC)
+    if: startsWith(github.ref, 'refs/tags/v') && needs.validation-gate.outputs.is_prerelease == 'true'
+    needs: [validation-gate, build-and-sbom, smoke-test-artifacts]
+    runs-on: ubuntu-latest
+    environment: testpypi
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+    steps:
+      - name: Download release bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pqcmap-release-assets
+          path: bundle
+
+      - name: Stage Python wheel and sdist only
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p pydist
+          cp bundle/pqcmap_cbom-*.whl bundle/pqcmap_cbom-*.tar.gz pydist/
+
+      - name: Publish pqcmap-cbom to TestPyPI via OIDC Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: pydist/
+          repository-url: https://test.pypi.org/legacy/
+          print-hash: true
+
+  smoke-test-testpypi:
+    name: Verify Live TestPyPI [ast] Install
+    if: startsWith(github.ref, 'refs/tags/v') && needs.validation-gate.outputs.is_prerelease == 'true'
+    needs: [validation-gate, build-and-sbom, publish-testpypi]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout packaging lockfiles
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: packaging
+
+      - name: Download release bundle for wheel hash
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pqcmap-release-assets
+          path: bundle
+
+      - name: Setup Python 3.12
+        id: setup-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: packaging/requirements-*.txt
+
+      - name: Install hash-verified pqcmap-cbom[ast] from TestPyPI in clean /tmp
+        shell: bash
+        env:
+          PY_BIN: ${{ steps.setup-python.outputs.python-path }}
+          PEP440_VERSION: ${{ needs.validation-gate.outputs.pep440_version }}
+        run: |
+          set -euo pipefail
+          "$PY_BIN" - <<'PY'
+          import hashlib, os, pathlib
+          ver = os.environ["PEP440_VERSION"]
+          whl = pathlib.Path("bundle") / f"pqcmap_cbom-{ver}-py3-none-any.whl"
+          if not whl.is_file():
+              raise SystemExit(f"missing {whl}")
+          sha = hashlib.sha256(whl.read_bytes()).hexdigest()
+          pathlib.Path("testpypi.req").write_text(
+              f"pqcmap-cbom=={ver} --hash=sha256:{sha}\n",
+              encoding="utf-8",
+          )
+          PY
+          "$PY_BIN" -m venv .venv-testpypi
+          .venv-testpypi/bin/pip install --no-cache-dir --require-hashes --only-binary=:all: \
+            -r packaging/requirements-runtime.txt \
+            -r packaging/requirements-ast.txt
+          INSTALLED=0
+          for attempt in 1 2 3 4 5; do
+            if .venv-testpypi/bin/pip install --no-cache-dir \
+              --index-url https://test.pypi.org/simple/ \
+              --no-deps --require-hashes --only-binary=:all: \
+              -r testpypi.req; then
+              INSTALLED=1
+              break
+            fi
+            echo "TestPyPI index propagation retry ${attempt}/5..."
+            sleep 15
+          done
+          if [ "$INSTALLED" -ne 1 ]; then
+            echo "ERROR: failed to install pqcmap-cbom==${PEP440_VERSION} from TestPyPI" >&2
+            exit 1
+          fi
+          .venv-testpypi/bin/pip check
+          SMOKE_CWD="$(mktemp -d)"
+          VENV_CBOM_ABS="$(pwd)/.venv-testpypi/bin/pqcmap-cbom"
+          VENV_PY_ABS="$(pwd)/.venv-testpypi/bin/python"
+          (
+            cd "$SMOKE_CWD"
+            "$VENV_CBOM_ABS" --version | grep -Fq "pqcmap-cbom "
+            "$VENV_CBOM_ABS" ast-scan --help >/dev/null
+            "$VENV_PY_ABS" -c "from pqcmap_cbom.nist_policy import default_policy; from pqcmap_cbom.ast_plugin.treesitter_ast import treesitter_available; assert treesitter_available(); assert default_policy().ecc_sub384.disallow_after == '2027-12-31'"
+          )
+          rm -rf "$SMOKE_CWD" testpypi.req
+
+  publish-pypi:
+    name: Publish Stable Release to PyPI (OIDC + PEP 740)
+    if: startsWith(github.ref, 'refs/tags/v') && needs.validation-gate.outputs.is_prerelease != 'true'
+    needs: [validation-gate, build-and-sbom, smoke-test-artifacts, attest-and-publish]
+    runs-on: ubuntu-latest
+    environment: Prod
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+    steps:
+      - name: Download release bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pqcmap-release-assets
+          path: bundle
+
+      - name: Stage Python wheel and sdist only
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p pydist
+          cp bundle/pqcmap_cbom-*.whl bundle/pqcmap_cbom-*.tar.gz pydist/
+
+      - name: Publish pqcmap-cbom to PyPI via OIDC Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: pydist/
+          attestations: true
+          print-hash: true
+
+  publish-homebrew-tap:
+    name: Publish Formula to NullEgress/homebrew-tap-pqcmap
+    if: startsWith(github.ref, 'refs/tags/v') && needs.validation-gate.outputs.is_prerelease != 'true'
+    needs: [validation-gate, build-and-sbom, smoke-test-artifacts, attest-and-publish]
+    runs-on: ubuntu-latest
+    environment: homebrew-tap
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - name: Verify HOMEBREW_TAP_TOKEN secret configured
+        shell: bash
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "ERROR: HOMEBREW_TAP_TOKEN is required in homebrew-tap environment for stable releases" >&2
+            exit 1
+          fi
+
+      - name: Download release bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pqcmap-release-assets
+          path: bundle
+
+      - name: Checkout NullEgress/homebrew-tap-pqcmap
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: NullEgress/homebrew-tap-pqcmap
+          ref: main
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+          persist-credentials: false
+
+      - name: Validate and push Formula/pqcmap.rb
+        shell: bash
+        env:
+          TAG: ${{ needs.validation-gate.outputs.tag }}
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p homebrew-tap/Formula
+          cp bundle/pqcmap.rb homebrew-tap/Formula/pqcmap.rb
+          chmod 0644 homebrew-tap/Formula/pqcmap.rb
+          ruby -c homebrew-tap/Formula/pqcmap.rb
+          cd homebrew-tap
+          git config user.name "pqcmap-release-bot"
+          git config user.email "pqcmap-release-bot@users.noreply.github.com"
+          git add Formula/pqcmap.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "pqcmap ${TAG}"
+            AUTH_B64="$(printf 'x-access-token:%s' "$TAP_TOKEN" | base64 -w0)"
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" push origin main
+          fi

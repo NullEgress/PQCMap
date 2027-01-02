@@ -2337,10 +2337,10 @@ func TestNormalPass2SecondaryWireLimitClearsNegotiatedFields(t *testing.T) {
 			Pass2PQC:       res.Pass2,
 			Certificates:   res.Certs,
 		})
-		if g.KEXGrade != grade.KEXClassicalStr || g.MiddleboxStatus != "none" ||
+		if g.KEXGrade != grade.KEXClassicalDeprecated || g.MiddleboxStatus != "none" ||
 			g.CNSA2Compliant || g.PQCReadiness == grade.ReadinessCNSA20 ||
 			g.PQCReadiness == grade.ReadinessHybridFull || g.PQCReadiness == grade.ReadinessBlockedMB {
-			t.Fatalf("grade.Evaluate = %+v, want KEXGrade=CLASSICAL_STRONG + MiddleboxStatus=none + CNSA2Compliant=false", g)
+			t.Fatalf("grade.Evaluate = %+v, want KEXGrade=CLASSICAL_DEPRECATED + MiddleboxStatus=none + CNSA2Compliant=false", g)
 		}
 	})
 

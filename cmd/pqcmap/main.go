@@ -14,17 +14,41 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/NullEgress/PQCMap/internal/nistpolicy"
 	"github.com/NullEgress/PQCMap/internal/redact"
 	"github.com/NullEgress/PQCMap/internal/scanner"
 	"github.com/NullEgress/PQCMap/internal/target"
 	"github.com/NullEgress/PQCMap/internal/x509diag"
 )
 
-var version = "0.1.1"
+var version = "0.2.0"
+
+func effectiveVersion() string {
+	return effectiveVersionFrom(version, debug.ReadBuildInfo)
+}
+
+func effectiveVersionFrom(baseVersion string, readInfo func() (*debug.BuildInfo, bool)) string {
+	base := strings.TrimSpace(baseVersion)
+	if readInfo != nil {
+		if bi, ok := readInfo(); ok && bi != nil {
+			mv := strings.TrimPrefix(strings.TrimSpace(bi.Main.Version), "v")
+			if mv != "" && mv != "(devel)" {
+				if base == "" || base == "dev" || strings.HasPrefix(mv, base) {
+					return mv
+				}
+			}
+		}
+	}
+	if base != "" {
+		return base
+	}
+	return "dev"
+}
 
 type stringSlice []string
 
@@ -54,7 +78,7 @@ func runCLIWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer, i
 	}
 	switch args[0] {
 	case "version", "--version", "-v":
-		fmt.Fprintf(stdout, "pqcmap %s (%s %s/%s)\n", version, runtime.Version(), runtime.GOOS, runtime.GOARCH)
+		fmt.Fprintf(stdout, "pqcmap %s (%s %s/%s)\n", effectiveVersion(), runtime.Version(), runtime.GOOS, runtime.GOARCH)
 		return 0
 	case "help", "--help", "-h":
 		return runHelp(args[1:], stdout, stderr)
@@ -92,6 +116,8 @@ type scanFlagValues struct {
 	outputPath         string
 	formatSpec         string
 	failOn             string
+	asOf               string
+	nistPolicyPath     string
 	excludes           stringSlice
 }
 
@@ -124,7 +150,9 @@ func newScanFlagSet(v *scanFlagValues, out io.Writer) *flag.FlagSet {
 	fs.StringVar(&v.outputPath, "output", "", "Write scan output atomically to file instead of stdout (default NDJSON)")
 	fs.StringVar(&v.outputPath, "o", "", "Shorthand for --output")
 	fs.StringVar(&v.formatSpec, "format", formatAuto, "Output format: auto|table|json|ndjson (auto: table on TTY, ndjson when piped or -o)")
-	fs.StringVar(&v.failOn, "fail-on", "OFF", "Policy gate exit 2 trigger: OFF|NONE|BLOCKED_MIDDLEBOX|PARTIAL|NON_CNSA2")
+	fs.StringVar(&v.asOf, "as-of", "", "Evaluation UTC date YYYY-MM-DD for NIST transition cutoffs (default: current UTC date)")
+	fs.StringVar(&v.nistPolicyPath, "nist-policy", "", "Optional local JSON file overriding embedded NIST transition cutoffs (O_NOFOLLOW, <=256 KiB)")
+	fs.StringVar(&v.failOn, "fail-on", "OFF", "Policy gate exit 2 trigger: OFF|NONE|BLOCKED_MIDDLEBOX|PARTIAL|NON_CNSA2|NIST_DEPRECATED|NIST_DISALLOWED")
 	return fs
 }
 
@@ -165,6 +193,8 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	outputPath := v.outputPath
 	formatSpec := v.formatSpec
 	failOn := v.failOn
+	asOfRaw := v.asOf
+	nistPolicyPath := v.nistPolicyPath
 	excludes := v.excludes
 	var redactKeySet, redactKeyFileSet bool
 	fs.Visit(func(f *flag.Flag) {
@@ -231,11 +261,28 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	}
 	effectiveFormat := resolveFormat(requestedFormat, outputPath, stdout)
 
+	var asOfTime time.Time
+	if strings.TrimSpace(asOfRaw) != "" {
+		asOfTime, err = nistpolicy.ParseAsOf(asOfRaw)
+		if err != nil {
+			printStderrError(stderr, "%s", err.Error())
+			return 1
+		}
+	}
+	var customNISTPolicy *nistpolicy.Policy
+	if strings.TrimSpace(nistPolicyPath) != "" {
+		customNISTPolicy, err = nistpolicy.LoadFile(nistPolicyPath)
+		if err != nil {
+			printStderrError(stderr, "loading --nist-policy: %s", err.Error())
+			return 1
+		}
+	}
+
 	failMode := strings.ToUpper(strings.TrimSpace(failOn))
 	switch failMode {
-	case "OFF", "NONE", "BLOCKED_MIDDLEBOX", "PARTIAL", "NON_CNSA2":
+	case "OFF", "NONE", "BLOCKED_MIDDLEBOX", "PARTIAL", "NON_CNSA2", "NIST_DEPRECATED", "NIST_DISALLOWED":
 	default:
-		printStderrError(stderr, "invalid --fail-on value %q (allowed: OFF|NONE|BLOCKED_MIDDLEBOX|PARTIAL|NON_CNSA2)", failOn)
+		printStderrError(stderr, "invalid --fail-on value %q (allowed: OFF|NONE|BLOCKED_MIDDLEBOX|PARTIAL|NON_CNSA2|NIST_DEPRECATED|NIST_DISALLOWED)", failOn)
 		return 1
 	}
 	// Active policy gates require Pass-2 PQC probing to avoid fail-open exits.
@@ -299,10 +346,11 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		scanID = fmt.Sprintf("scan-%s-%s", time.Now().UTC().Format("20060102T150405Z"), hex.EncodeToString(rnd[:]))
 	}
 
+	ver := effectiveVersion()
 	cfg := scanner.Config{
 		ScanID:             scanID,
-		ScannerVersion:     version,
-		UserAgent:          scanner.DefaultUserAgent(version),
+		ScannerVersion:     ver,
+		UserAgent:          scanner.DefaultUserAgent(ver),
 		ProbePQC:           probePQC,
 		IncludePEM:         includePEM,
 		Rate:               rate,
@@ -318,6 +366,8 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		IncludeSystemRoots: includeSystemRoots,
 		RootCAs:            roots,
 		Exclusions:         excl,
+		AsOf:               asOfTime,
+		NISTPolicy:         customNISTPolicy,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -365,9 +415,10 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		if redactor != nil {
 			displayScanID = redactor.Token(scanID)
 		}
-		fmt.Fprintf(stderr, "pqcmap scan_id=%s total=%d cnsa2_ready=%d hybrid_full=%d partial_kex=%d partial_auth=%d none=%d blocked_mb=%d errors=%d\n",
+		fmt.Fprintf(stderr, "pqcmap scan_id=%s total=%d cnsa2_ready=%d hybrid_full=%d partial_kex=%d partial_auth=%d none=%d blocked_mb=%d nist_deprecated=%d nist_disallowed=%d errors=%d\n",
 			sanitizeTerminalCell(displayScanID), summary.Total, summary.CNSA2Ready, summary.HybridNISTFull,
-			summary.PartialKEXOnly, summary.PartialAuthOnly, summary.None, summary.BlockedMiddlebox, summary.Errors)
+			summary.PartialKEXOnly, summary.PartialAuthOnly, summary.None, summary.BlockedMiddlebox,
+			summary.NISTDeprecated, summary.NISTDisallowed, summary.Errors)
 	}
 
 	if shouldFailGate(failMode, summary) {
@@ -386,6 +437,10 @@ func shouldFailGate(mode string, s scanner.Summary) bool {
 		return s.PartialOrNone > 0 || s.Errors > 0
 	case "NON_CNSA2":
 		return s.NonCNSA2 > 0 || s.Errors > 0
+	case "NIST_DEPRECATED":
+		return s.NISTDeprecated > 0 || s.NISTDisallowed > 0 || s.Errors > 0
+	case "NIST_DISALLOWED":
+		return s.NISTDisallowed > 0 || s.Errors > 0
 	default:
 		return false
 	}

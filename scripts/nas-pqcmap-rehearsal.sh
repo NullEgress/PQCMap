@@ -30,6 +30,14 @@ REQUIRED_TRACKED_FILES=(
   "go.mod"
   "go.sum"
   "analyzer/pyproject.toml"
+  "analyzer/MANIFEST.in"
+  "analyzer/README.md"
+  "analyzer/LICENSE"
+  "packaging/nist-transition-policy.json"
+  "internal/nistpolicy/nist-transition-policy.json"
+  "analyzer/src/pqcmap_cbom/policies/nist-transition-policy.json"
+  "scripts/verify_python_dist.py"
+  "scripts/render_homebrew_formula.py"
   "packaging/requirements-build.txt"
   "packaging/requirements-runtime.txt"
   "packaging/requirements-ast.txt"
@@ -541,7 +549,7 @@ if [ "$pkg_count" -lt 19 ]; then
 fi
 
 echo "[rehearsal 3/10] Ruff, bash -n, & ShellCheck..."
-/opt/venv-test/bin/ruff check analyzer/ scripts/check_release_drift.py
+/opt/venv-test/bin/ruff check analyzer/ scripts/check_release_drift.py scripts/verify_python_dist.py scripts/render_homebrew_formula.py
 bash -n scripts/*.sh docs/demo/*.sh lab/configs/mldsa-ca/init-mldsa-ca.sh lab/configs/reverse-proxy/pmtu-check.sh
 shellcheck --norc -s bash scripts/*.sh docs/demo/*.sh lab/configs/mldsa-ca/init-mldsa-ca.sh lab/configs/reverse-proxy/pmtu-check.sh
 
@@ -697,6 +705,7 @@ if [ ! -s "/tmp/bundle/pqcmap_cbom-${VERSION}-py3-none-any.whl" ] || [ ! -s "/tm
   echo "error: expected wheel and sdist missing in /tmp/bundle" >&2
   exit 1
 fi
+/opt/venv-build/bin/python scripts/verify_python_dist.py --dist-dir /tmp/bundle --expected-version "$VERSION"
 /opt/venv-test/bin/python - "$VERSION" <<'PYEOF'
 import pathlib
 import stat
@@ -770,10 +779,20 @@ if not isinstance(packages, list) or len(packages) == 0:
     raise SystemExit("SPDX SBOM contains zero packages")
 PYEOF
 
-echo "[rehearsal 9/10] SHA256SUMS + ephemeral loopback GPG signing, verification & tamper rejection..."
+echo "[rehearsal 9/10] SHA256SUMS + Homebrew formula syntax + ephemeral loopback GPG signing..."
 (
   cd /tmp/bundle &&
-    LC_ALL=C sha256sum pqcmap-* pqcmap_cbom-* > SHA256SUMS &&
+    LC_ALL=C sha256sum pqcmap-* pqcmap_cbom-* > SHA256SUMS
+)
+/opt/venv-test/bin/python scripts/render_homebrew_formula.py \
+  --version "$VERSION" \
+  --checksums /tmp/bundle/SHA256SUMS \
+  --output /tmp/bundle/pqcmap.rb
+chmod 0644 /tmp/bundle/pqcmap.rb
+ruby -c /tmp/bundle/pqcmap.rb
+(
+  cd /tmp/bundle &&
+    LC_ALL=C sha256sum pqcmap-* pqcmap.rb pqcmap_cbom-* > SHA256SUMS &&
     sha256sum -c SHA256SUMS
 )
 mkdir -m 0700 /tmp/gpg-gen /tmp/gpg-use
@@ -849,9 +868,50 @@ PYEOF
   --require-hashes \
   --only-binary=:all: \
   -r /opt/packaging/requirements-runtime.txt \
+  -r /opt/packaging/requirements-ast.txt \
   -r /tmp/wheel-smoke.req
 /tmp/venv-smoke/bin/pip check
-/tmp/venv-smoke/bin/pqcmap-cbom --help >/dev/null
+(
+  cd /tmp &&
+    /tmp/venv-smoke/bin/pqcmap-cbom --version | grep -Fq "pqcmap-cbom ${VERSION}" &&
+    /tmp/venv-smoke/bin/pqcmap-cbom --help >/dev/null &&
+    /tmp/venv-smoke/bin/pqcmap-cbom ast-scan --help >/dev/null &&
+    /tmp/venv-smoke/bin/python -c '
+import io, json
+from pqcmap_cbom.ast_plugin.treesitter_ast import treesitter_available
+from pqcmap_cbom.correlate import correlate_scan
+from pqcmap_cbom.db import connect
+from pqcmap_cbom.export_cbom import export_cyclonedx
+from pqcmap_cbom.ingest_wire import ingest_wire_stream
+from pqcmap_cbom.nist_policy import default_policy
+from pqcmap_cbom.report import build_report_payload, render_html
+from pqcmap_cbom.risk import assess_risks
+assert treesitter_available(), "missing tree-sitter in [ast] smoke"
+pol = default_policy()
+assert pol.ecc_sub384.disallow_after == "2027-12-31"
+con = connect(":memory:")
+rec = {
+    "schema_version": "pqcmap.scan.v1",
+    "scan_id": "smoke-1",
+    "scanned_at": "2027-06-01T00:00:00Z",
+    "scanner_version": "0.2.0",
+    "endpoint_key": "tls://smoke.example.com:443",
+    "target": {"host": "smoke.example.com", "port": 443, "protocol": "tls"},
+    "pass1_classical": {"status": "ok", "duration_ms": 1, "tls": {"version": "TLS 1.3", "cipher_suite": "TLS_AES_256_GCM_SHA384", "curve_id": "X25519", "chain_verified": True}},
+    "pass2_pqc": {"status": "ok", "duration_ms": 2, "negotiated_version": "TLS 1.3", "negotiated_cipher_suite": "TLS_AES_256_GCM_SHA384", "negotiated_curve_id": "X25519MLKEM768", "middlebox_verdict": "none"},
+    "certificates": [{"position": 0, "sha256": "sha256:" + "a"*64, "spki_sha256": "sha256:" + "b"*64, "subject": "CN=smoke.example.com", "issuer": "CN=CA", "serial_hex": "01", "not_before": "2026-01-01T00:00:00Z", "not_after": "2028-01-01T00:00:00Z", "public_key_algorithm": "ECDSA", "public_key_bits": 256, "public_key_param": "P-256", "signature_algorithm": "ECDSA-SHA256"}],
+    "grading": {"kex_grade": "HYBRID_NIST", "auth_grade": "CLASSICAL_DEPRECATED", "chain_auth_grade": "CLASSICAL_DEPRECATED", "pqc_readiness": "PARTIAL_KEX_ONLY", "cnsa2_compliant": False, "cnsa2_gaps": ["demo"], "middlebox_status": "none"},
+}
+ingest_wire_stream(con, io.StringIO(json.dumps(rec) + "\n"), "smoke.ndjson")
+correlate_scan(con, "smoke-1")
+assess_risks(con, "smoke-1", as_of="2027-06-01")
+export_cyclonedx(con, "smoke-1", spec_version="1.7")
+html = render_html(build_report_payload(con, "smoke-1"))
+assert "NIST Cryptographic Algorithm Transition Timelines" in html
+con.close()
+print("CLEAN_TMP_AST_SMOKE_PASS")
+'
+)
 rm -rf /tmp/venv-smoke /tmp/wheel-smoke.req
 
 host_arch="$(uname -m)"

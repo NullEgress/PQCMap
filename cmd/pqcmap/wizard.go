@@ -76,7 +76,7 @@ func runWizard(args []string, stdin io.Reader, stdout, stderr io.Writer, isTTY b
 	}
 
 	br := bufio.NewReader(stdin)
-	fmt.Fprintf(stdout, "pqcmap %s — Interactive Guided Scan Builder\n", version)
+	fmt.Fprintf(stdout, "pqcmap %s — Interactive Guided Scan Builder\n", effectiveVersion())
 	fmt.Fprintln(stdout, "Press Enter to accept defaults shown in [brackets]. Press Ctrl-C to cancel.")
 	fmt.Fprintln(stdout)
 

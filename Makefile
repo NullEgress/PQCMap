@@ -1,4 +1,4 @@
-VERSION ?= 0.1.1
+VERSION ?= 0.2.0
 GO ?= go
 GOTOOLCHAIN ?= local
 LDFLAGS := -s -w -X "main.version=$(VERSION)"
@@ -38,7 +38,7 @@ vet:
 	GOTOOLCHAIN=$(GOTOOLCHAIN) $(GO) mod tidy -diff
 
 lint: vet
-	$(RUFF) check analyzer scripts/check_release_drift.py
+	$(RUFF) check analyzer scripts/check_release_drift.py scripts/verify_python_dist.py scripts/render_homebrew_formula.py
 	shellcheck --norc -s bash scripts/*.sh lab/configs/mldsa-ca/init-mldsa-ca.sh lab/configs/reverse-proxy/pmtu-check.sh docs/demo/*.sh
 	$(PYTHON) scripts/check_release_drift.py
 

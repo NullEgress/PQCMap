@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NullEgress/PQCMap/internal/nistpolicy"
 	"github.com/NullEgress/PQCMap/internal/safefile"
 	"github.com/NullEgress/PQCMap/internal/schema"
 )
@@ -695,12 +696,30 @@ func SelectVerifiedChain(chains [][]*x509.Certificate) []*x509.Certificate {
 // Canonical certificate authentication strength rank levels shared across x509diag,
 // tlsprobe/quicprobe chain selection, and internal/grade.
 const (
-	StrengthUnknown         = 0
-	StrengthClassicalWeak   = 1
-	StrengthClassicalStrong = 2
-	StrengthPQCNIST         = 3
-	StrengthCNSA20          = 4
+	StrengthUnknown             = 0
+	StrengthClassicalWeak       = 1
+	StrengthClassicalDeprecated = 2
+	StrengthClassicalStrong     = 3
+	StrengthPQCNIST             = 4
+	StrengthCNSA20              = 5
 )
+
+func gradeToStrengthRank(g string) int {
+	switch g {
+	case nistpolicy.GradeCNSA20:
+		return StrengthCNSA20
+	case nistpolicy.GradePQCNIST:
+		return StrengthPQCNIST
+	case nistpolicy.GradeClassicalStrong:
+		return StrengthClassicalStrong
+	case nistpolicy.GradeClassicalDeprecated:
+		return StrengthClassicalDeprecated
+	case nistpolicy.GradeClassicalWeak:
+		return StrengthClassicalWeak
+	default:
+		return StrengthUnknown
+	}
+}
 
 // ChainStrengthRank returns the minimum CertStrengthRank across all certificates in chain.
 func ChainStrengthRank(chain []*x509.Certificate) int {
@@ -717,84 +736,33 @@ func ChainStrengthRank(chain []*x509.Certificate) int {
 	return weakest
 }
 
-// SigStrengthRank scores an X.509 signature algorithm name against a closed positive
-// allowlist from StrengthUnknown (0) to StrengthCNSA20 (4).
-func SigStrengthRank(sig string) int {
-	sigUpper := strings.ToUpper(strings.TrimSpace(sig))
-	switch sigUpper {
-	case "ML-DSA-87", "MLDSA87":
-		return StrengthCNSA20
-	case "ML-DSA-65", "MLDSA65", "ML-DSA-44", "MLDSA44":
-		return StrengthPQCNIST
-	case "SHA256WITHRSA", "SHA384WITHRSA", "SHA512WITHRSA",
-		"SHA256-RSA", "SHA384-RSA", "SHA512-RSA",
-		"SHA256WITHRSAPSS", "SHA384WITHRSAPSS", "SHA512WITHRSAPSS",
-		"SHA256-RSAPSS", "SHA384-RSAPSS", "SHA512-RSAPSS",
-		"ECDSAWITHSHA256", "ECDSAWITHSHA384", "ECDSAWITHSHA512",
-		"ECDSA-SHA256", "ECDSA-SHA384", "ECDSA-SHA512",
-		"PUREED25519", "ED25519":
-		return StrengthClassicalStrong
-	case "MD2WITHRSA", "MD5WITHRSA", "MD2-RSA", "MD5-RSA",
-		"SHA1WITHRSA", "SHA1-RSA", "SHA-1WITHRSA",
-		"DSAWITHSHA1", "DSA-SHA1", "DSAWITHSHA256", "DSA-SHA256",
-		"ECDSAWITHSHA1", "ECDSA-SHA1", "ECDSA-SHA-1":
-		return StrengthClassicalWeak
-	default:
-		if strings.Contains(sigUpper, "MD2") || strings.Contains(sigUpper, "MD5") ||
-			strings.Contains(sigUpper, "SHA1") || strings.Contains(sigUpper, "SHA-1") ||
-			strings.HasPrefix(sigUpper, "DSA") {
-			return StrengthClassicalWeak
-		}
-		return StrengthUnknown
+// SigStrengthRankAt scores an X.509 signature algorithm name against pol at asOf.
+func SigStrengthRankAt(sig string, pol *nistpolicy.Policy, asOf time.Time) int {
+	if pol == nil {
+		pol = nistpolicy.Default()
 	}
+	return gradeToStrengthRank(pol.EvalSigAlgo(sig, asOf).Grade)
+}
+
+// SigStrengthRank scores an X.509 signature algorithm name against the default NIST policy
+// at the current UTC date from StrengthUnknown (0) to StrengthCNSA20 (5).
+func SigStrengthRank(sig string) int {
+	return SigStrengthRankAt(sig, nistpolicy.Default(), time.Time{})
+}
+
+// CertRecordStrengthRankAt scores one schema.CertRecord as min(publicKeyRank, signatureRank)
+// against pol at asOf.
+func CertRecordStrengthRankAt(c schema.CertRecord, pol *nistpolicy.Policy, asOf time.Time) int {
+	if pol == nil {
+		pol = nistpolicy.Default()
+	}
+	return gradeToStrengthRank(pol.EvalCert(c, asOf).Grade)
 }
 
 // CertRecordStrengthRank scores one schema.CertRecord as min(publicKeyRank, signatureRank)
-// using a closed positive allowlist from StrengthUnknown (0) to StrengthCNSA20 (4).
+// using the default NIST policy at the current UTC date from StrengthUnknown (0) to StrengthCNSA20 (5).
 func CertRecordStrengthRank(c schema.CertRecord) int {
-	pk := strings.ToUpper(strings.TrimSpace(c.PublicKeyAlgorithm))
-	param := strings.ToUpper(strings.TrimSpace(c.PublicKeyParam))
-	sigRank := SigStrengthRank(c.SignatureAlgorithm)
-
-	pkRank := StrengthUnknown
-	switch pk {
-	case "ML-DSA-87":
-		pkRank = StrengthCNSA20
-	case "ML-DSA-65", "ML-DSA-44":
-		pkRank = StrengthPQCNIST
-	case "RSA":
-		if c.PublicKeyBits <= 0 {
-			pkRank = StrengthUnknown
-		} else if c.PublicKeyBits < 2048 {
-			pkRank = StrengthClassicalWeak
-		} else {
-			pkRank = StrengthClassicalStrong
-		}
-	case "ECDSA":
-		if c.PublicKeyBits <= 0 {
-			pkRank = StrengthUnknown
-		} else if c.PublicKeyBits < 256 {
-			pkRank = StrengthClassicalWeak
-		} else {
-			pkRank = StrengthClassicalStrong
-		}
-	case "ED25519":
-		pkRank = StrengthClassicalStrong
-	case "DSA":
-		pkRank = StrengthClassicalWeak
-	case "", "UNKNOWN", "UNKNOWNPUBLICKEYALGORITHM", "ML-DSA":
-		switch param {
-		case "ML-DSA-87":
-			pkRank = StrengthCNSA20
-		case "ML-DSA-65", "ML-DSA-44":
-			pkRank = StrengthPQCNIST
-		default:
-			pkRank = StrengthUnknown
-		}
-	default:
-		pkRank = StrengthUnknown
-	}
-	return min(pkRank, sigRank)
+	return CertRecordStrengthRankAt(c, nistpolicy.Default(), time.Time{})
 }
 
 // CertStrengthRank scores one parsed *x509.Certificate from StrengthUnknown (0) to

@@ -1,0 +1,8 @@
+include LICENSE
+include README.md
+include pyproject.toml
+recursive-include src/pqcmap_cbom/policies *.json
+recursive-include src/pqcmap_cbom/schemas *.json
+recursive-include src/pqcmap_cbom/templates *.j2
+prune tests
+global-exclude *.pyc __pycache__ *.duckdb* *.db* *.key *.pem .env*

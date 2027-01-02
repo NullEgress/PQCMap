@@ -4,26 +4,16 @@ from __future__ import annotations
 
 import duckdb
 
-from pqcmap_cbom.crypto_norm import ALLOWED_MIDDLEBOX_VERDICTS
+from pqcmap_cbom.crypto_norm import (
+    ALLOWED_MIDDLEBOX_VERDICTS,
+    AUTH_GRADE_RANK,
+    KEX_GRADE_RANK,
+)
 from pqcmap_cbom.db import resolve_scan_id
 from pqcmap_cbom.redact import Redactor
 
-KEX_RANK = {
-    "CNSA_2_0": 4,
-    "HYBRID_NIST": 3,
-    "HYBRID_NON_NIST": 2,
-    "CLASSICAL_STRONG": 1,
-    "CLASSICAL_WEAK": 0,
-    "UNKNOWN": -1,
-}
-
-AUTH_RANK = {
-    "CNSA_2_0": 4,
-    "PQC_NIST": 3,
-    "CLASSICAL_STRONG": 1,
-    "CLASSICAL_WEAK": 0,
-    "UNKNOWN": -1,
-}
+KEX_RANK = dict(KEX_GRADE_RANK)
+AUTH_RANK = dict(AUTH_GRADE_RANK)
 
 READINESS_RANK = {
     "CNSA_2_0_READY": 5,

@@ -13,13 +13,18 @@ import duckdb
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from pqcmap_cbom.crypto_norm import (
+    ALLOWED_AUTH_GRADES,
     ALLOWED_CHAIN_DIAGNOSTICS,
+    ALLOWED_KEX_GRADES,
     ALLOWED_MATCH_REASONS,
     ALLOWED_MIDDLEBOX_VERDICTS,
+    ALLOWED_READINESS,
     KNOWN_TLS_KEX_GROUPS,
     MIDDLEBOX_RECOMMENDED_ACTIONS,
     TLS_BEARING_PROTOCOLS,
     redact_ssh_algo,
+    sanitize_nist_date,
+    sanitize_nist_status,
 )
 from pqcmap_cbom.diff import diff_scans
 
@@ -32,23 +37,9 @@ _ALLOWED_QUIC_INT_KEYS: frozenset[str] = frozenset(
 _ALLOWED_QUIC_BOOL_KEYS: frozenset[str] = frozenset(
     {"reverse_order_verified", "control_probe_first"}
 )
-_ALLOWED_KEX_GRADES: frozenset[str] = frozenset(
-    {"CNSA_2_0", "HYBRID_NIST", "HYBRID_NON_NIST", "CLASSICAL_STRONG", "CLASSICAL_WEAK", "UNKNOWN"}
-)
-_ALLOWED_AUTH_GRADES: frozenset[str] = frozenset(
-    {"CNSA_2_0", "PQC_NIST", "CLASSICAL_STRONG", "CLASSICAL_WEAK", "UNKNOWN"}
-)
-_ALLOWED_READINESS: frozenset[str] = frozenset(
-    {
-        "CNSA_2_0_READY",
-        "HYBRID_NIST_FULL",
-        "PARTIAL_KEX_ONLY",
-        "PARTIAL_AUTH_ONLY",
-        "NONE",
-        "BLOCKED_MIDDLEBOX",
-        "ERROR",
-    }
-)
+_ALLOWED_KEX_GRADES = ALLOWED_KEX_GRADES
+_ALLOWED_AUTH_GRADES = ALLOWED_AUTH_GRADES
+_ALLOWED_READINESS = ALLOWED_READINESS
 _ALLOWED_TIERS: frozenset[str] = frozenset({"CRITICAL", "HIGH", "MEDIUM", "LOW"})
 _ALLOWED_CORR_STATUSES: frozenset[str] = frozenset(
     {
@@ -117,6 +108,9 @@ def _recommended_action(
     mb: str,
     chain_diags: list[str],
     corr_status: str,
+    nist_status: str = "",
+    nist_disallow_after: str = "",
+    nist_hybrid_exception: bool = False,
 ) -> str:
     """Return a deterministic, closed plain-English action with zero raw user text."""
     mb_action = MIDDLEBOX_RECOMMENDED_ACTIONS.get(mb)
@@ -138,6 +132,12 @@ def _recommended_action(
         )
     if ready == "PARTIAL_KEX_ONLY":
         if proto_norm == "ssh":
+            if nist_status in {"deprecated", "disallowed"} and nist_disallow_after == "2027-12-31":
+                return (
+                    "RFC 10042 hybrid SSH KEX stays NIST-acceptable past 2027 (SP 800-56C/135); "
+                    "migrate standalone Ed25519/P-256 host keys to ECDSA P-384 or RSA-3072+ "
+                    "before Dec 31, 2027 while tracking ML-DSA SSH host-key standardization."
+                )
             return (
                 "Hybrid SSH KEX mitigates HNDL today; track OpenSSH post-quantum host-key "
                 "standardization and register this host in inventory."
@@ -146,6 +146,12 @@ def _recommended_action(
             return (
                 "Fix certificate chain verification issues (see diagnostics) and plan "
                 "migration from classical certs to an ML-DSA-87 PKI."
+            )
+        if nist_status in {"deprecated", "disallowed"} and nist_disallow_after == "2027-12-31":
+            return (
+                "Hybrid ML-KEM KEX stays NIST-acceptable past 2027 (SP 800-56C/135), but "
+                "standalone <384-bit ECC certificates (P-256/Ed25519) are disallowed after "
+                "Dec 31, 2027; migrate certs to ML-DSA-87 or interim P-384/RSA-3072."
             )
         return (
             "Hybrid KEX mitigates passive HNDL today; schedule certificate authority "
@@ -159,8 +165,14 @@ def _recommended_action(
     if ready == "NONE":
         if proto_norm == "ssh":
             return (
-                "Upgrade OpenSSH to 9.9+/10.x and enable mlkem768x25519-sha256 "
-                "in sshd_config KexAlgorithms."
+                "Upgrade OpenSSH to 9.9+/10.x and enable mlkem768x25519-sha256 (RFC 10042, "
+                "NIST-acceptable under SP 800-56C/135) and rotate <384-bit ECC host keys."
+            )
+        if nist_status in {"deprecated", "disallowed"} and nist_disallow_after == "2027-12-31":
+            return (
+                "Replace NIST-deprecated standalone <384-bit ECC (X25519/P-256/Ed25519, "
+                "disallowed after Dec 31, 2027) with TLS 1.3 X25519MLKEM768/SecP384r1MLKEM1024 "
+                "and migrate certificates to ML-DSA-87 or interim P-384/RSA-3072."
             )
         return (
             "Enable TLS 1.3 with hybrid ML-KEM key exchange first to stop HNDL "
@@ -291,13 +303,23 @@ def build_report_payload(
             return raw
         return raw if raw in allowed else redactor.token(raw)
 
-    risks: dict[str, tuple[str, int]] = {}
-    for ep, tier, score in con.execute(
-        "SELECT endpoint_key, hndl_tier, hndl_score FROM risk_assessments "
-        "WHERE scan_id = ? ORDER BY assessed_at ASC",
-        [scan_id],
-    ).fetchall():
-        risks[ep] = (tier, int(score))
+    risk_cols = {row[1] for row in con.execute("PRAGMA table_info('risk_assessments')").fetchall()}
+    has_risk_nist = {"nist_status", "nist_disallow_after"}.issubset(risk_cols)
+    risks: dict[str, tuple[str, int, str, str]] = {}
+    if has_risk_nist:
+        for ep, tier, score, r_nist_st, r_nist_dis in con.execute(
+            "SELECT endpoint_key, hndl_tier, hndl_score, nist_status, nist_disallow_after "
+            "FROM risk_assessments WHERE scan_id = ? ORDER BY assessed_at ASC",
+            [scan_id],
+        ).fetchall():
+            risks[ep] = (tier, int(score), str(r_nist_st or ""), str(r_nist_dis or ""))
+    else:
+        for ep, tier, score in con.execute(
+            "SELECT endpoint_key, hndl_tier, hndl_score FROM risk_assessments "
+            "WHERE scan_id = ? ORDER BY assessed_at ASC",
+            [scan_id],
+        ).fetchall():
+            risks[ep] = (tier, int(score), "", "")
 
     cbom_meta: dict[tuple[str, str], tuple[str | None, str | None]] = {}
     for c_imp, c_ref, c_name, c_locs in con.execute(
@@ -368,48 +390,53 @@ def build_report_payload(
         leaf_certs[c_ep] = (c_algo, c_bits, c_param, c_spki)
 
     wire_cols = {row[1] for row in con.execute("PRAGMA table_info('wire_observations')").fetchall()}
-    has_diag_quic = {"chain_diagnostics_json", "quic_info_json"}.issubset(wire_cols)
-    has_ssh_cols = {"ssh_host_key_algo", "ssh_host_key_sha256"}.issubset(wire_cols)
-    if has_diag_quic and has_ssh_cols:
-        wire_sql = """
+    has_diag = {"chain_diagnostics_json", "quic_info_json"}.issubset(wire_cols)
+    has_ssh = {"ssh_host_key_algo", "ssh_host_key_sha256"}.issubset(wire_cols)
+    has_nist = "nist_overall_status" in wire_cols
+    wire_base_rows = con.execute(
+        """
         SELECT endpoint_key, protocol, tls_version, pass1_kex, pass2_kex, kex_grade,
-               auth_grade, chain_auth_grade, pqc_readiness, cnsa2_compliant, middlebox_verdict,
-               chain_diagnostics_json, quic_info_json, ssh_host_key_algo, ssh_host_key_sha256
+               auth_grade, chain_auth_grade, pqc_readiness, cnsa2_compliant, middlebox_verdict
         FROM wire_observations
         WHERE scan_id = ?
         ORDER BY endpoint_key ASC
-        """
-    elif has_diag_quic:
-        wire_sql = """
-        SELECT endpoint_key, protocol, tls_version, pass1_kex, pass2_kex, kex_grade,
-               auth_grade, chain_auth_grade, pqc_readiness, cnsa2_compliant, middlebox_verdict,
-               chain_diagnostics_json, quic_info_json,
-               NULL AS ssh_host_key_algo, NULL AS ssh_host_key_sha256
-        FROM wire_observations
-        WHERE scan_id = ?
-        ORDER BY endpoint_key ASC
-        """
-    elif has_ssh_cols:
-        wire_sql = """
-        SELECT endpoint_key, protocol, tls_version, pass1_kex, pass2_kex, kex_grade,
-               auth_grade, chain_auth_grade, pqc_readiness, cnsa2_compliant, middlebox_verdict,
-               '[]' AS chain_diagnostics_json, '{}' AS quic_info_json,
-               ssh_host_key_algo, ssh_host_key_sha256
-        FROM wire_observations
-        WHERE scan_id = ?
-        ORDER BY endpoint_key ASC
-        """
-    else:
-        wire_sql = """
-        SELECT endpoint_key, protocol, tls_version, pass1_kex, pass2_kex, kex_grade,
-               auth_grade, chain_auth_grade, pqc_readiness, cnsa2_compliant, middlebox_verdict,
-               '[]' AS chain_diagnostics_json, '{}' AS quic_info_json,
-               NULL AS ssh_host_key_algo, NULL AS ssh_host_key_sha256
-        FROM wire_observations
-        WHERE scan_id = ?
-        ORDER BY endpoint_key ASC
-        """
-    wire_rows = con.execute(wire_sql, [scan_id]).fetchall()
+        """,
+        [scan_id],
+    ).fetchall()
+    diag_map: dict[str, tuple[str | None, str | None]] = {}
+    if has_diag:
+        for ep, dj, qj in con.execute(
+            "SELECT endpoint_key, chain_diagnostics_json, quic_info_json "
+            "FROM wire_observations WHERE scan_id = ?",
+            [scan_id],
+        ).fetchall():
+            diag_map[ep] = (dj, qj)
+    ssh_map: dict[str, tuple[str | None, str | None]] = {}
+    if has_ssh:
+        for ep, hk_a, hk_s in con.execute(
+            "SELECT endpoint_key, ssh_host_key_algo, ssh_host_key_sha256 "
+            "FROM wire_observations WHERE scan_id = ?",
+            [scan_id],
+        ).fetchall():
+            ssh_map[ep] = (hk_a, hk_s)
+    nist_map: dict[str, tuple[str | None, str | None, str | None, str | None, bool | None]] = {}
+    if has_nist:
+        for ep, nk, nc, no, nd, nh in con.execute(
+            "SELECT endpoint_key, nist_kex_status, nist_chain_auth_status, "
+            "nist_overall_status, nist_disallow_after, nist_hybrid_exception "
+            "FROM wire_observations WHERE scan_id = ?",
+            [scan_id],
+        ).fetchall():
+            nist_map[ep] = (nk, nc, no, nd, nh)
+    wire_rows = [
+        (
+            *base,
+            *(diag_map.get(base[0], ("[]", "{}"))),
+            *(ssh_map.get(base[0], (None, None))),
+            *(nist_map.get(base[0], (None, None, None, None, None))),
+        )
+        for base in wire_base_rows
+    ]
 
     readiness_counts: dict[str, int] = {}
     risk_counts: dict[str, int] = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0}
@@ -419,6 +446,8 @@ def build_report_payload(
     blocked_mb = 0
     tls13_hybrid = 0
     cnsa2_auth = 0
+    nist_deprecated = 0
+    nist_disallowed = 0
 
     if wire_rows:
         missing = [r[0] for r in wire_rows if r[0] not in risks]
@@ -450,8 +479,19 @@ def build_report_payload(
         quic_json,
         ssh_hk_algo,
         ssh_hk_sha,
+        w_nist_kex,
+        w_nist_chain,
+        w_nist_overall,
+        w_nist_disallow,
+        w_nist_hyb_exc,
     ) in wire_rows:
-        tier, score = risks[ep]
+        tier, score, r_nist_st, r_nist_dis = risks[ep]
+        eff_nist_status = r_nist_st or str(w_nist_overall or "")
+        eff_nist_disallow = r_nist_dis or str(w_nist_disallow or "")
+        if eff_nist_status == "deprecated":
+            nist_deprecated += 1
+        elif eff_nist_status == "disallowed":
+            nist_disallowed += 1
         proto_norm = (proto or "").strip().lower()
         tier_out = r_enum(tier, _ALLOWED_TIERS)
         ready_out = r_enum(ready, _ALLOWED_READINESS)
@@ -541,6 +581,11 @@ def build_report_payload(
         tls_ver_out = r_enum(tls_ver, _ALLOWED_TLS_VERSIONS)
         corr_out = r_enum(ep_corr.get(ep, "uncorrelated"), _ALLOWED_CORR_STATUSES)
         mb_out = r_enum(mb or "none", ALLOWED_MIDDLEBOX_VERDICTS)
+        nist_st_out = sanitize_nist_status(eff_nist_status, redactor)
+        nist_kex_out = sanitize_nist_status(w_nist_kex, redactor)
+        nist_chain_out = sanitize_nist_status(w_nist_chain, redactor)
+        nist_dis_out = sanitize_nist_date(eff_nist_disallow, redactor, allow_immediate=True)
+        nist_hyb_bool = bool(w_nist_hyb_exc)
 
         endpoints.append(
             {
@@ -560,12 +605,20 @@ def build_report_payload(
                 "chain_diagnostics": chain_diags,
                 "quic_info": quic_info,
                 "spki_sha256": spki_out,
+                "nist_status": nist_st_out,
+                "nist_kex_status": nist_kex_out,
+                "nist_chain_auth_status": nist_chain_out,
+                "nist_disallow_after": nist_dis_out,
+                "nist_hybrid_exception": nist_hyb_bool,
                 "recommended_action": _recommended_action(
                     proto_norm=proto_norm,
                     ready=ready_out,
                     mb=mb_out,
                     chain_diags=chain_diags,
                     corr_status=corr_out,
+                    nist_status=nist_st_out,
+                    nist_disallow_after=nist_dis_out,
+                    nist_hybrid_exception=nist_hyb_bool,
                 ),
             }
         )
@@ -653,6 +706,8 @@ def build_report_payload(
             "dormant_disk_crypto": dormant_count,
             "unverified_single_scan": unverified_count,
             "excluded_non_server": excluded_count,
+            "nist_deprecated": nist_deprecated,
+            "nist_disallowed": nist_disallowed,
             "readiness_counts": readiness_counts,
             "risk_counts": risk_counts,
         },

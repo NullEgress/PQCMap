@@ -12,19 +12,36 @@ PQCMap is split into two intentionally decoupled tools so you only deploy what y
 
 ---
 
-## 1. Install `pqcmap` (Prebuilt Binaries — Recommended)
+## 1. Install `pqcmap` (Homebrew, `go install`, or Prebuilt Static Binaries)
 
-Download the archive for your OS and architecture from [GitHub Releases](https://github.com/NullEgress/PQCMap/releases):
+<Tabs>
+  <TabItem label="Homebrew (macOS / Linux)">
+  ```bash
+  brew install NullEgress/tap-pqcmap/pqcmap
+  pqcmap version
+  pqcmap help
+  ```
+  </TabItem>
+  <TabItem label="Go Toolchain (Go 1.27+)">
+  ```bash
+  CGO_ENABLED=0 go install github.com/NullEgress/PQCMap/cmd/pqcmap@v0.2.0
+  pqcmap version
+  ```
+  </TabItem>
+  <TabItem label="Static Archives (GitHub Releases)">
+  Download the archive for your OS and architecture from [GitHub Releases](https://github.com/NullEgress/PQCMap/releases):
 
-| Platform | Archive |
-| :--- | :--- |
-| Linux `x86_64` / `arm64` | `pqcmap-0.1.1-linux-amd64.tar.gz` / `pqcmap-0.1.1-linux-arm64.tar.gz` |
-| macOS `Intel` / `Apple Silicon` | `pqcmap-0.1.1-darwin-amd64.tar.gz` / `pqcmap-0.1.1-darwin-arm64.tar.gz` |
-| Windows `x86_64` | `pqcmap-0.1.1-windows-amd64.zip` |
+  | Platform | Archive |
+  | :--- | :--- |
+  | Linux `x86_64` / `arm64` | `pqcmap-0.2.0-linux-amd64.tar.gz` / `pqcmap-0.2.0-linux-arm64.tar.gz` |
+  | macOS `Intel` / `Apple Silicon` | `pqcmap-0.2.0-darwin-amd64.tar.gz` / `pqcmap-0.2.0-darwin-arm64.tar.gz` |
+  | Windows `x86_64` | `pqcmap-0.2.0-windows-amd64.zip` |
+  </TabItem>
+</Tabs>
 
 ### Verify Checksums & Signatures Before Running
 
-Every stable release ships `SHA256SUMS`, a detached GPG signature `SHA256SUMS.asc`, CycloneDX/SPDX SBOMs, and GitHub SLSA Build Provenance attestations:
+Every stable release ships `SHA256SUMS`, a detached GPG signature `SHA256SUMS.asc`, `pqcmap.rb`, CycloneDX/SPDX SBOMs, GitHub SLSA Build Provenance attestations, and PyPI PEP 740 digital attestations:
 
 <Tabs>
   <TabItem label="Linux / macOS">
@@ -36,10 +53,10 @@ Every stable release ships `SHA256SUMS`, a detached GPG signature `SHA256SUMS.as
   gpg --verify SHA256SUMS.asc SHA256SUMS
 
   # 3. Optional: verify GitHub SLSA Build Provenance attestation
-  gh attestation verify pqcmap-0.1.1-linux-amd64.tar.gz --repo NullEgress/PQCMap
+  gh attestation verify pqcmap-0.2.0-linux-amd64.tar.gz --repo NullEgress/PQCMap
 
   # 4. Extract and install
-  tar -xzf pqcmap-0.1.1-linux-amd64.tar.gz
+  tar -xzf pqcmap-0.2.0-linux-amd64.tar.gz
   sudo install -m 0755 pqcmap /usr/local/bin/pqcmap
   pqcmap version
   pqcmap help
@@ -48,10 +65,10 @@ Every stable release ships `SHA256SUMS`, a detached GPG signature `SHA256SUMS.as
   <TabItem label="Windows (PowerShell)">
   ```powershell
   # Verify SHA-256 checksum against SHA256SUMS
-  Get-FileHash .\pqcmap-0.1.1-windows-amd64.zip -Algorithm SHA256
+  Get-FileHash .\pqcmap-0.2.0-windows-amd64.zip -Algorithm SHA256
 
   # Extract and verify binary
-  Expand-Archive .\pqcmap-0.1.1-windows-amd64.zip -DestinationPath .\pqcmap-bin
+  Expand-Archive .\pqcmap-0.2.0-windows-amd64.zip -DestinationPath .\pqcmap-bin
   .\pqcmap-bin\pqcmap.exe version
   ```
   </TabItem>
@@ -61,10 +78,21 @@ Every stable release ships `SHA256SUMS`, a detached GPG signature `SHA256SUMS.as
 
 ## 2. Install `pqcmap-cbom` (Optional Offline Analyzer)
 
-Requires **Python 3.12+** (tested on Python 3.12 and 3.13 across Linux, macOS, and Windows).
+Requires **Python 3.12+** (tested on Python 3.12 and 3.13 across Linux, macOS, and Windows). Published to PyPI via OIDC Trusted Publishing with PEP 740 digital attestations.
 
 <Tabs>
-  <TabItem label="Standard Editable Install">
+  <TabItem label="PyPI via pipx (Recommended)">
+  ```bash
+  # Core DuckDB analyzer + HTML dashboard + CycloneDX export + multi-language Tree-sitter AST
+  pipx install "pqcmap-cbom[ast]"
+
+  # Or core analyzer only (without Tree-sitter grammars)
+  pipx install pqcmap-cbom
+
+  pqcmap-cbom --version
+  ```
+  </TabItem>
+  <TabItem label="Standard Editable Install (Source)">
   ```bash
   git clone https://github.com/NullEgress/PQCMap.git
   cd PQCMap
@@ -107,7 +135,7 @@ Because `pqcmap` is statically linked (`CGO_ENABLED=0`) and `pqcmap-cbom` uses a
 
    ```bash
    mkdir -p pqcmap-airgap-bundle/wheels
-   cp pqcmap-0.1.1-linux-amd64.tar.gz SHA256SUMS pqcmap-airgap-bundle/
+   cp pqcmap-0.2.0-linux-amd64.tar.gz SHA256SUMS pqcmap-airgap-bundle/
 
    # Download hash-verified wheels for the target platform (e.g. Linux x86_64 cp312)
    pip download --require-hashes --only-binary=:all: \
@@ -122,7 +150,7 @@ Because `pqcmap` is statically linked (`CGO_ENABLED=0`) and `pqcmap-cbom` uses a
    # Verify & install static Go scanner
    cd pqcmap-airgap-bundle
    sha256sum --ignore-missing -c SHA256SUMS
-   tar -xzf pqcmap-0.1.1-linux-amd64.tar.gz
+   tar -xzf pqcmap-0.2.0-linux-amd64.tar.gz
 
    # Install Python analyzer completely offline
    python3.12 -m venv /opt/pqcmap-venv

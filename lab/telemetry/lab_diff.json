@@ -7,17 +7,17 @@
   "kex_upgrades": [
     {
       "endpoint_key": "quic://quic-pqc-proxy:8443",
-      "from": "CLASSICAL_STRONG",
+      "from": "CLASSICAL_DEPRECATED",
       "to": "CNSA_2_0"
     },
     {
       "endpoint_key": "smtp://starttls-smtp:587",
-      "from": "CLASSICAL_STRONG",
+      "from": "CLASSICAL_DEPRECATED",
       "to": "HYBRID_NIST"
     },
     {
       "endpoint_key": "tls://hybrid-partial-proxy:8443",
-      "from": "CLASSICAL_STRONG",
+      "from": "CLASSICAL_DEPRECATED",
       "to": "HYBRID_NIST"
     }
   ],

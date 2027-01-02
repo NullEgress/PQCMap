@@ -41,6 +41,9 @@ _GO_CRYPTO_PACKAGES = {
     "crypto/md5": "md5",
     "crypto/sha1": "sha1",
     "crypto/ecdsa": "ecdsa",
+    "crypto/ed25519": "ed25519",
+    "crypto/ecdh": "ecdh",
+    "crypto/elliptic": "elliptic",
 }
 _GO_TLS_CONFIG_VAR_NAMES = frozenset(
     {
@@ -822,14 +825,55 @@ def _check_node(
                     )
                 )
             elif norm_callee == "ecdsa.GenerateKey":
+                arg0_clean = arg0.removesuffix("()").strip()
+                norm_curve = _resolve_go_pkg_expr(
+                    arg0_clean, go_aliases, dot_imports, go_shadowed
+                )
+                if norm_curve in {"elliptic.P256", "elliptic.P224"}:
+                    curve_lbl = norm_curve.split(".", 1)[-1]
+                    rules.append(
+                        (
+                            "GO-ECC-SUB384-DEPRECATED",
+                            "HIGH",
+                            "CWE-327",
+                            f"ECDSA-{curve_lbl}",
+                            callee,
+                            "NIST-deprecated <384-bit ECC curve (disallowed after Dec 31, 2027)",
+                        )
+                    )
+                else:
+                    rules.append(
+                        (
+                            "GO-KEYGEN-ECDSA",
+                            "MEDIUM",
+                            "CWE-327",
+                            "ECDSA",
+                            callee,
+                            "Quantum-vulnerable ECDSA key generation",
+                        )
+                    )
+            elif norm_callee == "ed25519.GenerateKey":
                 rules.append(
                     (
-                        "GO-KEYGEN-ECDSA",
-                        "MEDIUM",
+                        "GO-ECC-SUB384-DEPRECATED",
+                        "HIGH",
                         "CWE-327",
-                        "ECDSA",
+                        "Ed25519",
                         callee,
-                        "Quantum-vulnerable ECDSA key generation",
+                        "NIST-deprecated Ed25519 (<384-bit ECC; disallowed after Dec 31, 2027)",
+                    )
+                )
+            elif norm_callee in {"ecdh.P256", "ecdh.X25519"}:
+                prim = "P-256" if norm_callee.endswith("P256") else "X25519"
+                rules.append(
+                    (
+                        "GO-ECC-SUB384-DEPRECATED",
+                        "HIGH",
+                        "CWE-327",
+                        f"ECDH-{prim}",
+                        callee,
+                        "NIST-deprecated standalone <384-bit ECDH "
+                        "(disallowed after Dec 31, 2027; use X25519MLKEM768 hybrid)",
                     )
                 )
             elif norm_callee in {"md5.New", "md5.Sum", "sha1.New", "sha1.Sum"}:
@@ -845,20 +889,50 @@ def _check_node(
                 )
         elif lang in {"javascript", "typescript"}:
             if callee_tail in {"generateKeyPair", "generateKeyPairSync"} and arg0_l in {
+                "ed25519",
+                "x25519",
+            }:
+                rules.append(
+                    (
+                        "JS-ECC-SUB384-DEPRECATED",
+                        "HIGH",
+                        "CWE-327",
+                        arg0.upper(),
+                        callee,
+                        "NIST-deprecated <384-bit ECC (disallowed after Dec 31, 2027)",
+                    )
+                )
+            elif callee_tail in {"generateKeyPair", "generateKeyPairSync"} and arg0_l in {
                 "rsa",
                 "ec",
                 "dsa",
             }:
-                rules.append(
-                    (
-                        "JS-KEYGEN-RSA",
-                        "MEDIUM",
-                        "CWE-327",
-                        arg0.upper(),
-                        callee,
-                        "Quantum-vulnerable asymmetric keygen",
+                call_txt_l = _node_text(node, source_bytes).lower()
+                if arg0_l == "ec" and any(
+                    tok in call_txt_l
+                    for tok in ("prime256v1", "secp256r1", "p-256", "secp224r1")
+                ):
+                    rules.append(
+                        (
+                            "JS-ECC-SUB384-DEPRECATED",
+                            "HIGH",
+                            "CWE-327",
+                            "EC-P256",
+                            callee,
+                            "NIST-deprecated <384-bit ECC curve (disallowed after Dec 31, 2027)",
+                        )
                     )
-                )
+                else:
+                    rules.append(
+                        (
+                            "JS-KEYGEN-RSA",
+                            "MEDIUM",
+                            "CWE-327",
+                            arg0.upper(),
+                            callee,
+                            "Quantum-vulnerable asymmetric keygen",
+                        )
+                    )
             elif callee_tail == "createHash" and arg0_l in {"md5", "sha1", "sha-1"}:
                 rules.append(
                     (
@@ -871,7 +945,21 @@ def _check_node(
                     )
                 )
         elif lang == "java":
-            if callee.endswith("KeyPairGenerator.getInstance") and arg0_l in {"rsa", "dsa", "ec"}:
+            if callee.endswith("KeyPairGenerator.getInstance") and arg0_l in {
+                "ed25519",
+                "x25519",
+            }:
+                rules.append(
+                    (
+                        "JAVA-ECC-SUB384-DEPRECATED",
+                        "HIGH",
+                        "CWE-327",
+                        arg0.upper(),
+                        callee,
+                        "NIST-deprecated <384-bit ECC (disallowed after Dec 31, 2027)",
+                    )
+                )
+            elif callee.endswith("KeyPairGenerator.getInstance") and arg0_l in {"rsa", "dsa", "ec"}:
                 rules.append(
                     (
                         "JAVA-KEYGEN-CLASSICAL",
@@ -916,7 +1004,24 @@ def _check_node(
                     )
                 )
         elif lang == "c":
-            if callee_tail in {
+            if (
+                callee_tail == "EC_KEY_new_by_curve_name"
+                and arg0 in {"NID_X9_62_prime256v1", "NID_secp224r1", "NID_X9_62_prime192v1"}
+            ) or (
+                callee_tail == "EVP_EC_gen"
+                and arg0_l in {"p-256", "prime256v1", "secp256r1", "p-224", "secp224r1"}
+            ):
+                rules.append(
+                    (
+                        "C-ECC-SUB384-DEPRECATED",
+                        "HIGH",
+                        "CWE-327",
+                        arg0 or "ECDSA-P256",
+                        callee,
+                        "NIST-deprecated <384-bit ECC curve (disallowed after Dec 31, 2027)",
+                    )
+                )
+            elif callee_tail in {
                 "RSA_generate_key",
                 "RSA_generate_key_ex",
                 "EC_KEY_new_by_curve_name",

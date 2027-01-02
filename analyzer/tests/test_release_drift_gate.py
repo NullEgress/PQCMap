@@ -31,7 +31,8 @@ def _make_valid_repo(tmp_path: pathlib.Path) -> pathlib.Path:
     repo.mkdir(parents=True)
 
     (repo / "cmd" / "pqcmap").mkdir(parents=True)
-    (repo / "analyzer" / "src" / "pqcmap_cbom").mkdir(parents=True)
+    (repo / "internal" / "nistpolicy").mkdir(parents=True)
+    (repo / "analyzer" / "src" / "pqcmap_cbom" / "policies").mkdir(parents=True)
     (repo / "analyzer" / "tests").mkdir(parents=True)
     (repo / "scripts").mkdir(parents=True)
     (repo / "packaging").mkdir()
@@ -39,7 +40,27 @@ def _make_valid_repo(tmp_path: pathlib.Path) -> pathlib.Path:
 
     (repo / "Makefile").write_text(f"VERSION ?= {SYNTH_VERSION}\n", encoding="utf-8")
     (repo / "go.mod").write_text(f"module {CANONICAL_ORG_REPO}\n", encoding="utf-8")
+    (repo / "LICENSE").write_text("Apache-2.0\n", encoding="utf-8")
+    (repo / "analyzer" / "LICENSE").write_text("Apache-2.0\n", encoding="utf-8")
     (repo / "README.md").write_text("# PQCMap\n", encoding="utf-8")
+    (repo / "analyzer" / "README.md").write_text("# pqcmap-cbom\n", encoding="utf-8")
+    (repo / "scripts" / "verify_python_dist.py").write_text("# stub\n", encoding="utf-8")
+    (repo / "scripts" / "render_homebrew_formula.py").write_text("# stub\n", encoding="utf-8")
+    synth_policy = '{"schema_version":"pqcmap.nist-policy.v1"}\n'
+    (repo / "packaging" / "nist-transition-policy.json").write_text(
+        synth_policy, encoding="utf-8"
+    )
+    (repo / "internal" / "nistpolicy" / "nist-transition-policy.json").write_text(
+        synth_policy, encoding="utf-8"
+    )
+    (
+        repo
+        / "analyzer"
+        / "src"
+        / "pqcmap_cbom"
+        / "policies"
+        / "nist-transition-policy.json"
+    ).write_text(synth_policy, encoding="utf-8")
     (repo / "cmd" / "pqcmap" / "main.go").write_text(
         f'package main\nvar version = "{SYNTH_VERSION}"\n',
         encoding="utf-8",
@@ -54,11 +75,24 @@ def _make_valid_repo(tmp_path: pathlib.Path) -> pathlib.Path:
             [project]
             name = "pqcmap-cbom"
             version = "{SYNTH_VERSION}"
+            readme = "README.md"
+            license = "Apache-2.0"
+            license-files = ["LICENSE"]
             dependencies = ["shared-pkg>=1.0.0"]
 
             [project.optional-dependencies]
             ast = ["shared-pkg>=1.0.0"]
             dev = ["shared-pkg>=1.0.0"]
+
+            [project.urls]
+            Homepage = "https://github.com/NullEgress/PQCMap"
+            Documentation = "https://nullegress.github.io/PQCMap/"
+            Repository = "https://github.com/NullEgress/PQCMap"
+            Issues = "https://github.com/NullEgress/PQCMap/issues"
+            Changelog = "https://github.com/NullEgress/PQCMap/blob/main/CHANGELOG.md"
+
+            [tool.setuptools.package-data]
+            pqcmap_cbom = ["schemas/*.json", "templates/*.j2", "policies/*.json"]
             """
         ),
         encoding="utf-8",
@@ -253,6 +287,53 @@ def _make_valid_repo(tmp_path: pathlib.Path) -> pathlib.Path:
                       subject-path: |
                         release-assets/*.whl
                         release-assets/SHA256SUMS
+              publish-testpypi:
+                if: >-
+                  startsWith(github.ref, 'refs/tags/v') &&
+                  needs.validation-gate.outputs.is_prerelease == 'true'
+                needs: [validation-gate, build-and-sbom, smoke-test-artifacts]
+                runs-on: ubuntu-latest
+                environment: testpypi
+                timeout-minutes: 15
+                permissions:
+                  id-token: write
+                steps:
+                  - name: Publish TestPyPI
+                    uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+                    with:
+                      packages-dir: pydist/
+                      repository-url: https://test.pypi.org/legacy/
+              publish-pypi:
+                if: >-
+                  startsWith(github.ref, 'refs/tags/v') &&
+                  needs.validation-gate.outputs.is_prerelease != 'true'
+                needs: [validation-gate, build-and-sbom, smoke-test-artifacts, attest-and-publish]
+                runs-on: ubuntu-latest
+                environment: Prod
+                timeout-minutes: 15
+                permissions:
+                  id-token: write
+                steps:
+                  - name: Publish PyPI
+                    uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+                    with:
+                      packages-dir: pydist/
+              publish-homebrew-tap:
+                if: >-
+                  startsWith(github.ref, 'refs/tags/v') &&
+                  needs.validation-gate.outputs.is_prerelease != 'true'
+                needs: [validation-gate, build-and-sbom, smoke-test-artifacts, attest-and-publish]
+                runs-on: ubuntu-latest
+                environment: homebrew-tap
+                timeout-minutes: 15
+                permissions: {}
+                steps:
+                  - name: Checkout tap
+                    uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+                    with:
+                      repository: NullEgress/homebrew-tap-pqcmap
+                      ref: main
+                      persist-credentials: false
             """
         ),
         encoding="utf-8",

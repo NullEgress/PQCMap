@@ -57,19 +57,31 @@ PQCMap grades key exchange (`kex_grade`), leaf authentication (`auth_grade`), an
 ### Component Grades (`kex_grade`, `auth_grade`, `chain_auth_grade`)
 
 - **Key Exchange (`kex_grade`):**
-  - `CNSA_2_0`: TLS 1.3 `SecP384r1MLKEM1024` / `MLKEM1024`; SSH `mlkem1024nistp384-sha384`.
-  - `HYBRID_NIST`: TLS 1.3 `X25519MLKEM768` / `SecP256r1MLKEM768` / `MLKEM768`; SSH `mlkem768x25519-sha256` / `mlkem768nistp256-sha256`.
+  - `CNSA_2_0`: TLS 1.3 `SecP384r1MLKEM1024` / `MLKEM1024`; SSH `mlkem1024nistp384-sha384` (RFC 10042).
+  - `HYBRID_NIST`: TLS 1.3 `X25519MLKEM768` / `SecP256r1MLKEM768` / `MLKEM768`; SSH `mlkem768x25519-sha256` / `mlkem768nistp256-sha256` (RFC 10042). Remain **NIST-acceptable (`acceptable_hybrid`) past Dec 31, 2027** under SP 800-56C / SP 800-135.
   - `HYBRID_NON_NIST`: Draft or non-NIST hybrids (such as `X25519Kyber768Draft00`, `MLKEM512`, or OpenSSH `sntrup761x25519-sha512`).
-  - `CLASSICAL_STRONG`: Modern classical ECDHE / X25519 on TLS 1.2/1.3 or strong SSH KEX (`curve25519-sha256`, `ecdh-sha2-nistp256/384/521`, `diffie-hellman-group14-sha256`+).
-  - `CLASSICAL_WEAK`: TLS `< 1.2`, legacy RSA key transport, weak DH groups (`group1-sha1`, `group14-sha1`, `group-exchange-sha1`), or downgraded groups.
+  - `CLASSICAL_STRONG`: Transitional classical `>= 384`-bit ECC (`P-384`, `P-521`, `X448`, `ecdh-sha2-nistp384/521`, `curve448-sha512`) and safe-prime DH `>= 2048` (`diffie-hellman-group14-sha256`+) through `2028-12-31`.
+  - `CLASSICAL_DEPRECATED`: Standalone `< 384`-bit ECC (`X25519`, `CurveP256`/`secp256r1`, `curve25519-sha256*`, `ecdh-sha2-nistp256`) — **deprecated now, disallowed after Dec 31, 2027** (or transitional classical algorithms after `2028-12-31` under `--as-of`).
+  - `CLASSICAL_WEAK`: TLS `< 1.2`, legacy RSA key transport, weak DH groups (`group1-sha1`, `group14-sha1`, `group-exchange-sha1`), or downgraded groups (`disallowed` immediately).
   - `UNKNOWN`: Key exchange could not be observed (Pass 1 failed).
 - **Authentication (`auth_grade` & `chain_auth_grade`):**
   - `CNSA_2_0`: `ML-DSA-87` (or SSH `ssh-mldsa-87` / `ssh-mldsa-87-cert-v01@golang.org`).
   - `PQC_NIST`: Other NIST PQC signatures graded by PQCMap's closed allowlist (`ML-DSA-65`, `ML-DSA-44`, and SSH `ssh-mldsa-65`, `ssh-mldsa-44`, `ssh-mldsa-65-cert-v01@golang.org`, `ssh-mldsa-44-cert-v01@golang.org`, `ssh-mldsa44-ed25519`, `ssh-mldsa44-ed25519-cert`, `ssh-mldsa87-p384`).
-  - `CLASSICAL_STRONG`: `RSA >= 2048` (SHA-256/384/512 or RSA-PSS), `ECDSA >= P-256` (SHA-256/384/512), `Ed25519` (and SSH `ssh-ed25519`, `ecdsa-sha2-nistp256`/`384`/`521`, `rsa-sha2-256`/`512` `>= 2048`, plus their `-cert-v01@openssh.com` and `sk-*` variants).
-  - `CLASSICAL_WEAK`: `RSA < 2048`, `DSA` / `ssh-dss`, `ssh-rsa` (SHA-1), SHA-1 / MD2 / MD5 signatures, or weak curves (`< 256`-bit ECDSA).
-  - `UNKNOWN`: No certificate or SSH host key captured, or an algorithm outside PQCMap's closed positive allowlist (such as `SLH-DSA-*` or `Ed448`).
-  - **Weakest-link rule (`chain_auth_grade`):** PQCMap evaluates the leaf certificate *and* every verified intermediate and trust-anchor root. An `ML-DSA-87` leaf signed by an `RSA-2048` intermediate still grades `chain_auth_grade: CLASSICAL_STRONG`.
+  - `CLASSICAL_STRONG`: `RSA >= 2048` (SHA-256/384/512 or RSA-PSS), `ECDSA >= 384` (`P-384`, `P-521`), `Ed448`, and SSH `ecdsa-sha2-nistp384`/`521` or `rsa-sha2-256`/`512` `>= 2048` through `2028-12-31`.
+  - `CLASSICAL_DEPRECATED`: Standalone `< 384`-bit ECC (`ECDSA P-256`, `Ed25519`, and SSH `ssh-ed25519*`, `sk-ssh-ed25519*`, `ecdsa-sha2-nistp256*`, `sk-ecdsa-sha2-nistp256*`) — **deprecated now, disallowed after Dec 31, 2027** (legacy verification only).
+  - `CLASSICAL_WEAK`: `RSA < 2048`, `ECDSA < 256` (`P-224`), `DSA` / `ssh-dss`, `ssh-rsa` (SHA-1), or SHA-1 / MD2 / MD5 signatures (`disallowed` immediately).
+  - `UNKNOWN`: No certificate or SSH host key captured, or an algorithm outside PQCMap's closed positive allowlist (such as `SLH-DSA-*`).
+  - **Weakest-link rule (`chain_auth_grade`):** PQCMap evaluates the leaf certificate *and* every verified intermediate and trust-anchor root. An `ML-DSA-87` leaf signed by an `RSA-2048` intermediate grades `chain_auth_grade: CLASSICAL_STRONG`; signed by a `P-256` intermediate grades `chain_auth_grade: CLASSICAL_DEPRECATED`.
+
+### NIST Cryptographic Algorithm Transition Statuses (`nist_transition`)
+
+| Dashboard Label | Raw Enum | Exact Meaning & Cutoff Rule (`packaging/nist-transition-policy.json`) |
+| :--- | :--- | :--- |
+| **NIST Acceptable** | `acceptable` | Approved PQC (`ML-KEM`, `ML-DSA`) or transitional classical `RSA >= 2048` / `ECC >= 384` through `2028-12-31`. |
+| **NIST Acceptable Hybrid** | `acceptable_hybrid` | Approved PQ/T hybrid KEX (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, RFC 10042 `mlkem768x25519-sha256` / `mlkem768nistp256-sha256` / `mlkem1024nistp384-sha384`). Stays acceptable past `2027-12-31` under **SP 800-56C** and **SP 800-135** (`hybrid_exception_applied: true` when paired with `< 384`-bit ECC). |
+| **NIST Deprecated** | `deprecated` | Active algorithm inside its deprecation window (`< 384`-bit ECC `2027-01-01` through `2027-12-31`; `RSA >= 2048` / `ECC >= 384` `2029-01-01` through `2032-12-31`). Triggers `--fail-on NIST_DEPRECATED` and adds `NIST_2027_SUB384_ECC_DISALLOW` gate tag. |
+| **NIST Disallowed** | `disallowed` | Immediately disallowed legacy algorithms (`CLASSICAL_WEAK`) or algorithms evaluated past their disallowance date under `--as-of` (e.g., standalone `P-256` / `Ed25519` / `X25519` on `2028-01-01+`). Auto-escalates HNDL risk to at least `HIGH` (`>= 74`) and triggers `--fail-on NIST_DISALLOWED`. |
+| **Non-NIST Hybrid** | `non_nist_hybrid` | Draft Kyber or OpenSSH `sntrup761x25519-sha512`; migrate to FIPS 203 ML-KEM hybrids. |
 
 ---
 

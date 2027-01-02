@@ -101,17 +101,18 @@ _WEAK_IMPORTS = {
     ),
     "cryptography.hazmat.primitives.asymmetric.ed25519": (
         "PY-CRYPTO-ED25519",
-        "MEDIUM",
+        "HIGH",
         "CWE-327",
         "Ed25519",
-        "Quantum-vulnerable classical signature",
+        "NIST-deprecated Ed25519 (<384-bit ECC; disallowed after Dec 31, 2027)",
     ),
     "cryptography.hazmat.primitives.asymmetric.x25519": (
         "PY-CRYPTO-X25519",
-        "MEDIUM",
+        "HIGH",
         "CWE-327",
         "X25519",
-        "Quantum-vulnerable classical key exchange",
+        "NIST-deprecated standalone X25519 (<384-bit ECC; disallowed after Dec 31, 2027; "
+        "use X25519MLKEM768 hybrid)",
     ),
     "cryptography.hazmat.primitives.asymmetric.dh": (
         "PY-CRYPTO-DH",
@@ -168,6 +169,30 @@ _PYCRYPTO_RSA_GENERATE_QUALNAMES = frozenset(
     {
         "Crypto.PublicKey.RSA.generate",
         "Cryptodome.PublicKey.RSA.generate",
+    }
+)
+
+_PYCRYPTO_ECC_GENERATE_QUALNAMES = frozenset(
+    {
+        "Crypto.PublicKey.ECC.generate",
+        "Cryptodome.PublicKey.ECC.generate",
+    }
+)
+
+_PY_SUB384_CURVE_TOKENS = frozenset(
+    {
+        "SECP256R1",
+        "SECP256K1",
+        "SECP224R1",
+        "SECP192R1",
+        "P-256",
+        "P256",
+        "PRIME256V1",
+        "NISTP256",
+        "P-224",
+        "P224",
+        "ED25519",
+        "X25519",
     }
 )
 
@@ -800,15 +825,44 @@ class _PythonVisitor:
         # Exact module match for generate_private_key (never substring "ec" in "security").
         mod_part = resolved.rsplit(".", 1)[0] if "." in resolved else ""
         if tail == "generate_private_key" and mod_part in _KEYGEN_MODULES:
-            self._add(
-                node,
-                "PY-KEYGEN-CLASSICAL",
-                "MEDIUM",
-                "CWE-327",
-                "RSA/ECDSA",
-                resolved,
-                "Quantum-vulnerable key generation",
-            )
+            is_sub384_ec = False
+            sub384_curve_name = ""
+            if mod_part.endswith(".ec"):
+                curve_node: ast.AST | None = node.args[0] if node.args else None
+                if curve_node is None:
+                    for kw in node.keywords:
+                        if kw.arg == "curve":
+                            curve_node = kw.value
+                            break
+                if curve_node is not None:
+                    target_curve = (
+                        curve_node.func if isinstance(curve_node, ast.Call) else curve_node
+                    )
+                    cname = self._resolve(_dotted_name(target_curve))
+                    ctail = (cname or _dotted_name(target_curve)).rsplit(".", 1)[-1].upper()
+                    if ctail in _PY_SUB384_CURVE_TOKENS:
+                        is_sub384_ec = True
+                        sub384_curve_name = ctail
+            if is_sub384_ec:
+                self._add(
+                    node,
+                    "PY-ECC-SUB384-DEPRECATED",
+                    "HIGH",
+                    "CWE-327",
+                    sub384_curve_name,
+                    resolved,
+                    "NIST-deprecated <384-bit ECC curve (disallowed after Dec 31, 2027)",
+                )
+            else:
+                self._add(
+                    node,
+                    "PY-KEYGEN-CLASSICAL",
+                    "MEDIUM",
+                    "CWE-327",
+                    "RSA/ECDSA",
+                    resolved,
+                    "Quantum-vulnerable key generation",
+                )
             if mod_part.endswith(".rsa"):
                 ksize = None
                 for kw in node.keywords:
@@ -826,6 +880,54 @@ class _PythonVisitor:
                         resolved,
                         "Classical RSA key below 3072-bit baseline",
                     )
+
+        if resolved in {
+            "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey.generate",
+            "cryptography.hazmat.primitives.asymmetric.x25519.X25519PrivateKey.generate",
+        }:
+            prim = "Ed25519" if "ed25519" in resolved else "X25519"
+            self._add(
+                node,
+                "PY-ECC-SUB384-DEPRECATED",
+                "HIGH",
+                "CWE-327",
+                prim,
+                resolved,
+                f"NIST-deprecated standalone {prim} (<384-bit ECC; disallowed after Dec 31, 2027)",
+            )
+
+        if resolved in _PYCRYPTO_ECC_GENERATE_QUALNAMES:
+            curve_arg: ast.AST | None = node.args[0] if node.args else None
+            if curve_arg is None:
+                for kw in node.keywords:
+                    if kw.arg == "curve":
+                        curve_arg = kw.value
+                        break
+            cval = (
+                curve_arg.value.strip().upper()
+                if isinstance(curve_arg, ast.Constant) and isinstance(curve_arg.value, str)
+                else ""
+            )
+            if cval in _PY_SUB384_CURVE_TOKENS:
+                self._add(
+                    node,
+                    "PY-ECC-SUB384-DEPRECATED",
+                    "HIGH",
+                    "CWE-327",
+                    cval,
+                    resolved,
+                    "NIST-deprecated <384-bit ECC curve (disallowed after Dec 31, 2027)",
+                )
+            else:
+                self._add(
+                    node,
+                    "PY-KEYGEN-CLASSICAL",
+                    "MEDIUM",
+                    "CWE-327",
+                    cval or "ECDSA/ECDH",
+                    resolved,
+                    "Quantum-vulnerable elliptic-curve key generation",
+                )
 
         if resolved in _PYCRYPTO_RSA_GENERATE_QUALNAMES:
             ksize = None

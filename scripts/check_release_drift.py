@@ -6264,6 +6264,81 @@ def _audit_release_workflow(
                 f"{rel}: actions/attest-build-provenance subject-path "
                 f"must include release-assets/SHA256SUMS"
             )
+
+    raw_doc_str = str(doc)
+    for disallowed_env_var in ("PYPI_API_TOKEN", "TEST_PYPI_API_TOKEN"):
+        if disallowed_env_var in raw_doc_str:
+            errors.append(
+                f"{rel}: prohibited static PyPI credential {disallowed_env_var!r} "
+                f"(use OIDC Trusted Publishing with id-token: write only)"
+            )
+
+    expected_pypi_uses = (
+        "pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086"
+    )
+    for jid, want_env, want_if_substr, want_repo_url in (
+        (
+            "publish-testpypi",
+            "testpypi",
+            "is_prerelease == 'true'",
+            "https://test.pypi.org/legacy/",
+        ),
+        (
+            "publish-pypi",
+            "Prod",
+            "is_prerelease != 'true'",
+            None,
+        ),
+    ):
+        pj = jobs.get(jid)
+        if not isinstance(pj, dict):
+            errors.append(f"{rel}: missing required OIDC publish job {jid!r}")
+            continue
+        if pj.get("environment") != want_env:
+            errors.append(f"{rel} ({jid}): environment must be {want_env!r}")
+        if pj.get("permissions") != {"id-token": "write"}:
+            errors.append(
+                f"{rel} ({jid}): permissions must be strictly {{'id-token': 'write'}}"
+            )
+        if_expr = str(pj.get("if") or "")
+        if RELEASE_TAG_JOB_IF not in if_expr or want_if_substr not in if_expr:
+            errors.append(
+                f"{rel} ({jid}): job 'if' must gate on {RELEASE_TAG_JOB_IF!r} and "
+                f"{want_if_substr!r}"
+            )
+        psteps = pj.get("steps")
+        has_pub = False
+        if isinstance(psteps, list):
+            for st in psteps:
+                if not isinstance(st, dict):
+                    continue
+                u = str(st.get("uses") or "").strip()
+                if u.startswith(expected_pypi_uses):
+                    wb = st.get("with") if isinstance(st.get("with"), dict) else {}
+                    if want_repo_url is None or wb.get("repository-url") == want_repo_url:
+                        has_pub = True
+        if not has_pub:
+            errors.append(
+                f"{rel} ({jid}): missing 40-hex SHA-pinned pypa/gh-action-pypi-publish step"
+            )
+
+    hb_job = jobs.get("publish-homebrew-tap")
+    if not isinstance(hb_job, dict):
+        errors.append(f"{rel}: missing required 'publish-homebrew-tap' job")
+    else:
+        if hb_job.get("environment") != "homebrew-tap":
+            errors.append(f"{rel} (publish-homebrew-tap): environment must be 'homebrew-tap'")
+        if hb_job.get("permissions") != {}:
+            errors.append(f"{rel} (publish-homebrew-tap): permissions must be empty {{}}")
+        hb_if = str(hb_job.get("if") or "")
+        if RELEASE_TAG_JOB_IF not in hb_if or "is_prerelease != 'true'" not in hb_if:
+            errors.append(
+                f"{rel} (publish-homebrew-tap): must be gated on stable release tags"
+            )
+        if "attest-and-publish" not in _job_needs_set(hb_job):
+            errors.append(
+                f"{rel} (publish-homebrew-tap): must depend on 'attest-and-publish'"
+            )
     return errors
 
 
@@ -6561,9 +6636,21 @@ def check_workflows(repo_root: pathlib.Path = REPO_ROOT) -> list[str]:
                                     f"{rel} ({job_id} -> {step_label}): actions/checkout missing "
                                     f"boolean 'with.persist-credentials: false'"
                                 )
-                            if is_release_wf and (
-                                not isinstance(with_block, dict)
-                                or with_block.get("ref") != "${{ github.sha }}"
+                            is_tap_checkout = (
+                                is_release_wf
+                                and job_id == "publish-homebrew-tap"
+                                and isinstance(with_block, dict)
+                                and with_block.get("repository")
+                                == "NullEgress/homebrew-tap-pqcmap"
+                                and with_block.get("ref") == "main"
+                            )
+                            if (
+                                is_release_wf
+                                and not is_tap_checkout
+                                and (
+                                    not isinstance(with_block, dict)
+                                    or with_block.get("ref") != "${{ github.sha }}"
+                                )
                             ):
                                 errors.append(
                                     f"{rel} ({job_id} -> {step_label}): {wf.name} "
@@ -7185,6 +7272,96 @@ def check_suppressions_and_links(repo_root: pathlib.Path = REPO_ROOT) -> list[st
     return errors
 
 
+def check_nist_policy_and_packaging_invariants(
+    repo_root: pathlib.Path = REPO_ROOT,
+) -> list[str]:
+    errors: list[str] = []
+    policy_paths = (
+        repo_root / "packaging" / "nist-transition-policy.json",
+        repo_root / "internal" / "nistpolicy" / "nist-transition-policy.json",
+        repo_root
+        / "analyzer"
+        / "src"
+        / "pqcmap_cbom"
+        / "policies"
+        / "nist-transition-policy.json",
+    )
+    policy_bytes: list[tuple[str, bytes]] = []
+    for pp in policy_paths:
+        rel = pp.relative_to(repo_root).as_posix()
+        if not pp.is_file():
+            errors.append(f"missing required NIST transition policy fixture: {rel}")
+        else:
+            policy_bytes.append((rel, pp.read_bytes()))
+    if len(policy_bytes) == len(policy_paths):
+        canonical_rel, canonical_raw = policy_bytes[0]
+        for rel, raw in policy_bytes[1:]:
+            if raw != canonical_raw:
+                errors.append(
+                    f"NIST transition policy drift: {rel} differs from {canonical_rel}"
+                )
+
+    root_lic = repo_root / "LICENSE"
+    analyzer_lic = repo_root / "analyzer" / "LICENSE"
+    if not analyzer_lic.is_file():
+        errors.append("missing analyzer/LICENSE (required for PEP 639 license-files)")
+    elif root_lic.is_file() and analyzer_lic.read_bytes() != root_lic.read_bytes():
+        errors.append("analyzer/LICENSE differs from repository root LICENSE")
+
+    for req_rel in (
+        "analyzer/README.md",
+        "scripts/verify_python_dist.py",
+        "scripts/render_homebrew_formula.py",
+    ):
+        if not (repo_root / req_rel).is_file():
+            errors.append(f"missing required release packaging file: {req_rel}")
+
+    pyproject_path = repo_root / "analyzer" / "pyproject.toml"
+    if pyproject_path.is_file():
+        try:
+            data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+        except tomllib.TOMLDecodeError as exc:
+            errors.append(f"analyzer/pyproject.toml: invalid TOML: {exc}")
+        else:
+            proj = data.get("project") if isinstance(data, dict) else None
+            if not isinstance(proj, dict):
+                errors.append("analyzer/pyproject.toml: missing [project] table")
+            else:
+                if proj.get("name") != "pqcmap-cbom":
+                    errors.append(
+                        f"analyzer/pyproject.toml: project.name must be 'pqcmap-cbom' "
+                        f"(got {proj.get('name')!r})"
+                    )
+                if proj.get("license") != "Apache-2.0":
+                    errors.append("analyzer/pyproject.toml: project.license must be 'Apache-2.0'")
+                if proj.get("readme") != "README.md":
+                    errors.append("analyzer/pyproject.toml: project.readme must be 'README.md'")
+                lfiles = proj.get("license-files")
+                if not isinstance(lfiles, list) or "LICENSE" not in lfiles:
+                    errors.append(
+                        "analyzer/pyproject.toml: project.license-files must include 'LICENSE'"
+                    )
+                urls = proj.get("urls")
+                for url_key in ("Homepage", "Documentation", "Repository", "Issues", "Changelog"):
+                    if not isinstance(urls, dict) or not str(urls.get(url_key, "")).startswith(
+                        "https://"
+                    ):
+                        errors.append(
+                            f"analyzer/pyproject.toml: [project.urls] missing HTTPS {url_key!r}"
+                        )
+            tool = data.get("tool") if isinstance(data, dict) else None
+            st = tool.get("setuptools") if isinstance(tool, dict) else None
+            pkg_data = st.get("package-data") if isinstance(st, dict) else None
+            cbom_data = pkg_data.get("pqcmap_cbom") if isinstance(pkg_data, dict) else None
+            for glob_pat in ("schemas/*.json", "templates/*.j2", "policies/*.json"):
+                if not isinstance(cbom_data, list) or glob_pat not in cbom_data:
+                    errors.append(
+                        f"analyzer/pyproject.toml: [tool.setuptools.package-data].pqcmap_cbom "
+                        f"missing {glob_pat!r}"
+                    )
+    return errors
+
+
 def run_all_checks(
     expected_tag: str | None = None,
     repo_root: pathlib.Path = REPO_ROOT,
@@ -7192,6 +7369,7 @@ def run_all_checks(
     errors, canonical = check_version_parity(expected_tag, repo_root=repo_root)
     errors.extend(check_workflows(repo_root=repo_root))
     errors.extend(check_lockfiles(repo_root=repo_root))
+    errors.extend(check_nist_policy_and_packaging_invariants(repo_root=repo_root))
     errors.extend(check_org_and_version_drift(canonical, repo_root=repo_root))
     errors.extend(check_python_syntax_and_no_src_asserts(repo_root=repo_root))
     errors.extend(check_suppressions_and_links(repo_root=repo_root))

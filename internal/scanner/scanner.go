@@ -18,6 +18,7 @@ import (
 
 	"github.com/NullEgress/PQCMap/internal/detect"
 	"github.com/NullEgress/PQCMap/internal/grade"
+	"github.com/NullEgress/PQCMap/internal/nistpolicy"
 	"github.com/NullEgress/PQCMap/internal/quicprobe"
 	"github.com/NullEgress/PQCMap/internal/ratelimit"
 	"github.com/NullEgress/PQCMap/internal/redact"
@@ -54,6 +55,8 @@ type Config struct {
 	IncludeSystemRoots bool
 	RootCAs            *x509.CertPool
 	Exclusions         target.Exclusions
+	AsOf               time.Time
+	NISTPolicy         *nistpolicy.Policy
 }
 
 // DefaultUserAgent returns the canonical "pqcmap-<version>" identifier for a scanner version.
@@ -77,6 +80,8 @@ type Summary struct {
 	PartialKEXOnly   int
 	PartialAuthOnly  int
 	None             int
+	NISTDeprecated   int
+	NISTDisallowed   int
 }
 
 // LoadCABundle parses a size-bounded regular PEM root CA bundle file (or directory),
@@ -436,7 +441,7 @@ func buildPreProbeErrorRecord(sp target.Spec, cfg Config, err error) schema.Scan
 		}
 	}
 	rec.EndpointKey = buildEndpointKey(sp, proto, sni)
-	rec.Grading = grade.Evaluate(&rec)
+	rec.Grading = grade.EvaluateWithOptions(&rec, grade.EvalOptions{Policy: cfg.NISTPolicy, AsOf: cfg.AsOf})
 	return rec
 }
 
@@ -485,7 +490,7 @@ func scanOne(
 			}
 		}
 		rec.EndpointKey = buildEndpointKey(sp, rec.Target.Protocol, rec.Target.SNI)
-		rec.Grading = grade.Evaluate(&rec)
+		rec.Grading = grade.EvaluateWithOptions(&rec, grade.EvalOptions{Policy: cfg.NISTPolicy, AsOf: cfg.AsOf})
 		return rec
 	}
 
@@ -695,13 +700,21 @@ func scanOne(
 		adapt.Observe(hostKey, time.Duration(rec.Pass1Classical.DurationMS)*time.Millisecond)
 	}
 	rec.EndpointKey = buildEndpointKey(sp, rec.Target.Protocol, rec.Target.SNI)
-	rec.Grading = grade.Evaluate(&rec)
+	rec.Grading = grade.EvaluateWithOptions(&rec, grade.EvalOptions{Policy: cfg.NISTPolicy, AsOf: cfg.AsOf})
 	return rec
 }
 
 func updateSummary(s *Summary, g schema.GradingResult) {
 	if !g.CNSA2Compliant {
 		s.NonCNSA2++
+	}
+	if g.NISTTransition != nil {
+		switch g.NISTTransition.OverallStatus {
+		case nistpolicy.StatusDeprecated:
+			s.NISTDeprecated++
+		case nistpolicy.StatusDisallowed:
+			s.NISTDisallowed++
+		}
 	}
 	switch g.PQCReadiness {
 	case grade.ReadinessCNSA20:

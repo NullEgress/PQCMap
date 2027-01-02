@@ -236,6 +236,18 @@ func Probe(ctx context.Context, host string, port int, opts Options) Output {
 		return out
 	}
 
+	var advRFC10042 []string
+	for _, alg := range []string{"mlkem1024nistp384-sha384", "mlkem768nistp256-sha256"} {
+		if slices.Contains(kexInfo.KEX, alg) {
+			advRFC10042 = append(advRFC10042, alg)
+		}
+	}
+	if len(advRFC10042) > 0 {
+		p2.Status = "advertised_only"
+		p2.Error = "server advertises RFC 10042 ML-KEM hybrid KEX (" + strings.Join(advRFC10042, ", ") + ") but not mlkem768x25519-sha256 (active probe requires mlkem768x25519-sha256 in x/crypto/ssh)"
+		return out
+	}
+
 	if hasSNTRUP {
 		p2.Status = "advertised_only"
 		p2.Error = "server advertises sntrup761 hybrid KEX but not mlkem768x25519-sha256"

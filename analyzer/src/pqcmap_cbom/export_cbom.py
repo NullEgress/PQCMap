@@ -27,6 +27,9 @@ from pqcmap_cbom.crypto_norm import (
     KNOWN_TLS_VERSIONS,
     TLS_BEARING_PROTOCOLS,
     redact_ssh_algo,
+    sanitize_nist_date,
+    sanitize_nist_policy_source,
+    sanitize_nist_status,
 )
 
 SCHEMA_DIR = Path(__file__).parent / "schemas"
@@ -726,6 +729,18 @@ _ALGO_OID_MAP = {
         "2.16.840.1.101.3.4.4.2",
         "kem",
         "768",
+        ["encapsulate", "decapsulate", "keyderive"],
+    ),
+    "mlkem768nistp256-sha256": (
+        "2.16.840.1.101.3.4.4.2",
+        "kem",
+        "768",
+        ["encapsulate", "decapsulate", "keyderive"],
+    ),
+    "mlkem1024nistp384-sha384": (
+        "2.16.840.1.101.3.4.4.3",
+        "kem",
+        "1024",
         ["encapsulate", "decapsulate", "keyderive"],
     ),
     "ML-DSA-44": ("2.16.840.1.101.3.4.3.17", "signature", "44", ["sign", "verify"]),
@@ -2555,18 +2570,35 @@ def export_cyclonedx(
         if imp_id and bref:
             asset_corr_status[(imp_id, bref)] = status
 
-    wire_rows = con.execute(
-        """
+    wire_cols = {row[1] for row in con.execute("PRAGMA table_info('wire_observations')").fetchall()}
+    if "nist_overall_status" in wire_cols:
+        wire_sql = """
         SELECT endpoint_key, host, resolved_ip, port, protocol, tls_version, tls_cipher,
                pass1_kex, pass2_kex, cnsa2_kex_supported, middlebox_verdict, kex_grade,
                auth_grade, chain_auth_grade, pqc_readiness, cnsa2_compliant, ssh_banner,
-               ssh_host_key_algo, ssh_host_key_sha256, raw_record_json
+               ssh_host_key_algo, ssh_host_key_sha256, raw_record_json,
+               nist_kex_status, nist_auth_status, nist_chain_auth_status,
+               nist_overall_status, nist_disallow_after, nist_hybrid_exception,
+               nist_as_of, nist_policy_source
         FROM wire_observations
         WHERE scan_id = ?
         ORDER BY endpoint_key ASC
-        """,
-        [scan_id],
-    ).fetchall()
+        """
+    else:
+        wire_sql = """
+        SELECT endpoint_key, host, resolved_ip, port, protocol, tls_version, tls_cipher,
+               pass1_kex, pass2_kex, cnsa2_kex_supported, middlebox_verdict, kex_grade,
+               auth_grade, chain_auth_grade, pqc_readiness, cnsa2_compliant, ssh_banner,
+               ssh_host_key_algo, ssh_host_key_sha256, raw_record_json,
+               NULL AS nist_kex_status, NULL AS nist_auth_status,
+               NULL AS nist_chain_auth_status, NULL AS nist_overall_status,
+               NULL AS nist_disallow_after, NULL AS nist_hybrid_exception,
+               NULL AS nist_as_of, NULL AS nist_policy_source
+        FROM wire_observations
+        WHERE scan_id = ?
+        ORDER BY endpoint_key ASC
+        """
+    wire_rows = con.execute(wire_sql, [scan_id]).fetchall()
 
     svc_ep_refs: dict[str, list[str]] = {}
     for row in wire_rows:
@@ -2591,6 +2623,14 @@ def export_cyclonedx(
             ssh_hk_algo,
             ssh_hk_sha256,
             raw_record_json,
+            nist_kex_st,
+            nist_auth_st,
+            nist_chain_st,
+            nist_overall_st,
+            nist_disallow_after,
+            nist_hyb_exc,
+            nist_as_of,
+            nist_policy_src,
         ) = row
         ep_ref = f"wire:{r_ep(ep_key)}"
         if ep_ref in seen_refs:
@@ -2710,6 +2750,45 @@ def export_cyclonedx(
             ("pqcmap:middlebox_verdict", mb_out),
             ("pqcmap:correlation_status", ep_corr_status.get(ep_key, "uncorrelated")),
         ]
+        if nist_overall_st:
+            prop_items.append(
+                ("pqcmap:nist_overall_status", sanitize_nist_status(nist_overall_st, redactor))
+            )
+        if nist_kex_st:
+            prop_items.append(
+                ("pqcmap:nist_kex_status", sanitize_nist_status(nist_kex_st, redactor))
+            )
+        if nist_auth_st:
+            prop_items.append(
+                ("pqcmap:nist_auth_status", sanitize_nist_status(nist_auth_st, redactor))
+            )
+        if nist_chain_st:
+            prop_items.append(
+                ("pqcmap:nist_chain_auth_status", sanitize_nist_status(nist_chain_st, redactor))
+            )
+        if nist_disallow_after:
+            prop_items.append(
+                (
+                    "pqcmap:nist_disallow_after",
+                    sanitize_nist_date(nist_disallow_after, redactor, allow_immediate=True),
+                )
+            )
+        if nist_hyb_exc is not None:
+            prop_items.append(("pqcmap:nist_hybrid_exception", str(bool(nist_hyb_exc)).lower()))
+        if nist_as_of:
+            prop_items.append(
+                (
+                    "pqcmap:nist_as_of",
+                    sanitize_nist_date(nist_as_of, redactor, allow_immediate=False),
+                )
+            )
+        if nist_policy_src:
+            prop_items.append(
+                (
+                    "pqcmap:nist_policy_source",
+                    sanitize_nist_policy_source(nist_policy_src, redactor),
+                )
+            )
         if resolved_ip:
             prop_items.append(("pqcmap:resolved_ip", r_ip(resolved_ip)))
         if risk:

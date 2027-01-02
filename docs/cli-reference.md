@@ -1,6 +1,6 @@
 # PQCMap CLI Reference
 
-All flags, subcommands, defaults, and exit codes below match the shipped binaries (`pqcmap` v0.1.1 and `pqcmap-cbom` v0.1.1).
+All flags, subcommands, defaults, and exit codes below match the shipped binaries (`pqcmap` v0.2.0 and `pqcmap-cbom` v0.2.0).
 
 ## Exit Codes
 
@@ -66,7 +66,9 @@ pqcmap version
 | `--scan-id` | *(auto)* | Explicit scan identifier (default: timestamp + random hex) |
 | `-o`, `--output` | `""` | Write scan output atomically to file instead of stdout (default NDJSON) |
 | `--format` | `"auto"` | Output format: `auto`, `table`, `json` (pretty-printed), or `ndjson`/`jsonl` (`auto` renders a readable table on interactive TTYs and NDJSON when piped or writing to `-o`) |
-| `--fail-on` | `"OFF"` | Exit `2` trigger (requires `--probe-pqc` for any value other than `OFF`): `OFF`, `NONE`, `BLOCKED_MIDDLEBOX`, `PARTIAL`, or `NON_CNSA2` (`NONE` fails if any endpoint grades `NONE`, `BLOCKED_MIDDLEBOX`, or `ERROR`) |
+| `--as-of` | *(today UTC)* | Evaluation UTC date (`YYYY-MM-DD`) for NIST Cryptographic Algorithm Transition cutoffs |
+| `--nist-policy` | *(embedded)* | Optional local JSON file (`O_NOFOLLOW`, `<= 256 KiB`) overriding embedded NIST transition cutoffs (emits closed-enum `policy_source: "custom_override"`, never leaks local paths under `--redact`) |
+| `--fail-on` | `"OFF"` | Exit `2` trigger (requires `--probe-pqc` for any value other than `OFF`): `OFF`, `NONE`, `BLOCKED_MIDDLEBOX`, `PARTIAL`, `NON_CNSA2`, `NIST_DEPRECATED`, or `NIST_DISALLOWED` |
 | `--quiet` | `false` | Suppress summary diagnostics on stderr |
 
 **Environment variable (`pqcmap scan`):** `PQCMAP_REDACT_KEY` supplies the HMAC-SHA256 key when `--redact` is set and neither `--redact-key` nor `--redact-key-file` is passed (if none are set, a fresh 32-byte CSPRNG key is generated per run). Passing an empty `--redact-key=` or `--redact-key-file=` fails closed rather than falling back to `PQCMAP_REDACT_KEY`.
@@ -83,12 +85,12 @@ Global options: `--db <path>` (default: `pqcmap.duckdb`; use `:memory:` in ephem
 | `ingest-wire` | `<input\|-> [--replace]` | Validate and store `pqcmap.scan.v1` NDJSON snapshot |
 | `ingest-cbom` | `<input> [--import-id ID] [--replace]` | Ingest CycloneDX 1.6/1.7 CBOM (e.g., `cbomkit-theia`) |
 | `load-inventory` | `<input>` | Validate and replace YAML service inventory metadata (clears stale correlations/risks) |
-| `correlate` | `[--scan-id ID] [--crqc-horizon-year 2030] [--min-dormant-scans 2]` | Run tiered wire-to-disk correlation, EKU/CA-aware + multi-scan dormancy gating, and Mosca HNDL scoring |
-| `ast-scan` | `<repo> [--service NAME]` | Scan Python (`ast`) + Go/JS/TS/Java/C (`py-tree-sitter`) for weak crypto & call chains |
-| `diff` | `--base ID --new ID [--redact] [--redact-key KEY] [--redact-key-file FILE] [-o PATH]` | Compare two scan snapshots for upgrades, regressions, cert rotations, and middlebox changes |
-| `export` | `[--scan-id ID] [--spec-version 1.7\|1.6] [--redact] [--redact-key KEY] [--redact-key-file FILE] [-o PATH]` | Emit schema-validated unified CycloneDX CBOM |
-| `report` | `[--scan-id ID] [--base-scan-id ID] [--format md\|html\|json] [--redact] [--redact-key KEY] [--redact-key-file FILE] [-o PATH]` | Render Markdown, standalone dual-SHA-256-CSP HTML dashboard (includes offline `? Help` modal and keyboard shortcuts `?`, `/`, `1`–`3`, `r`, `Esc`), or JSON payload |
-| `gate` | `[--scan-id ID] [--base-scan-id ID] --fail-on CRITICAL\|HIGH\|NON_CNSA2\|REGRESSION\|MIDDLEBOX\|SHADOW_CRYPTO` | Exit `2` when policy threshold is violated |
+| `correlate` | `[--scan-id ID] [--crqc-horizon-year 2030] [--min-dormant-scans 2] [--as-of YYYY-MM-DD] [--nist-policy PATH]` | Run tiered wire-to-disk correlation, EKU/CA-aware + multi-scan dormancy gating, and Mosca HNDL + NIST transition scoring |
+| `ast-scan` | `<repo> [--service NAME]` | Scan Python (`ast`) + Go/JS/TS/Java/C (`py-tree-sitter`) for weak crypto, NIST-deprecated `<384`-bit ECC, & call chains |
+| `diff` | `--base ID --new ID [--redact] [--redact-key KEY] [--redact-key-file FILE] [-o PATH]` | Compare two scan snapshots for upgrades, regressions (including `CLASSICAL_STRONG -> CLASSICAL_DEPRECATED`), cert rotations, and middlebox changes |
+| `export` | `[--scan-id ID] [--spec-version 1.7\|1.6] [--redact] [--redact-key KEY] [--redact-key-file FILE] [-o PATH]` | Emit schema-validated unified CycloneDX CBOM with `pqcmap:nist_*` transition properties |
+| `report` | `[--scan-id ID] [--base-scan-id ID] [--format md\|html\|json] [--redact] [--redact-key KEY] [--redact-key-file FILE] [-o PATH]` | Render Markdown, standalone dual-SHA-256-CSP HTML dashboard (includes offline `? Help` modal, NIST 2027 glossary, and keyboard shortcuts `?`, `/`, `1`–`3`, `r`, `Esc`), or JSON payload |
+| `gate` | `[--scan-id ID] [--base-scan-id ID] [--as-of YYYY-MM-DD] [--nist-policy PATH] --fail-on CRITICAL\|HIGH\|NON_CNSA2\|REGRESSION\|MIDDLEBOX\|SHADOW_CRYPTO\|NIST_DEPRECATED\|NIST_DISALLOWED` | Exit `2` when policy threshold is violated |
 
 **Redaction key rules (`diff`, `export`, `report`):** `--redact-key` and `--redact-key-file` require `--redact` and are mutually exclusive. When neither flag is passed with `--redact`, `pqcmap-cbom` reads `PQCMAP_REDACT_KEY` (or generates a fresh random 32-byte hex key if unset). Passing the same key to `pqcmap scan --redact` and `pqcmap-cbom` produces byte-for-bit matching HMAC-SHA256 tokens.
 

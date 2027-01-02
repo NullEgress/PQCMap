@@ -582,8 +582,8 @@ func TestSSHDualBackendAndCertHostKey(t *testing.T) {
 		Target:         schema.TargetInfo{Protocol: detect.ProtocolSSH},
 		Pass1Classical: certOut.Pass1,
 	})
-	if cg.AuthGrade != grade.AuthClassicalStr || cg.ChainAuthGrade != grade.AuthClassicalStr {
-		t.Fatalf("expected CLASSICAL_STRONG leaf and chain for Ed25519 CA host cert, got %+v", cg)
+	if cg.AuthGrade != grade.AuthClassicalDeprecated || cg.ChainAuthGrade != grade.AuthClassicalDeprecated {
+		t.Fatalf("expected CLASSICAL_DEPRECATED leaf and chain for Ed25519 CA host cert, got %+v", cg)
 	}
 }
 
@@ -668,8 +668,8 @@ func TestSSHHostCertWeakRSA1024CADowngradesChainAuth(t *testing.T) {
 		Target:         schema.TargetInfo{Protocol: detect.ProtocolSSH},
 		Pass1Classical: out.Pass1,
 	})
-	if g.AuthGrade != grade.AuthClassicalStr {
-		t.Fatalf("expected leaf AuthGrade == CLASSICAL_STRONG, got %s (%+v)", g.AuthGrade, g)
+	if g.AuthGrade != grade.AuthClassicalDeprecated {
+		t.Fatalf("expected leaf AuthGrade == CLASSICAL_DEPRECATED, got %s (%+v)", g.AuthGrade, g)
 	}
 	if g.ChainAuthGrade != grade.AuthClassicalWeak {
 		t.Fatalf("expected RSA-1024 CA to downgrade ChainAuthGrade to CLASSICAL_WEAK, got %s (%+v)", g.ChainAuthGrade, g)
@@ -772,8 +772,8 @@ func TestSSHHostCertVerificationAdversarial(t *testing.T) {
 		if out.Pass1.SSH.HostKeyCABits != wantCABits {
 			t.Fatalf("expected HostKeyCABits %d, got %d", wantCABits, out.Pass1.SSH.HostKeyCABits)
 		}
-		if g.AuthGrade != grade.AuthClassicalStr || g.ChainAuthGrade != grade.AuthClassicalStr {
-			t.Fatalf("expected CLASSICAL_STRONG leaf and chain, got %+v", g)
+		if g.AuthGrade != grade.AuthClassicalDeprecated || g.ChainAuthGrade != grade.AuthClassicalDeprecated {
+			t.Fatalf("expected CLASSICAL_DEPRECATED leaf and chain, got %+v", g)
 		}
 	})
 
@@ -1559,4 +1559,116 @@ func TestClassifySSHNetErrWindowsForciblyClosed(t *testing.T) {
 			t.Fatalf("%s: classifySSHErr = %q, want %q", tc.name, got, tc.want)
 		}
 	}
+}
+
+func TestSSHRFC10042AdvertisedOnlyNotPromoted(t *testing.T) {
+	// Verify writeClientKEXInit advertises all 3 RFC 10042 hybrids and Probe truthfully reports
+	// advertised_only when a server advertises mlkem1024nistp384-sha384 without mlkem768x25519-sha256.
+	_, edPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edSigner, err := ssh.NewSignerFromKey(edPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCfg := &ssh.ServerConfig{
+		NoClientAuth: true,
+		Config:       ssh.Config{KeyExchanges: []string{ssh.KeyExchangeCurve25519}},
+	}
+	srvCfg.AddHostKey(edSigner)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	var connNum int
+	var mu sync.Mutex
+	go func() {
+		for {
+			c, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			mu.Lock()
+			connNum++
+			n := connNum
+			mu.Unlock()
+			go func(conn net.Conn, idx int) {
+				defer conn.Close()
+				if idx == 1 {
+					// KEXINIT peek connection: advertise RFC 10042 mlkem1024nistp384-sha384 only.
+					_, _ = conn.Write([]byte("SSH-2.0-OpenSSH_10.2_RFC10042Test\r\n"))
+					buf := make([]byte, 256)
+					_, _ = conn.Read(buf)
+					var payload bytes.Buffer
+					payload.WriteByte(20) // SSH_MSG_KEXINIT
+					payload.Write(make([]byte, 16))
+					writeNL := func(list []string) {
+						s := strings.Join(list, ",")
+						var l [4]byte
+						l[0] = byte(len(s) >> 24)
+						l[1] = byte(len(s) >> 16)
+						l[2] = byte(len(s) >> 8)
+						l[3] = byte(len(s))
+						payload.Write(l[:])
+						payload.WriteString(s)
+					}
+					writeNL([]string{"mlkem1024nistp384-sha384", "curve25519-sha256"})
+					writeNL([]string{"ssh-ed25519"})
+					writeNL([]string{"aes256-gcm@openssh.com"})
+					writeNL([]string{"aes256-gcm@openssh.com"})
+					writeNL([]string{"hmac-sha2-512-etm@openssh.com"})
+					writeNL([]string{"hmac-sha2-512-etm@openssh.com"})
+					writeNL([]string{"none"})
+					writeNL([]string{"none"})
+					writeNL(nil)
+					writeNL(nil)
+					payload.WriteByte(0)
+					payload.Write([]byte{0, 0, 0, 0})
+					pkt := makeRawSSHPacket(payload.Bytes())
+					_, _ = conn.Write(pkt)
+					closeWriteAndDrainSSH(conn, conn)
+					return
+				}
+				_, _, _, _ = ssh.NewServerConn(conn, srvCfg)
+			}(c, n)
+		}
+	}()
+
+	host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	out := Probe(context.Background(), host, port, Options{ProbePQC: true, Timeout: 2 * time.Second})
+	if out.Pass1.Status != "ok" || out.Pass1.SSH == nil {
+		t.Fatalf("Pass1 = %+v, want ok", out.Pass1)
+	}
+	if out.Pass2 == nil || out.Pass2.Status != "advertised_only" {
+		t.Fatalf("Pass2 = %+v, want status=advertised_only", out.Pass2)
+	}
+	g := grade.Evaluate(&schema.ScanRecord{
+		Target:         schema.TargetInfo{Protocol: detect.ProtocolSSH},
+		Pass1Classical: out.Pass1,
+		Pass2PQC:       out.Pass2,
+	})
+	if g.KEXGrade != grade.KEXClassicalDeprecated || g.PQCReadiness != grade.ReadinessNone {
+		t.Fatalf("advertised_only RFC 10042 must not promote KEXGrade: %+v", g)
+	}
+}
+
+func makeRawSSHPacket(payload []byte) []byte {
+	padLen := 8 - ((len(payload) + 5) % 8)
+	if padLen < 4 {
+		padLen += 8
+	}
+	pktLen := len(payload) + 1 + padLen
+	out := make([]byte, 4+pktLen)
+	out[0] = byte(pktLen >> 24)
+	out[1] = byte(pktLen >> 16)
+	out[2] = byte(pktLen >> 8)
+	out[3] = byte(pktLen)
+	out[4] = byte(padLen)
+	copy(out[5:], payload)
+	return out
 }

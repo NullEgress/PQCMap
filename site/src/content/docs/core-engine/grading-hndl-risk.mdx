@@ -14,10 +14,11 @@ PQCMap separates every endpoint into **four independent signals** and pairs them
 ## 1. Decoupled Wire Readiness Grading
 
 Every scan record computes:
-1. **`kex_grade`** — Classical (`CLASSICAL_WEAK`, `CLASSICAL_STRONG`), NIST Hybrid (`HYBRID_NIST`), or CNSA 2.0 (`CNSA_2_0`: `SecP384r1MLKEM1024` / `ML-KEM-1024`).
-2. **`auth_grade` & `chain_auth_grade`** — Grades the leaf certificate *and* every verified intermediate and trust-anchor root. **Weakest link wins**: an `ML-DSA-87` leaf signed by an RSA-2048 intermediate still grades `chain_auth_grade: CLASSICAL_STRONG`.
-3. **`middlebox_status`** — `none`, `middlebox_mtu_intolerance`, `pqc_codepoint_intolerance`, `downgrade_detected`, `pqc_rejected_tls_alert`, `quic_udp_fragmentation_drop`, `quic_anti_amplification_stall`, `stateful_ips_rate_limit`, `inconclusive`, or `unknown_interference`.
-4. **`pqc_readiness`** — Deterministic rollup:
+1. **`kex_grade`** — Classical (`CLASSICAL_WEAK`, `CLASSICAL_DEPRECATED`, `CLASSICAL_STRONG`), NIST Hybrid (`HYBRID_NIST`), or CNSA 2.0 (`CNSA_2_0`: `SecP384r1MLKEM1024` / `ML-KEM-1024`).
+2. **`auth_grade` & `chain_auth_grade`** — Grades the leaf certificate *and* every verified intermediate and trust-anchor root (`CLASSICAL_WEAK`, `CLASSICAL_DEPRECATED`, `CLASSICAL_STRONG`, `PQC_NIST`, `CNSA_2_0`). **Weakest link wins**: an `ML-DSA-87` leaf signed by an RSA-2048 intermediate still grades `chain_auth_grade: CLASSICAL_STRONG`, and standalone `<384`-bit ECC (`P-256`, `Ed25519`, `X25519`, `ssh-ed25519`, `ecdsa-sha2-nistp256`) grades `CLASSICAL_DEPRECATED`.
+3. **`nist_transition`** — Air-gap date-aware evaluation (`--as-of YYYY-MM-DD`, optional `--nist-policy <path>`) against the NIST Cryptographic Algorithm Transition Timelines (`acceptable`, `acceptable_hybrid`, `deprecated`, `disallowed`, `non_nist_hybrid`, or `unknown`).
+4. **`middlebox_status`** — `none`, `middlebox_mtu_intolerance`, `pqc_codepoint_intolerance`, `downgrade_detected`, `pqc_rejected_tls_alert`, `quic_udp_fragmentation_drop`, `quic_anti_amplification_stall`, `stateful_ips_rate_limit`, `inconclusive`, or `unknown_interference`.
+5. **`pqc_readiness`** — Deterministic rollup:
 
 | Readiness Grade | Meaning |
 | :--- | :--- |
@@ -34,6 +35,14 @@ Every scan record computes:
 Whenever `chain_verified` is `false`, `internal/x509diag` reports sorted failure reasons so operators know immediately whether a chain failed due to trust configuration or cryptographic weakness:
 
 `expired` · `not_yet_valid` · `untrusted_root` · `missing_intermediate` · `hostname_mismatch` · `self_signed` · `weak_leaf_signature` · `weak_intermediate_signature` · `weak_root_signature` · `policy_or_eku_mismatch`
+
+### NIST Transition Timelines & SP 800-56C / SP 800-135 Hybrid Exception
+
+PQCMap embeds an offline, versioned policy table (`packaging/nist-transition-policy.json`, byte-identical across Go and Python) aligned to NIST's Cryptographic Algorithm Transition Timelines:
+
+- **Standalone `<384`-bit ECC (`P-256`, `Ed25519`, `X25519`, `curve25519-sha256*`, `ecdh-sha2-nistp256`, `ssh-ed25519*`, `ecdsa-sha2-nistp256*`):** Grades `CLASSICAL_DEPRECATED` — `deprecated` through **`2027-12-31`** and `disallowed` from **`2028-01-01`** onward (`ECDSA < 256` such as `P-224` remains `CLASSICAL_WEAK` / `immediate` disallow).
+- **Approved PQ/T Hybrids (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, RFC 10042 `mlkem768x25519-sha256`, `mlkem768nistp256-sha256`, `mlkem1024nistp384-sha384`):** Remain **`acceptable_hybrid`** past `2027-12-31` under NIST SP 800-56C / SP 800-135 hybrid guidance (`hybrid_exception_applied: true` when paired with `<384`-bit ECC).
+- **Time-Travel Simulation & CI Gating:** Pass `--as-of 2028-01-01` to either `pqcmap scan` or `pqcmap-cbom correlate` / `gate` to preview post-2027 disallowances offline, or enforce `--fail-on NIST_DEPRECATED` / `--fail-on NIST_DISALLOWED`.
 
 ---
 
@@ -52,8 +61,8 @@ When `X + Y > Z` and an endpoint lacks hybrid/PQC key exchange, passive traffic 
 | Risk Tier | Score Range | Typical Profile |
 | :--- | :---: | :--- |
 | <span class="pqc-badge pqc-badge-crit">CRITICAL</span> | `90–98` | Internet/DMZ or NSS/HVA system with classical KEX and Mosca horizon exceeded (`X + Y > Z`), including `BLOCKED_MIDDLEBOX` endpoints whose underlying Pass-1 classical KEX independently triggers `CRITICAL`. |
-| <span class="pqc-badge pqc-badge-warn">HIGH</span> | `70–81` | Classical internal/standard endpoint with Mosca exceeded or weak KEX, or a `BLOCKED_MIDDLEBOX` endpoint on `internet`/`dmz`/`nss`/`hva` escalated to a floor of `HIGH` (`78`–`81`). |
-| <span class="pqc-badge pqc-badge-wire">MEDIUM</span> | `40–67` | `PARTIAL_KEX_ONLY` service (HNDL key-exchange risk mitigated; classical certificate/auth migration still pending), classical KEX within Mosca horizon, non-NIST hybrid KEX, internal `BLOCKED_MIDDLEBOX` (`58`), or `ERROR` (`40`). |
+| <span class="pqc-badge pqc-badge-warn">HIGH</span> | `70–81` | Classical internal/standard endpoint with Mosca exceeded or weak KEX, a `BLOCKED_MIDDLEBOX` endpoint on `internet`/`dmz`/`nss`/`hva` escalated to a floor of `HIGH` (`78`–`81`), or any endpoint with `nist_status == disallowed` (including standalone `<384`-bit ECC evaluated on/after `2028-01-01`, floor `74`). |
+| <span class="pqc-badge pqc-badge-wire">MEDIUM</span> | `40–67` | `PARTIAL_KEX_ONLY` service (HNDL key-exchange risk mitigated; classical certificate/auth migration still pending; `48`–`56` when carrying a deprecated `<384`-bit ECC leaf/host key flagged `NIST_2027_SUB384_ECC_DISALLOW`), classical KEX within Mosca horizon, non-NIST hybrid KEX, internal `BLOCKED_MIDDLEBOX` (`58`), or `ERROR` (`40`). |
 | <span class="pqc-badge pqc-badge-ready">LOW</span> | `10–25` | Verified `CNSA_2_0_READY` (`10`) or `HYBRID_NIST_FULL` (`22`), plus `+3` for `internet`/`dmz` exposure (`HYBRID_NON_NIST` KEX remains `PARTIAL_KEX_ONLY` / `MEDIUM` until migrated to FIPS 203 ML-KEM). |
 
 <Aside type="note" title="Monotonic Guarantee">

@@ -32,6 +32,7 @@ RUN apt-get update \
         libc6-dev \
         make \
         rsync \
+        ruby \
         shellcheck \
         tar \
         zip \

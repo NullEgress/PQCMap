@@ -1,10 +1,10 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.7",
-  "serialNumber": "urn:uuid:ea8b79aa-19d6-4254-b528-abbb3747c1be",
+  "serialNumber": "urn:uuid:70fb3160-d163-47a0-8419-c9175cb26171",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-28T17:14:44Z"
+    "timestamp": "2027-01-01T20:44:41Z"
   },
   "components": [
     {
@@ -30,7 +30,7 @@
           "type": "public-key",
           "format": "SPKI",
           "size": 2048,
-          "value": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1McflcOOKh2MF/HYlOrKQ9adklfE/ooizDhdvyDZYSKs4BcOX6N7P4eXgJO0PqtGCpjfrNxfQAxM7FZ/Rs0+X1cGQEINj/muVSR3077NsBqA4Ed2b1hEfvfmEz3K/ZeLkc+XRPFXa81KdpsCQwRVTAjbmbpn2lF5Mkr+GfiRQI6cI7SR+b2E9l1O0VRgxuKVXttvOaAyE+aZHHjJ2ZK0oRlY+tDuk/sFSe8PVwYFpuDuoxl/H+hEWbrhRUuJNeI2cwFwdPjhFw5zOS8Gn4Ip8JnHewomOh5jTuZ8CksxFg27n6La9RhH8YuwpmftyVQgWUQPjA9gzp7SgX2frfD2KQIDAQAB",
+          "value": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt+gxSQThH2XFtO16BDRtzkuFqqw7kF4my8RZPlXrIffeBGMYrJK9nprfv3JntanLwzVdC1nfZcfWA4Y7H92AAYZS80XGILbcs0PDfVU+24B+tBGfodoqlzOtMLsPR5x4T465XxFob9RNHChhW/xyb6KlNxfBjZNzH+HLkjZlnFHGGzOTxvmHjtKYVEw22NLuV+Jm6LwbE6+Pj1ekBbTc9pjmqjRXV9ec1SARkblvTqdMv3X76KMFMSfQhMp/tahk/dgkhCufz9dW15twHEXV20qDABPgpq+4ZbMPQ4jEMJ160f0d6xpNGk86HXfg6Hni/l7WG2iPl8zmOpQl3K1JsQIDAQAB",
           "relatedCryptographicAssets": [
             {
               "type": "algorithm",
@@ -47,7 +47,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "478101ed522c7587ab4a348232413153adb4684f3eef4cd3bc73180fd23dd393"
+          "content": "8121230632dc199bc6de2e51d927ffcbe33bba579f5f66a335ef333beb21eb56"
         }
       ],
       "properties": [
@@ -69,8 +69,8 @@
           "serialNumber": "64",
           "subjectName": "CN=mtls-workload-client.internal.lab,O=PQCMap Lab",
           "issuerName": "CN=PQCMap Lab Classical RSA Root CA,O=PQCMap Lab",
-          "notValidBefore": "2026-12-28T16:14:44Z",
-          "notValidAfter": "2027-03-28T17:14:44Z",
+          "notValidBefore": "2027-01-01T19:44:41Z",
+          "notValidAfter": "2027-04-01T20:44:41Z",
           "certificateFormat": "X.509",
           "certificateFileExtension": "pem",
           "certificateExtensions": [
